@@ -6,9 +6,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from parallax.adapters import registry
 from parallax.capture import identity
 from parallax.capture.policy import load_policy, load_token_key
-from parallax.contracts.records import Task, WorktreeObservation
+from parallax.contracts.adapters import CapabilityManifest
+from parallax.contracts.records import Session, Task, WorktreeObservation
 from parallax.contracts.store import InvalidRecordError
 from parallax.handoff.approval_config import load_approval
 from parallax.handoff.delivery import Approval, Destination, Field, deliver
@@ -56,7 +58,8 @@ class Context:
             token_key=load_token_key(self.store.root),
             root=reg.dirs.toplevel,
         )
-        return selection, PacketBuilder(self.store).build(selection, destination)
+        manifest = _source_manifest(selection.source_session)
+        return selection, PacketBuilder(self.store).build(selection, destination, manifest=manifest)
 
     def prepare(
         self,
@@ -117,3 +120,12 @@ class Context:
                 for s in sessions
             ],
         }
+
+
+def _source_manifest(session: Session) -> CapabilityManifest | None:
+    """The pinned manifest for the source session; ``None`` keeps it unqualified."""
+    try:
+        adapter = registry.get(session.adapter)
+    except KeyError:
+        return None
+    return adapter.manifest(session.adapter_version)
