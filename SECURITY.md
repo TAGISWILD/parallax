@@ -97,3 +97,24 @@ all three owners' review before this integration can merge. Old v4 writers refus
 writes after v5 migration. Tests use throwaway stores; no valuable user store has
 been upgraded by this development work. M2, real held-out ablations and default
 enablement remain pending.
+
+V5 review hardening freezes the capture instant and expiry in the schema. A
+content-bearing delivery must still have live source/consent authority at its
+final receipt write; expiry or revocation during tokenization skips the entry
+without spending tokens or adding no-repeat state. The accepted receipt retains
+its original budget cost through later purge. Writers stamp canonical UTC times
+inside the owning write transaction; the schema is not protection against a local
+SQL writer intentionally backdating timestamps or tampering with the database.
+
+Conflict listings redact scopes involving expired sources before lazy purge.
+Resolutions validate surviving members inside their write transaction and enforce
+the final resolution timestamp in SQL. Human re-resolution of a redacted set
+survives refresh by matching source-independent surviving membership. Until
+expired members are purged, resolution refuses and requests expiry cleanup rather
+than accepting an unseen member.
+
+The original deadline appears in staged-draft listings and before materialization
+and human editing/concluding. New entries and corrections share a full card UUID,
+revision number and full revision UUID. Body-free historical label metadata is
+backfilled from v4 deliveries, so purged-content notices can retain the original
+card identity without retaining its question or conclusion.

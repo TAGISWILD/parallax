@@ -169,10 +169,14 @@ def materialize(
     with jobs() as store:
         with store.ledger.read_connection() as c:
             source = c.execute(
-                "SELECT source_session_id FROM hosted_job WHERE job_id=?", (job,)
+                "SELECT source_session_id,expires_at FROM hosted_job WHERE job_id=?", (job,)
             ).fetchone()
         if source is None:
             raise ValueError("unknown distillation job")
+        typer.echo(
+            f"Source deadline: {source[1]}; materialization and later human edits do not extend it.",
+            err=True,
+        )
         revision = store.materialize(job, author, policy(ctx, store, source[0]))
         emit(
             {
@@ -180,6 +184,7 @@ def materialize(
                 "card_id": revision.card_id,
                 "revision_id": revision.revision_id,
                 "state": "quarantined_draft",
+                "source_expires_at": source[1],
             }
         )
 

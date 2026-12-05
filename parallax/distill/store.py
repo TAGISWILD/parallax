@@ -275,7 +275,12 @@ class JobStore:
                 "SELECT j.*,d.body FROM hosted_job j JOIN distill_draft d USING(job_id)"
             ).fetchall()
             return [
-                {"job_id": r[0], "state": "quarantined_draft", "proposal": json.loads(r[-1])}
+                {
+                    "job_id": r[0],
+                    "state": "quarantined_draft",
+                    "source_expires_at": r[8],
+                    "proposal": json.loads(r[-1]),
+                }
                 for r in rows
                 if self.valid(c, r)
             ]

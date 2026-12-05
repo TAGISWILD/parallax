@@ -80,12 +80,97 @@ def test_explicit_cli_materialization_rechecks_registered_source(
             assert result.exit_code == 0, result.output
             first = json.loads(result.stdout)
             assert first["state"] == "quarantined_draft"
+            assert "Source deadline:" in result.stderr
+            with ledger.read_connection() as c:
+                expires = c.execute("SELECT expires_at FROM hosted_job").fetchone()[0]
+            assert expires in result.stderr
+            assert first["source_expires_at"] == expires
             again = CliRunner().invoke(app, command)
             assert again.exit_code == 0, again.output
             assert json.loads(again.stdout) == first
             card = SqliteCardStore(ledger).latest(first["card_id"])
             assert card.task_id == ledger.session(cp.session_id).task_id
             assert SqliteCardStore(ledger).is_quarantined(card)
+            for action in ("revise", "conclude"):
+                edited = CliRunner().invoke(
+                    app,
+                    [
+                        "card",
+                        "--cwd",
+                        str(capture.repo.path),
+                        action,
+                        card.card_id,
+                        "--conclusion",
+                        action,
+                    ],
+                )
+                assert edited.exit_code == 0, edited.output
+                assert expires in edited.stderr
+                assert "does not extend" in edited.stderr
+                assert json.loads(edited.stdout)["source_expires_at"] == expires
         else:
             assert result.exit_code == 2, result.output
             assert ledger.conn.execute("SELECT COUNT(*) FROM card").fetchone()[0] == 0
+
+
+def test_cli_reresolution_survives_its_automatic_refresh(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from parallax.cards import conflicts
+    from parallax.contracts.cards import CardSource, EditorialState
+
+    monkeypatch.setenv("PARALLAX", "1")
+    with capture.store() as ledger:
+        cp = checkpoint(capture, ledger, EventKind.FILE_EDITED, "src/private.py", CapturePolicy())
+        jobs = JobStore(ledger)
+        jobs.grant("fixture", CLASSES)
+        jobs.admit("fixture", cp.session_id, cp.checkpoint_id, CapturePolicy())
+        raw = encode(
+            {
+                "question": "which approach",
+                "proposed_conclusion": "first",
+                "rejected_options": [],
+                "evidence_refs": [cp.checkpoint_id],
+            }
+        )
+        Worker(
+            jobs, RecordingTransport("fixture", raw), lambda _session: CapturePolicy()
+        ).run_once()
+        job = ledger.conn.execute("SELECT job_id FROM hosted_job").fetchone()[0]
+        cards = SqliteCardStore(ledger)
+        draft = jobs.materialize(job, "author", CapturePolicy())
+        cards.revise(draft.card_id, 1, source=CardSource.HUMAN, state=EditorialState.CONCLUDED)
+        repo = cards.repo_of(draft.card_id)
+        survivors = []
+        for conclusion in ("second", "third"):
+            other = cards.create(repo, draft.question, "human", CardSource.HUMAN, None)
+            survivors.append(
+                cards.revise(
+                    other.card_id, 1, conclusion=conclusion, state=EditorialState.CONCLUDED
+                )
+            )
+        conflicts.refresh(cards, repo)
+        jobs.withdraw("fixture")
+        conflict = conflicts.conflicts(cards, repo)[0]
+        result = CliRunner().invoke(
+            app,
+            [
+                "card",
+                "--cwd",
+                str(capture.repo.path),
+                "resolve",
+                conflict.conflict_id,
+                "--choose",
+                survivors[0].revision_id,
+                "--scope",
+                conflict.scope,
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        rows = json.loads(result.stdout)
+        assert len(rows) == 1 and rows[0]["resolved"]
+        assert conflicts.blocking_reason(cards, survivors[0], repo) is None
+        assert (
+            conflicts.blocking_reason(cards, survivors[1], repo)
+            == "not the revision chosen when the conflict was resolved"
+        )

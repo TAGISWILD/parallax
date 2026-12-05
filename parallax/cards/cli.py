@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,7 @@ def _show(revision: CardRevision, store: SqliteCardStore) -> dict[str, Any]:
         "state": revision.state.value,
         "author": revision.author,
         "source": revision.source.value,
+        "source_expires_at": store.distilled_deadline(revision.card_id),
         "question": revision.question,
         "conclusion": revision.conclusion,
         "evidence": [
@@ -129,6 +131,12 @@ def _emit(value: object) -> None:
 
 def _revise(ctx: _Context, args: argparse.Namespace, **changes: Any) -> int:
     current = ctx.card(args.card)
+    deadline = ctx.store.distilled_deadline(current.card_id)
+    if deadline is not None:
+        print(
+            f"This derived card and its later revisions expire at {deadline}; editing or concluding does not extend that deadline.",
+            file=sys.stderr,
+        )
     expected = args.expected if args.expected is not None else current.revision_no
     try:
         revision = ctx.store.revise(current.card_id, expected, author=ctx.author, **changes)

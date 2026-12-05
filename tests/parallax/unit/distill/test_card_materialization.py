@@ -196,6 +196,9 @@ def test_purged_delivery_emits_only_content_free_notice_and_preserves_spend(
     assert result.notices == (revision.revision_id,)
     assert result.entries == ()
     assert result.text and "no longer available" in result.text
+    from parallax.cards.render import reference
+
+    assert reference(revision.card_id, revision.revision_no, revision.revision_id) in result.text
     assert "Investigate" not in result.text
     after = budget.spending(jobs.ledger, attempt)
     assert after.tokens == before.tokens and after.entries == before.entries
@@ -296,6 +299,8 @@ def test_surviving_conflict_requires_review_and_preserves_exact_choice(staged: A
     conflicts.resolve(
         cards, conflict.conflict_id, survivors[0].revision_id, conflict.scope, "reviewer"
     )
+    conflicts.refresh(cards, repo)
+    assert len(conflicts.conflicts(cards, repo)) == 1
     assert conflicts.blocking_reason(cards, survivors[0], repo) is None
     assert (
         conflicts.blocking_reason(cards, survivors[1], repo)
@@ -336,3 +341,182 @@ def test_expiry_fences_cached_preview_metadata_and_mutations(
         with pytest.raises(NotFoundError):
             operation()
     assert jobs.ledger.conn.execute("SELECT COUNT(*) FROM card_revision").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("invalidate", ["expire", "withdraw", "suppress"])
+def test_delivery_rechecks_authority_after_tokenization(
+    staged: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, invalidate: str
+) -> None:
+    from types import SimpleNamespace
+
+    w, jobs, cards, job = staged
+    initial = jobs.materialize(job, "author", CapturePolicy())
+    revision = cards.revise(
+        initial.card_id,
+        1,
+        source=CardSource.HUMAN,
+        state=EditorialState.CONCLUDED,
+        conclusion="selected content",
+    )
+    repo = cards.repo_of(revision.card_id)
+    attempt = jobs.ledger.session(w.selection.selected_checkpoint.session_id).attempt_id
+    before = budget.spending(jobs.ledger, attempt)
+    monkeypatch.setattr(
+        "parallax.cards.delivery.automatic_candidates",
+        lambda *args: [
+            (
+                SimpleNamespace(revision=revision, checked_at=None),
+                SimpleNamespace(result=None, limitations=()),
+            )
+        ],
+    )
+
+    def tokenize(_text: str) -> int:
+        if invalidate == "expire":
+            future = clock.format_time(clock.parse_time(clock.now()) + timedelta(hours=25))
+            monkeypatch.setattr(clock, "now", lambda: future)
+        elif invalidate == "withdraw":
+            jobs.withdraw("fixture")
+        else:
+            jobs.suppress_source(w.selection.selected_checkpoint.session_id)
+        return 10
+
+    result = deliver(
+        cards,
+        repo_id=repo,
+        attempt_id=attempt,
+        destination="fixture:prompt",
+        hook_name="UserPromptSubmit",
+        manifest=replace(w.manifest, delivery={"prompt": "yes"}),
+        cards_enabled=True,
+        query="selected",
+        paths=[],
+        root=tmp_path,
+        tokenizer=tokenize,
+    )
+    assert result.text is None and result.entries == ()
+    assert result.skipped == (revision.revision_id,)
+    assert budget.spending(jobs.ledger, attempt) == before
+    assert budget.delivered(jobs.ledger, attempt, "fixture:prompt") == set()
+
+
+def _conflict_with_derived_member(staged: Any) -> tuple[Any, Any, Any]:
+    from parallax.cards import conflicts
+
+    _w, jobs, cards, job = staged
+    first = jobs.materialize(job, "author", CapturePolicy())
+    first = cards.revise(
+        first.card_id,
+        1,
+        source=CardSource.HUMAN,
+        state=EditorialState.CONCLUDED,
+        question="private conflict canary",
+        conclusion="first",
+    )
+    repo = cards.repo_of(first.card_id)
+    other = cards.create(repo, first.question, "human", CardSource.HUMAN, None)
+    cards.revise(other.card_id, 1, state=EditorialState.CONCLUDED, conclusion="second")
+    conflict = conflicts.refresh(cards, repo)[0]
+    return first, repo, conflict
+
+
+def test_conflict_reads_redact_expired_source_before_lazy_purge(
+    staged: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from parallax.cards import conflicts
+
+    _w, jobs, cards, _job = staged
+    first, repo, conflict = _conflict_with_derived_member(staged)
+    future = clock.format_time(clock.parse_time(clock.now()) + timedelta(hours=25))
+    monkeypatch.setattr(clock, "now", lambda: future)
+    current = conflicts.conflicts(cards, repo)[0]
+    assert current.scope == "[source unavailable]"
+    assert first.revision_id not in current.members
+    assert current.chosen_revision_id is None
+    with pytest.raises(StoreError):
+        conflicts.resolve(cards, conflict.conflict_id, first.revision_id, current.scope, "reviewer")
+    assert jobs.ledger.conn.execute("SELECT COUNT(*) FROM card_revision").fetchone()[0] == 4
+
+
+def test_conflict_resolution_rechecks_expiry_at_its_final_write(
+    staged: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from parallax.cards import conflicts
+    from parallax.contracts import ids
+
+    _w, jobs, cards, _job = staged
+    first, _repo, conflict = _conflict_with_derived_member(staged)
+    real_id = ids.new_id
+
+    def expire_before_insert() -> str:
+        value = real_id()
+        future = clock.format_time(clock.parse_time(clock.now()) + timedelta(hours=25))
+        monkeypatch.setattr(clock, "now", lambda: future)
+        return value
+
+    monkeypatch.setattr(ids, "new_id", expire_before_insert)
+    with pytest.raises(ConflictError):
+        conflicts.resolve(
+            cards, conflict.conflict_id, first.revision_id, conflict.scope, "reviewer"
+        )
+    assert (
+        jobs.ledger.conn.execute("SELECT COUNT(*) FROM card_conflict_resolution").fetchone()[0] == 0
+    )
+
+
+def test_correction_matches_a_migrated_v4_receipt(staged: Any, tmp_path: Path) -> None:
+    import sqlite3
+
+    from parallax.contracts import ids
+    from parallax.store.limits import DB_FILENAME
+    from parallax.store.migrate import MIGRATIONS, migrate
+
+    w, _jobs, _cards, _job = staged
+    root = tmp_path / "legacy-store"
+    root.mkdir(mode=0o700)
+    card_id, revision_id = ids.new_id(), ids.new_id()
+    with sqlite3.connect(root / DB_FILENAME, isolation_level=None) as c:
+        migrate(c, root / "lock", migrations=MIGRATIONS[:4])
+        c.execute("PRAGMA foreign_keys=ON")
+        c.execute(
+            "INSERT INTO repo_registration VALUES ('repo','store','/legacy/.git','repo',NULL,?)",
+            (clock.now(),),
+        )
+        c.execute(
+            "INSERT INTO task VALUES ('task','repo','goal','active',0,NULL,NULL,NULL,?)",
+            (clock.now(),),
+        )
+        c.execute("INSERT INTO attempt VALUES ('attempt','task',1,'initial',?)", (clock.now(),))
+        c.execute("INSERT INTO card VALUES (?,'repo',?)", (card_id, clock.now()))
+        c.execute(
+            "INSERT INTO card_revision VALUES (?,?,1,'author','human','private old question',NULL,'draft',NULL,NULL,NULL,?)",
+            (revision_id, card_id, clock.now()),
+        )
+        c.execute(
+            "INSERT INTO card_delivery VALUES ('delivery','attempt',?,'fixture:prompt','automatic','entry',99,'bound',?)",
+            (revision_id, clock.now()),
+        )
+    with SqliteLedgerStore(root) as ledger:
+        before = budget.spending(ledger, "attempt")
+        assert budget.historical_reference(ledger, "attempt", revision_id, "fixture:prompt") == (
+            card_id,
+            1,
+        )
+        with ledger.write_transaction() as c:
+            c.execute("DELETE FROM card_revision")
+            c.execute("DELETE FROM card")
+        result = deliver(
+            SqliteCardStore(ledger),
+            repo_id="repo",
+            attempt_id="attempt",
+            destination="fixture:prompt",
+            hook_name="UserPromptSubmit",
+            manifest=replace(w.manifest, delivery={"prompt": "yes"}),
+            cards_enabled=True,
+            query="private",
+            paths=[],
+            root=tmp_path,
+        )
+        assert result.text and f"card {card_id} rev 1 [revision {revision_id}]" in result.text
+        assert "private old question" not in result.text
+        assert budget.spending(ledger, "attempt").tokens == before.tokens

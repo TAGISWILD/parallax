@@ -292,3 +292,18 @@ P5 only. Review the contract proposal before using these commands on a real stor
   and Windows typing targets. Hosted CI is unverified because jobs are refused
   before startup by GitHub account billing/spending limits. No automatic reuse
   or publication was enabled, and neither v5 PR has been merged.
+
+- Review follow-up: original capture timestamps/deadlines are immutable; final
+  delivery and conflict-resolution writes fence live source authority against
+  their canonical receipt timestamps. Tokenization-time expiry/withdrawal/source
+  suppression produces no entry and no new charge. Conflict scopes are redacted
+  before lazy purge, expired-member resolution refuses, and CLI re-resolution
+  remains effective after refresh. Body-free delivery references preserve migrated
+  card identity and full revision UUIDs. The deadline is shown before materializing
+  and editing/concluding a derived card. Independent scratch-copy review reproduced
+  all 27 focused cases and added withdrawal/suppression immediately before receipt
+  insertion, with no output or charge. No actionable issue was found in that check.
+  Follow-up validation: **1111 passed, one optional skip**, **34 M1 gate tests
+  pass**; isolated contract validation **1084 passed, one optional skip**. Ruff
+  check/format and source/test mypy pass for macOS/Linux/Windows typing targets.
+  Hosted CI remains blocked at startup by account billing/spending limits.

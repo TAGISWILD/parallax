@@ -241,6 +241,17 @@ class SqliteCardStore:
             )
             return revision
 
+    def distilled_deadline(self, card_id: str) -> str | None:
+        with self.ledger.read_connection() as conn:
+            self._require_visible(conn, card_id)
+            if self.ledger.contract_version < 5:
+                return None
+            row = conn.execute(
+                "SELECT j.expires_at FROM distill_card_origin o JOIN hosted_job j USING(job_id) WHERE o.card_id=?",
+                (card_id,),
+            ).fetchone()
+        return None if row is None else str(row[0])
+
     def _origin_filter(self) -> tuple[str, tuple[str, ...]]:
         if self.ledger.contract_version < 5:
             return "1", ()
