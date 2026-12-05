@@ -315,9 +315,11 @@ the consent file suppresses existing captured text as well as new imports.
 Agent-authored understanding has its separate sharing/withdrawal policy.
 
 `parallax understanding forget --session ID --yes`, `--task ID --yes`, or
-`--all --yes` deletes captured entries and source links atomically. `--all` is
+`--all --yes` deletes captured entries and source links atomically, retaining a payload-free
+forgotten-session tombstone in the existing source table. `--all` is
 restricted to the currently registered repository, including its closed tasks.
 It retains payload-free checkpoint/delivery receipts and never deletes app logs.
-Revoke capture before forgetting to prevent subsequent imports; the command does
+Forgotten sessions cannot capture again; new sessions follow current consent. Revoke
+capture too if new sessions should not import. The command does
 not silently alter consent or erase another repository. No periodic retention or
 universal secret detection is claimed by this prototype.
