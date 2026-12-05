@@ -198,31 +198,20 @@ _CLAUSE_END = re.compile(r"[,;.!?:]$")
 _MAX_EXCLUDED_WORDS = 6  # how far an excluded directory may reach across spaces
 
 
-def _starts_other_path(word: str, paths: PathPolicy) -> bool:
-    """Whether a path-looking word begins a separate path: absolute, or its first
-    folder exists at the worktree root (``docs/readme.md``)."""
-    word = word.strip("\"'`([").rstrip(_TRAILING)
-    if _ABSOLUTE.match(word):
-        return True
-    first = re.split(r"[\\/]", word, maxsplit=1)[0]
-    if not first or first in (".", ".."):
-        return False
-    try:
-        return (paths.root / first).is_dir()
-    except (OSError, ValueError):
-        return False
-
-
 def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
     """Widen an excluded span over the words that continue its path.
 
     A directory exclusion such as ``private/**`` hides everything under it, whether or
     not it exists, so ``private/customer success files/x.txt`` must not leave
     ``success files/x.txt``. Prose and folder names with spaces cannot be told apart, so
-    this leans towards hiding: within ``_MAX_EXCLUDED_WORDS`` words, the span reaches the
-    last word that looks like a path (a separator or a file extension) while it stays
-    excluded, hiding the words between. It stops at a clause boundary (a word ending in
-    ``, ; . ! ? :``) and before a word that starts a different real path.
+    this hides: within ``_MAX_EXCLUDED_WORDS`` words, the span reaches the last word that
+    looks like a path (a separator or a file extension) while it stays excluded, hiding
+    the words between. The only boundary is clause punctuation (a word ending in
+    ``, ; . ! ? :``). A word that names some other real path is not a boundary, because
+    a folder name inside the excluded directory can end in the same word (``customer
+    success docs/x.txt`` next to a top-level ``docs/``). Text such as ``private/x and
+    docs/readme.md`` is therefore over-hidden; writing a comma or full stop after the
+    excluded path keeps what follows.
     """
     rel = paths.relativise(text[start:end].rstrip(_TRAILING))
     if rel is None or rel == "." or not paths.is_excluded(rel):
@@ -235,8 +224,6 @@ def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
     for right in rights[1:]:
         word = text[text.rfind(" ", start, right) + 1 : right]
         if _PATH_WORD.search(word):
-            if _starts_other_path(word, paths):
-                break
             wider = paths.relativise(text[start:right].rstrip(_TRAILING))
             if wider is None or not paths.is_excluded(wider):
                 break

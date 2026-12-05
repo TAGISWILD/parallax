@@ -405,9 +405,9 @@ def test_missing_path_with_spaces_under_excluded_directory(tmp_path: Path, text:
     assert out.text.startswith("Touched tok:")
 
 
-def test_excluded_extension_stops_at_ordinary_words(tmp_path: Path) -> None:
-    out = redact("Touched private/x and docs/readme.md", _private_dir(tmp_path))
-    assert out.text.endswith(" and docs/readme.md") and out.redactions == 1
+def test_excluded_extension_stops_at_clause_punctuation(tmp_path: Path) -> None:
+    out = redact("Touched private/x; and docs/readme.md", _private_dir(tmp_path))
+    assert out.text.endswith("; and docs/readme.md") and out.redactions == 1
 
 
 def test_escaped_secret_and_missing_excluded_path_never_reach_storage(capture: Capture) -> None:
@@ -451,15 +451,12 @@ def test_words_between_excluded_dir_and_file_are_hidden(tmp_path: Path, text: st
 @pytest.mark.parametrize(
     ("text", "kept"),
     [
-        ("Touched private/x and docs/readme.md", " and docs/readme.md"),
-        ("Touched private/x then fixed docs/readme.md", " then fixed docs/readme.md"),
         ("Touched private/x, then notes/plan.md", ", then notes/plan.md"),
+        ("Touched private/x. Then docs/readme.md", ". Then docs/readme.md"),
         ("Touched private/customer success. Then fixed it.", " success. Then fixed it."),
     ],
 )
-def test_excluded_dir_stops_at_other_paths_and_clause_ends(
-    tmp_path: Path, text: str, kept: str
-) -> None:
+def test_excluded_dir_stops_at_clause_ends(tmp_path: Path, text: str, kept: str) -> None:
     out = redact(text, _private_dir(tmp_path))
     assert out.text.startswith("Touched tok:") and out.text.endswith(kept)
 
@@ -482,3 +479,48 @@ def test_reviewed_gap_case_never_reaches_storage(capture: Capture) -> None:
 
 
 PRIVATE_EXCLUDED = '[tool.prism]\nparallax_exclude = ["private/**"]\n'
+
+
+# --------------------------------------- recheck of 5539de2: a top-level folder name
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Touched private/customer success docs/fixture.txt today",
+        "Touched private/customer success /etc/fixture.txt",
+    ],
+)
+def test_existing_top_level_folder_is_not_a_boundary(tmp_path: Path, text: str) -> None:
+    out = redact(text, _private_dir(tmp_path))  # docs/ exists at the root
+    assert "success" not in out.text and "fixture" not in out.text
+    assert out.text.startswith("Touched tok:") and out.redactions == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Touched private/x and docs/readme.md", "Touched private/x then fixed docs/readme.md"],
+)
+def test_adjacent_unrelated_path_is_over_hidden(tmp_path: Path, text: str) -> None:
+    """The deliberate trade-off: without punctuation, a following path cannot be told
+    apart from the rest of the excluded path, so it is hidden too."""
+    out = redact(text, _private_dir(tmp_path))
+    assert out.text == "Touched " + out.text.split(" ", 1)[1] and out.text.count(" ") == 1
+
+
+def test_top_level_folder_case_never_reaches_storage(capture: Capture) -> None:
+    (capture.repo.path / "pyproject.toml").write_text(PRIVATE_EXCLUDED)
+    (capture.repo.path / "docs").mkdir()
+    from parallax.capture.ingest import ingest_hook
+
+    message = "Touched private/customer success docs/fixture.txt before the limit."
+    ingest_hook(
+        "Stop",
+        capture.payload("Stop", last_assistant_message=message),
+        background=False,
+        notes_enabled=True,
+    )
+    with capture.store() as ledger:
+        [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert "success" not in stored and "fixture" not in stored
+    assert stored.startswith("Touched tok:") and stored.endswith(" before the limit.")

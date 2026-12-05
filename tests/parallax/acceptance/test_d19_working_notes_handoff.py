@@ -119,11 +119,13 @@ def test_escaped_secret_and_excluded_path_with_spaces_stay_out_of_the_handoff(
     Path(capture.repo.path / "pyproject.toml").write_text(
         '[tool.prism]\nparallax_exclude = ["private/**"]\n'
     )
+    (capture.repo.path / "docs").mkdir()  # an unrelated top-level folder
     capture.hook("SessionStart")
     message = (
         'Use password="example \\"quoted\\" fixture-suffix" locally. '
         "Touched private/customer files/fixture.txt and private/customer success "
-        "files/variant.txt. Next: update tests/test_login.py."
+        "files/variant.txt, then private/customer success docs/fixture.txt. "
+        "Next: update tests/test_login.py."
     )
     payload = capture.payload("StopFailure", last_assistant_message=message)
     payload["error"] = {"type": "rate_limit_error"}
@@ -132,3 +134,4 @@ def test_escaped_secret_and_excluded_path_with_spaces_stay_out_of_the_handoff(
     assert "Next: update tests/test_login.py." in out  # the note itself was delivered
     assert "fixture-suffix" not in out and "files/fixture.txt" not in out
     assert "success" not in out and "variant.txt" not in out
+    assert "docs/fixture.txt" not in out
