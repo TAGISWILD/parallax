@@ -366,6 +366,27 @@ def test_excluded_standalone_filenames_never_reach_storage(capture: Capture) -> 
     )
 
 
+def test_excluded_standalone_filenames_with_spaces_never_reach_storage(capture: Capture) -> None:
+    root = capture.repo.path
+    default_name = "example  fixture.pem"
+    custom_name = "local fixture.txt"
+    (root / default_name).touch()
+    (root / "pyproject.toml").write_text(f'[tool.prism]\nparallax_exclude = ["{custom_name}"]\n')
+    with capture.store() as ledger:
+        paths = path_policy_for(root, ledger)
+        add_explicit(
+            ledger,
+            root,
+            capture.task_id,
+            f"Compared ({default_name}), {custom_name}, and public notes.txt.",
+            "local user",
+        )
+        [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert stored == (
+        f"Compared ({paths.token(default_name)}), {paths.token(custom_name)}, and public notes.txt."
+    )
+
+
 def test_excluded_path_with_spaces_never_reaches_storage(capture: Capture) -> None:
     (capture.repo.path / "pyproject.toml").write_text(
         '[tool.prism]\nparallax_exclude = ["private files/**"]\n'

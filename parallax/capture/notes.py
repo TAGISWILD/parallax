@@ -74,9 +74,8 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
-# Match URLs first so their contents aren't scanned as filenames. Standalone names
-# only reach the exclusion check. Paths with separators or leading dots can also
-# widen to include spaces when a longer span is a real or excluded path.
+# Match URLs first so their contents aren't scanned as filenames. Path and filename
+# matches can be extended to include spaces when the longer span is confirmed.
 _PATH_TOKEN = re.compile(
     r"(?P<url>\b[a-zA-Z][a-zA-Z0-9+.-]*://(?:<redacted>@)?[^\s<>\"'`]+)"
     r"|(?<![\w<])(?:[A-Za-z]:[\\/]|~[\\/]|/|\.{1,2}[\\/])?"
@@ -206,27 +205,55 @@ def _word_edges(
     text: str, start: int, end: int, max_words: int = _MAX_WORDS
 ) -> tuple[list[int], list[int]]:
     """Starts of up to ``max_words`` words before ``start`` and ends after ``end``,
-    joined by single spaces on the same line."""
+    joined by spaces on the same line."""
     lefts, rights = [start], [end]
     pos = start
     for _ in range(max_words):
-        if pos < 2 or text[pos - 1] != " " or text[pos - 2] in " \n\"'`(":
+        word_end = pos
+        while word_end > 0 and text[word_end - 1] == " ":
+            word_end -= 1
+        if word_end == pos or word_end == 0 or text[word_end - 1] in "\n\t\"'`(":
             break
-        word_start = pos - 1
+        word_start = word_end
         while word_start > 0 and text[word_start - 1] not in " \n\t\"'`(":
             word_start -= 1
         lefts.append(word_start)
         pos = word_start
     pos = end
     for _ in range(max_words):
-        if pos + 1 >= len(text) or text[pos] != " " or text[pos + 1] in " \n\"'`":
+        word_start = pos
+        while word_start < len(text) and text[word_start] == " ":
+            word_start += 1
+        if word_start == pos or word_start == len(text) or text[word_start] in "\n\t\"'`":
             break
-        word_end = pos + 1
+        word_end = word_start
         while word_end < len(text) and text[word_end] not in " \n\t\"'`":
             word_end += 1
         rights.append(word_end)
         pos = word_end
     return lefts, rights
+
+
+def _longer_path_span(
+    text: str, start: int, end: int, floor: int, paths: PathPolicy, *, basename: bool
+) -> tuple[int, int] | None:
+    best = None
+    lefts, rights = _word_edges(text, start, end)
+    for left in lefts:
+        if left < floor:
+            continue
+        for right in rights:
+            if (left, right) == (start, end):
+                continue
+            candidate = text[left:right].rstrip(_TRAILING)
+            # Check policy before probing the filesystem for spans in ordinary prose.
+            if basename and (
+                "/" in candidate or "\\" in candidate or not paths.is_excluded(candidate)
+            ):
+                continue
+            if _confirmed(candidate, paths) and (best is None or right - left > best[1] - best[0]):
+                best = (left, right)
+    return best
 
 
 def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
@@ -237,8 +264,8 @@ def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
     commas, full stops and names of other real folders can all be part of a folder
     name. The end of the line is the one boundary a path practically never crosses,
     so the span runs to it. This over-hides prose after the path on the same line, by
-    design; text on the following lines is kept. Excluded *files* (``.env``) are a
-    single word and never widen.
+    design; text on the following lines is kept. Excluded *files* never widen to
+    the end of the line.
     """
     rel = _relative(text[start:end].rstrip(_TRAILING), paths)
     if rel is None or rel == "." or not paths.is_excluded(rel):
@@ -290,19 +317,10 @@ def _redact_paths(text: str, paths: PathPolicy) -> tuple[str, int]:
             continue  # inside a span an earlier extension already consumed
         if match.lastgroup == "url":
             continue
-        best: tuple[int, int] | None = None
-        if match.lastgroup != "basename":
-            lefts, rights = _word_edges(text, start, end)
-            for left in lefts:
-                if left < pos:
-                    continue
-                for right in rights:
-                    candidate = text[left:right].rstrip(_TRAILING)
-                    if (left, right) == (start, end) or not _confirmed(candidate, paths):
-                        continue
-                    if best is None or right - left > best[1] - best[0]:
-                        best = (left, right)
-            start, end = best or (start, end)
+        basename = match.lastgroup == "basename"
+        best = _longer_path_span(text, start, end, pos, paths, basename=basename)
+        start, end = best or (start, end)
+        if not basename:
             end = _extend_excluded(text, start, end, paths)
         raw = text[start:end]
         token = raw.rstrip(_TRAILING)
