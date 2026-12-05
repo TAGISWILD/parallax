@@ -212,6 +212,19 @@ class SqliteLedgerStore:
     def read_connection(self) -> AbstractContextManager[sqlite3.Connection]:
         return self._read()
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[sqlite3.Connection]:
+        """Compose SQLite reads in one snapshot; nested readers reuse its owner."""
+        with self._read() as conn:
+            owns = not conn.in_transaction
+            if owns:
+                conn.execute("BEGIN")
+            try:
+                yield conn
+            finally:
+                if owns and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+
     def close(self) -> None:
         with self._lock:
             conn, self._conn = self._conn, None
@@ -882,10 +895,9 @@ class SqliteLedgerStore:
         return [CaptureGap(*r) for r in rows]
 
     def checkpoints(self, session_id: str, after_seq: int = 0) -> list[Checkpoint]:
-        with self._read() as conn, conn:
-            # Keep the schema version and checkpoint rows in the same snapshot
-            # when another connection can migrate a store opened read-only on v1.
-            conn.execute("BEGIN")
+        with self.read_snapshot() as conn:
+            # Schema version and rows share a snapshot, including when nested in
+            # a caller's larger snapshot or write transaction.
             self._get_session(conn, session_id)
             columns = _CHECKPOINT_COLS
             if self.contract_version < 2 and self._stored_version(conn) < 2:

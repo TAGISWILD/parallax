@@ -695,10 +695,18 @@ class UnderstandingService:
             budget=min(4000, max(0, budget // 4)),
         )
 
+    def _continuation_snapshot(self, task_id: str) -> tuple[Task, Understanding | None, Selection]:
+        # All component stores share this connection and its reentrant lock. No
+        # filesystem reads, capture, approvals or delivery inside this snapshot.
+        with self.ledger.read_snapshot():
+            task = self.ledger.task(task_id)
+            record = self.store.latest(task_id)
+            selection = ResumeService(self.ledger).select(task_id)
+            return task, record, selection
+
     def preview_continue(self, *, budget: int = DEFAULT_BUDGET) -> dict[str, Any]:
         reg = self.registration()
         task = self.selected_task(reg)
-        record = self.store.latest(task.task_id)
         session = self.ledger.find_session(self.host.adapter, self.host.session_ref)
         if session is not None and session.session_id == task.holder_session_id:
             return {
@@ -708,7 +716,7 @@ class UnderstandingService:
             }
         found = self._predecessor_digest(task, session)  # also catches up capture first
         try:
-            selection = ResumeService(self.ledger).select(task.task_id)
+            task, record, selection = self._continuation_snapshot(task.task_id)
         except InvalidRecordError:
             raise UnderstandingError(
                 "nothing_to_continue",
@@ -734,7 +742,7 @@ class UnderstandingService:
             "approval": "approved" if text or reasoning else _approval_hint(self.host),
             "late_or_uncertain_activity": len(selection.post_handoff_activity)
             + len(selection.uncertain_activity),
-            "selection_token": _token(selection),
+            "selection_token": _token(selection, record),
             "next": "call parallax_continue_accept with selection_token to take over",
         }
 
@@ -743,21 +751,76 @@ class UnderstandingService:
     ) -> dict[str, Any]:
         reg = self.registration()
         task = self.selected_task(reg)
-        successor = self.session(task, reg)
-        if successor.session_id == task.holder_session_id:
-            return {
-                "task_id": task.task_id,
-                "already_holder": True,
-                "binding": self._binding(successor),
-            }
-        found = self._predecessor_digest(task, successor)
-        selection = ResumeService(self.ledger).select(task.task_id)
-        if _token(selection) != selection_token:
+        try:
+            values = json.loads(selection_token) if isinstance(selection_token, str) else None
+        except ValueError:
+            values = None
+        if not (isinstance(values, list) and len(values) == 7 and values[0] == task.task_id):
+            raise UnderstandingError(
+                "changed_since_preview", "preview token does not match the selected task"
+            )
+        existing = self.ledger.find_session(self.host.adapter, self.host.session_ref)
+        if existing is not None and existing.session_id == task.holder_session_id:
+            # A committed handoff is the durable retry anchor, including across
+            # process restarts. Never perform a second takeover for this retry.
+            handoffs = self.ledger.handoffs(task.task_id)
+            handoff = handoffs[-1] if handoffs else None
+            if not (
+                isinstance(values, list)
+                and len(values) == 7
+                and handoff is not None
+                and values[:6]
+                == [
+                    task.task_id,
+                    handoff.source_session_id,
+                    handoff.selected_checkpoint_id,
+                    handoff.expected_source_tip,
+                    handoff.selected_checkpoint_id,
+                    handoff.expected_generation,
+                ]
+                and handoff.successor_session_id == existing.session_id
+                and handoff.resulting_generation == task.holder_generation
+            ):
+                raise UnderstandingError(
+                    "changed_since_preview", "preview token does not match this takeover"
+                )
+            found = self._predecessor_digest(task, existing)
+            prior = [
+                r
+                for r in self.store.history(task.task_id)
+                if r.holder_generation_at_commit <= handoff.expected_generation
+            ]
+            record = prior[-1] if prior else None
+            revision_matches = (
+                values[6] is None
+                if record is None
+                else (
+                    isinstance(values[6], list)
+                    and len(values[6]) == 2
+                    and values[6][0] == record.understanding_id
+                )
+            )
+            if not revision_matches:
+                raise UnderstandingError(
+                    "changed_since_preview", "preview revision does not match this takeover"
+                )
+            approval = self._approved()
+            needed = ({Field.UNDERSTANDING} if record is not None else set()) | (
+                {Field.REASONING} if found is not None else set()
+            )
+            if not needed <= approval.fields:
+                approval = self._approved(self._ask_approval(record, "recover continuation"))
+            return self._continue_response(
+                task, reg, existing, record, found, approval, budget=budget, recovered=True
+            )
+        # Catch up logs before the snapshot, since capture can move the pointer.
+        found = self._predecessor_digest(task, existing)
+        task, record, selection = self._continuation_snapshot(task.task_id)
+        if _token(selection, record) != selection_token:
             raise UnderstandingError(
                 "changed_since_preview",
                 "the task changed after the preview; preview again before continuing",
             )
-        record = self.store.latest(task.task_id)
         approval = self._approved()
         needed = ({Field.UNDERSTANDING} if record is not None else set()) | (
             {Field.REASONING} if found is not None else set()
@@ -770,6 +833,8 @@ class UnderstandingService:
                     "the person did not approve sharing the understanding; nothing was taken over",
                     approval=_approval_hint(self.host),
                 )
+        # Validation and approval happen before creating a persistent binding.
+        successor = self.session(task, reg)
         outcome = ResumeService(self.ledger).take_over(selection, successor.session_id)
         result = outcome.result
         if not result.ok:
@@ -778,33 +843,67 @@ class UnderstandingService:
                 "takeover failed; nothing changed. Preview again.",
                 current_generation=result.current_generation,
             )
-        text, omitted = ("", []) if record is None else self._render(record, approval, budget)
-        reasoning, reasoning_meta = self._render_digest(found, approval)
         self._sync([successor])
         task = self.ledger.task(task.task_id)
-        return {
+        return self._continue_response(task, reg, successor, record, found, approval, budget=budget)
+
+    def _continue_response(
+        self,
+        task: Task,
+        reg: identity.Registration,
+        successor: Session,
+        record: Understanding | None,
+        found: tuple[Session, Digest] | None,
+        approval: Approval,
+        *,
+        budget: int = DEFAULT_BUDGET,
+        recovered: bool = False,
+    ) -> dict[str, Any]:
+        # Ownership has committed. Delivery failures must not turn success into
+        # internal_error, hide the new owner or lose the next-save preconditions.
+        task = self.ledger.task(task.task_id)
+        latest = self.store.latest(task.task_id)
+        if record is not None:
+            record = self.store.get(record.understanding_id)  # honour withdrawal
+        response: dict[str, Any] = {
             "task_id": task.task_id,
             "took_over": True,
-            "holder_generation": result.current_generation,
+            "already_holder": recovered,
+            "holder_generation": task.holder_generation,
             "understanding": None if record is None else self._meta(record, task, reg),
-            "content": text or None,
-            "change_impact": self._change_impact(record, approval, budget),
-            "captured_reasoning": reasoning,
-            "captured": reasoning_meta,
-            "capture_errors": self.capture_errors or None,
-            "omitted": omitted,
             "binding": self._binding(successor),
             "next_save": {
-                "expected_parent_id": None if record is None else record.understanding_id,
-                "expected_generation": result.current_generation,
+                "expected_parent_id": None if latest is None else latest.understanding_id,
+                "expected_generation": task.holder_generation,
                 "request_seq": len(self.ledger.requests(task.task_id)),
             },
+            "content": None,
+            "change_impact": None,
+            "captured_reasoning": None,
+            "captured": None,
+            "omitted": [],
+            "capture_errors": self.capture_errors or None,
             "instructions": (
                 "Before editing: state your own understanding, what is still uncertain, "
                 "and the next check; verify anything labelled stale. Then save your "
                 "understanding with the next_save values."
             ),
         }
+        try:
+            text, omitted = ("", []) if record is None else self._render(record, approval, budget)
+            reasoning, reasoning_meta = self._render_digest(found, approval)
+            response.update(
+                content=text or None,
+                omitted=omitted,
+                captured_reasoning=reasoning,
+                captured=reasoning_meta,
+                change_impact=self._change_impact(record, approval, budget),
+            )
+        except Exception:
+            response["delivery_error"] = (
+                "ownership committed; delivery failed. Retry this continuation token to retrieve the payload."
+            )
+        return response
 
 
 _STALE_HELP = {
@@ -817,7 +916,7 @@ _STALE_HELP = {
 }
 
 
-def _token(selection: Selection) -> str:
+def _token(selection: Selection, record: Understanding | None) -> str:
     return json.dumps(
         [
             selection.task_id,
@@ -826,6 +925,7 @@ def _token(selection: Selection) -> str:
             selection.expected_source_tip,
             selection.expected_current_checkpoint_id,
             selection.holder_generation,
+            None if record is None else [record.understanding_id, record.withdrawn_at],
         ],
         separators=(",", ":"),
     )

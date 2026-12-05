@@ -193,3 +193,26 @@ search. Refusing only new syncs was insufficient: v8 may already have imported
 unrelated content through a replacement file. The upgrade regression now seeds
 such a row in the v8 layout and verifies it remains in SQLite while both delivery
 paths withhold it after migration. This changes no schema or existing data.
+
+## Fourth review: continuation consistency and recovery
+
+Preview catches up capture first, then reads the task, understanding revision and
+checkpoint selection in one SQLite read snapshot. Its advisory token pins both
+checkpoint expectations and the revision ID/withdrawal state. Acceptance checks
+that snapshot token before opening a successor session or asking for sharing
+approval; a changed selected task cannot bind the successor to the wrong task.
+Approval still precedes takeover, whose existing atomic checkpoint/generation
+checks remain authoritative.
+
+SQLite snapshot readers compose without committing or rolling back an enclosing
+reader's transaction. Approvals, filesystem capture and delivery stay outside the
+read snapshot.
+
+After takeover commits, receipt/delivery failures return the committed ownership,
+next-save preconditions and a delivery error, without returning unrecorded content
+or exception details. A retry verifies the durable handoff and recovers the
+continuation response without another takeover. It rechecks sharing approval and
+withdrawal and returns current next-save preconditions. Reconnecting requires the
+same host-provided session identity; connection-only identity cannot identify a
+restarted app conversation. This does not resolve the existing live-app binding
+qualification gap. There is no schema migration in this follow-up.

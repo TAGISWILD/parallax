@@ -397,3 +397,96 @@ def test_rejected_task_switch_preserves_the_shared_selection(repo: Path) -> None
     again = claude.call("parallax_task_start", goal="task C")
     assert again["_is_error"] and again["code"] == "session_bound_elsewhere"
     assert claude.call("parallax_status")["selected_task"]["task_id"] == first["task_id"]
+
+
+def _approve_codex() -> None:
+    with SqliteLedgerStore() as ledger:
+        grant_approval(
+            ledger.root.resolve(),
+            Destination("codex", "openai", "mcp", "26.1013"),
+            frozenset({Field.UNDERSTANDING}),
+        )
+
+
+def test_preview_revision_and_checkpoint_share_snapshot(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from parallax.contracts.understanding import Understanding
+    from parallax.understanding.store import SqliteUnderstandingStore
+
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    codex = App(repo, "codex", "26.1013")
+    _approve_codex()
+    original = SqliteUnderstandingStore.latest
+    advanced = False
+
+    def racing_latest(store: SqliteUnderstandingStore, task_id: str) -> Understanding | None:
+        nonlocal advanced
+        record = original(store, task_id)
+        if not advanced:
+            advanced = True
+            assert claude.save(CHANGED, first["next_save"])["revision_no"] == 2
+        return record
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SqliteUnderstandingStore, "latest", racing_latest)
+        preview = codex.call("parallax_continue_preview")
+    assert not preview["_is_error"], preview
+    assert preview["understanding"]["revision_no"] == 1
+    rejected = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert rejected["code"] == "changed_since_preview"
+    with SqliteLedgerStore() as ledger:
+        assert not [s for s in ledger.sessions(preview["task_id"]) if s.adapter == "codex"]
+
+
+def test_changed_task_token_does_not_bind_successor(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    codex = App(repo, "codex", "26.1013")
+    preview = codex.call("parallax_continue_preview")
+    other = App(repo, "antigravity", "1.0")
+    started = other.call("parallax_task_start", goal="a different task")
+    rejected = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert rejected["code"] == "changed_since_preview"
+    with SqliteLedgerStore() as ledger:
+        assert not [s for s in ledger.sessions(started["task_id"]) if s.adapter == "codex"]
+    assert not codex.call("parallax_task_select", task_id=preview["task_id"])["_is_error"]
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+def test_receipt_failure_reports_committed_takeover_and_retry_recovers(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, reconnect: bool
+) -> None:
+    from parallax.handoff.delivery_log import LocalDeliveryLog
+
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    env = {"CODEX_THREAD_ID": "stable-thread-for-recovery"}
+    codex = App(repo, "codex", "26.1013", environ=env)
+    _approve_codex()
+    preview = codex.call("parallax_continue_preview")
+
+    def fail_receipt(*args: Any, **kwargs: Any) -> None:
+        raise OSError("injected private receipt error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalDeliveryLog, "record", fail_receipt)
+        committed = codex.call(
+            "parallax_continue_accept", selection_token=preview["selection_token"]
+        )
+    assert not committed["_is_error"], committed
+    assert committed["took_over"] and committed["holder_generation"] == 1
+    assert committed["delivery_error"] and committed["content"] is None
+    assert "injected private" not in json.dumps(committed)
+    assert committed["next_save"]["expected_generation"] == 1
+    if reconnect:
+        codex = App(repo, "codex", "26.1013", environ=env)
+    recovered = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert not recovered["_is_error"], recovered
+    assert recovered["already_holder"] and recovered["took_over"]
+    assert "decode_cursor" in recovered["content"]
+    assert recovered["next_save"] == committed["next_save"]
+    with SqliteLedgerStore() as ledger:
+        assert len(ledger.handoffs(preview["task_id"])) == 1
+    assert codex.save(CHANGED, recovered["next_save"])["saved"]
