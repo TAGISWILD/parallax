@@ -32,6 +32,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(2, "002_checkpoint_ownership.sql"),
     Migration(3, "003_cards.sql"),
     Migration(4, "004_jobs.sql"),
+    Migration(5, "005_distilled_cards.sql"),
 )
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."

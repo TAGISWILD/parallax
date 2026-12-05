@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from parallax.contracts import CONTRACT_VERSION
 from parallax.store.errors import IncompatibleStoreError
 from parallax.store.migrate import MIGRATIONS, check_writable, migrate
 from parallax.store.sqlite import SqliteLedgerStore
@@ -130,7 +131,7 @@ def test_v3_upgrade_once_and_old_writer_fence(tmp_path: Path) -> None:
     assert migrate(conn, root / "migrate.lock", migrations=MIGRATIONS[:3]).to_version == 3
     conn.close()
     with SqliteLedgerStore(root) as store:
-        assert store.contract_version == 4
+        assert store.contract_version == CONTRACT_VERSION
         with store.read_connection() as c:
             names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {
@@ -141,7 +142,7 @@ def test_v3_upgrade_once_and_old_writer_fence(tmp_path: Path) -> None:
             "distill_draft",
         } <= names
     with SqliteLedgerStore(root) as store:
-        assert store.contract_version == 4
+        assert store.contract_version == CONTRACT_VERSION
     with pytest.raises(IncompatibleStoreError):
         check_writable(4, 3)
 

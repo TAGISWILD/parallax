@@ -22,7 +22,7 @@ Behaviour comes from v5 §3 (identity and minimum data contracts). Where this fi
 4. **Unknown is a value.** Every field that a capture source might not provide has an explicit `UNKNOWN` enum member or is `None` with a documented meaning. Never default a missing observation to a "good" value (v5 §2 adapter qualification, §4 capture).
 5. **Immutable after commit.** Checkpoints, observations, handoffs, card revisions and evidence records are never updated in place. Corrections are new records.
 6. **No raw prompts or transcripts by default.** Captured fields pass the capture allowlist (§5) before they reach any record (v5 §5).
-7. **Contract version.** `parallax.contracts.CONTRACT_VERSION = 3`. Any change to a record, protocol or schema bumps it and adds a migration.
+7. **Contract version.** `parallax.contracts.CONTRACT_VERSION = 5`. Any change to a record, protocol or schema bumps it and adds a migration.
 
 ---
 
@@ -722,3 +722,48 @@ One PR, branch `contracts/p0-initial`, opened by Aashutosh, reviewed by all thre
 - [ ] Tag `parallax-m0` after merge
 
 **P0 status (5 Dec 2026):** code items above are done on branch `contracts/p0-initial` in the standalone `parallax` repo: 85 tests pass (46 in the shared store contract suite), `ruff` and `mypy --strict` are clean, and the wheel ships `local_v1.sql`. Still open: D1 to D6 and D8 need all three owners, then review, merge and the `parallax-m0` tag.
+
+
+## Contract v5 proposal: distilled CardStore origin and purge
+
+Requires a separate `contracts/*` PR and approval from all three owners. Migration
+`005_distilled_cards.sql` adds no automatic materialization or reuse.
+
+`CardStore.materialize_distilled(job_id, author, expected_body,
+expected_projection_sha256)` atomically compares the caller's checked staged
+snapshot, checks the original job's consent/source generation and expiry, and
+creates a quarantined `DISTILLED` `DRAFT`. Repository and task come from the source
+session, never caller-supplied addressing. No verified evidence is inferred from
+a checkpoint ID. Repeats return the original revision; suppression cannot be
+bypassed by creating a replacement card for the same job.
+
+`distill_draft_projection` records the canonical admitted projection's SHA-256
+with accepted output. Existing v4 drafts have no digest and cannot materialize.
+`distill_card_origin` binds one job to one card and initial revision. The binding
+is immutable and retained as opaque IDs after logical purge. Later revisions
+retain this origin even if a human edits or concludes them.
+
+Discard atomically deletes all linked card revisions, evidence/assumptions/anchors,
+approvals/applicability/quarantine and FTS rows. Job and attempt receipts survive.
+Delivery receipts also survive: their revision IDs become historical opaque IDs,
+not live foreign keys. This preserves all spent tokens, entry counts and no-repeat
+state. New deliveries require a live revision; a content-free correction notice
+may reference a previously delivered revision for that same attempt/destination.
+
+Conflict scope text is redacted and affected resolutions are invalidated. A
+payload-free `card_conflict_purge` marker identifies dissolved sets (zero/one
+surviving member) and sets needing re-review (two or more). The feature must
+surface these states and must not silently treat surviving contradictions as
+resolved. The dependency inventory regression must be extended whenever a new
+foreign key references card content.
+
+Consent withdrawal and source-generation/suppression updates discard affected
+jobs in the same transaction, exercising the same purge path. Materialization
+never resets the capture TTL. Reads/search must fence expired/invalid origins
+until lazy expiry purge runs. This conservative proposal gives human descendants
+no automatic exemption from the original lifetime or suppression. A durable
+human-adoption policy would require a separate reviewed contract.
+
+Purge is logical removal from managed serving tables, not physical erasure of
+SQLite/FTS pages, WAL, backups, exports or text already delivered. No minimum SQLite
+upgrade or unverified secure-erasure claim is introduced by this migration.

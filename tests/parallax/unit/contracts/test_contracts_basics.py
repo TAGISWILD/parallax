@@ -19,7 +19,7 @@ from parallax.contracts.store import InMemoryLedgerStore, LedgerStore, weakest_c
 
 
 def test_contract_version() -> None:
-    assert CONTRACT_VERSION == 4
+    assert CONTRACT_VERSION == 5
 
 
 # ----------------------------------------------------------------------- clock
