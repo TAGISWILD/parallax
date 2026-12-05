@@ -220,7 +220,7 @@ P5 only. Review the contract proposal before using these commands on a real stor
   Its contract-only patch passed 107 contract/store tests on a clean main archive
   without P5 feature code. Approval from all three owners is still required.
 
-- Final local checks: **1013 passed, 1 skipped** (optional PRISM parser module absent).
+- Final local checks: **1019 passed, 1 skipped** (optional PRISM parser module absent).
   Latest targeted P5/accounting tests also pass. Ruff check/format and source/test
   mypy pass for darwin, linux and win32 targets. The feature work is published in
   [PR #13](https://github.com/TAGISWILD/parallax/pull/13), stacked on #12. GitHub CI
@@ -243,3 +243,14 @@ P5 only. Review the contract proposal before using these commands on a real stor
   contract tree passes 955 tests; the integrated P5 tree passes 1013 tests (each
   with one optional PRISM skip). Ruff and source/test mypy pass. Both PRs still
   require owner re-review and successful current-head CI before merging.
+
+- Asu's follow-up review: provider and consent generation now join the immutable
+  admission binding in #12; provider swaps and rebinding to a later consent
+  generation are rejected, while unchanged assignments/lifecycle updates work.
+  Source policy no longer validates and then reopens TOML: each selected user/project
+  file is parsed once, with flags and exclusions built from that validated snapshot.
+  Real-file mutation regressions cover both settings locations, with environment
+  flags enabled and with flags coming from the file itself. The next check rejects
+  the malformed file. Contract validation: 957 passed, one optional skip. Integrated
+  validation: 1019 passed, one optional skip; Ruff and source/test mypy pass, including
+  Linux/Windows typing targets. Owner re-review and current-head CI remain required.

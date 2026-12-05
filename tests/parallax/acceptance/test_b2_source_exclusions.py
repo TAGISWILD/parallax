@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+from typing import Any, BinaryIO
 
 import pytest
 from typer.testing import CliRunner
@@ -20,6 +22,11 @@ from parallax.distill.store import JobStore
 from parallax.distill.transport import RecordingTransport
 from parallax.store.sqlite import SqliteLedgerStore
 from tests.parallax.acceptance.conftest import Capture
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 
 def checkpoint(
@@ -188,5 +195,50 @@ def test_source_policy_fails_closed(
             (capture.repo.path / "pyproject.toml").write_text(
                 "[broken" if failure == "malformed" else "[tool.prism]\nparallax_distill = false\n"
             )
+        with pytest.raises(ValueError):
+            source_policy(ledger, cp.session_id)
+
+
+@pytest.mark.parametrize("which", ["project", "user"])
+@pytest.mark.parametrize("environment_enabled", [False, True])
+def test_source_policy_uses_the_validated_snapshot_if_file_changes(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch, which: str, environment_enabled: bool
+) -> None:
+    from parallax.flags import prism_config_home
+
+    for variable in ("PARALLAX", "PARALLAX_DISTILL"):
+        if environment_enabled:
+            monkeypatch.setenv(variable, "1")
+        else:
+            monkeypatch.delenv(variable, raising=False)
+    config = (
+        (capture.repo.path / "pyproject.toml")
+        if which == "project"
+        else prism_config_home() / "config.toml"
+    )
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        '[tool.prism]\nparallax = true\nparallax_distill = true\nparallax_exclude = ["src/private.py"]\n'
+    )
+    real_load = tomllib.load
+    reads = 0
+
+    def mutate_after_parse(stream: BinaryIO, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal reads
+        parsed = real_load(stream, *args, **kwargs)
+        if Path(str(stream.name)) == config:
+            reads += 1
+            config.write_text("[malformed")
+        return parsed
+
+    with capture.store() as ledger:
+        cp = checkpoint(capture, ledger, EventKind.FILE_EDITED, "src/private.py", CapturePolicy())
+        monkeypatch.setattr(tomllib, "load", mutate_after_parse)
+        policy = source_policy(ledger, cp.session_id)
+        payload = json.loads(minimise(cp, CLASSES, policy))
+        assert payload["action_categories"] == payload["results"] == {}
+        assert payload["outcome_summaries"] == []
+        assert reads == 1
+        # A new boundary must validate the now-malformed file, not reuse an old cache.
         with pytest.raises(ValueError):
             source_policy(ledger, cp.session_id)

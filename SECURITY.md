@@ -27,7 +27,9 @@ secret-bearing actions lose their associated counts/results as whole blocks. Opa
 path tokens in edit targets or test scopes also withhold the entire action. Policy
 is loaded from each job's registered source worktree, regardless of where commands
 are invoked; missing/replaced worktrees and unreadable/malformed settings refuse
-processing. The
+processing. Each selected user/project settings file is parsed once per check;
+flags and exclusions use the same validated merged settings, with environment
+flag overrides. The egress policy never reopens files through tolerant loaders. The
 worker re-derives the projection from immutable checkpoints at initiation and output
 storage; changed exclusion policy suppresses an old projection. It never reopens
 transcripts. Request and
