@@ -1,0 +1,19 @@
+adapter = "codex"
+version = "0.141.0"
+session_identity = "stable"
+event_ids = "unknown"
+ordering = "unknown"
+known_omissions = ["Only the configured Windows hook paths and simulator scenarios were observed.", "No durable per-event sequence was established.", "Edits outside instrumented tool calls can be missed.", "Requested shell and patch scenarios yielded no PostToolUse record. The noninteractive /compact input did not establish compaction."]
+shutdown = "Forced kill, console break and simulated HTTP 429 ended the recording after prompt."
+fixtures = ["codex/0.141.0/compact.jsonl", "codex/0.141.0/delivery.jsonl", "codex/0.141.0/disconnected.jsonl", "codex/0.141.0/edit.jsonl", "codex/0.141.0/hook_catalog.jsonl", "codex/0.141.0/interrupt.jsonl", "codex/0.141.0/kill.jsonl", "codex/0.141.0/normal.jsonl", "codex/0.141.0/rate.jsonl", "codex/0.141.0/shell.jsonl"]
+
+[events]
+plan_updated = "yes"
+prompt_submitted = "yes"
+session_started = "yes"
+turn_stopped = "yes"
+
+[delivery]
+session_start = "yes"
+prompt = "yes"
+post_tool = "unknown"

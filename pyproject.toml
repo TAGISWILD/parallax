@@ -24,6 +24,7 @@ include = ["parallax*"]
 
 [tool.setuptools.package-data]
 "parallax.contracts.schema" = ["*.sql"]
+"parallax.adapters" = ["*.toml"]
 
 [tool.ruff]
 line-length = 100

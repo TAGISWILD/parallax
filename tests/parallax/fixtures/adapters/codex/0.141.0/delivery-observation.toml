@@ -1,0 +1,5 @@
+transport = "loopback simulator"
+platform = "Windows"
+scenario = "delivery.jsonl"
+session_start_marker_received = true
+prompt_marker_received = true

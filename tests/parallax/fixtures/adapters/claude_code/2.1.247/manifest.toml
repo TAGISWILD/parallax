@@ -1,0 +1,24 @@
+adapter = "claude_code"
+version = "2.1.247"
+session_identity = "stable"
+event_ids = "unknown"
+ordering = "unknown"
+known_omissions = ["Only the configured Windows hook paths and simulator scenarios were observed.", "No durable per-event sequence was established.", "Edits outside instrumented tool calls can be missed."]
+shutdown = "Forced kill stopped after prompt. Console break produced SessionEnd. Simulated HTTP 429 produced StopFailure."
+fixtures = ["claude_code/2.1.247/compact.jsonl", "claude_code/2.1.247/delivery.jsonl", "claude_code/2.1.247/disconnected.jsonl", "claude_code/2.1.247/hook_catalog.jsonl", "claude_code/2.1.247/interrupt.jsonl", "claude_code/2.1.247/kill.jsonl", "claude_code/2.1.247/normal.jsonl", "claude_code/2.1.247/rate.jsonl", "claude_code/2.1.247/task.jsonl"]
+
+[events]
+command_finished = "yes"
+compacting = "yes"
+file_edited = "yes"
+prompt_submitted = "yes"
+session_ended = "yes"
+session_started = "yes"
+tool_completed = "yes"
+turn_failed = "yes"
+turn_stopped = "yes"
+
+[delivery]
+session_start = "yes"
+prompt = "yes"
+post_tool = "unknown"

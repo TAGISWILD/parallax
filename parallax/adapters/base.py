@@ -12,14 +12,31 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 from parallax.capture.policy import encode_scope, minimise_command
 from parallax.contracts import clock
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.records import CapturedEvent, EventKind, Outcome
+
+
+def recorded_manifest(adapter: str) -> CapabilityManifest:
+    with Path(__file__).with_name(f"{adapter}.toml").open("rb") as stream:
+        data = tomllib.load(stream)
+    data["events"] = {EventKind(k): v for k, v in data["events"].items()}
+    data["fixtures"] = tuple(data["fixtures"])
+    data["known_omissions"] = tuple(data["known_omissions"])
+    data.setdefault("payload_limit", None)
+    return CapabilityManifest(**data)
+
 
 VERSIONS_FILE = "adapter-versions.json"
 UNKNOWN_VERSION = "unknown"
@@ -102,19 +119,14 @@ def plan_json(items: Sequence[tuple[str, str]]) -> str:
 
 class BaseAdapter:
     name: str = ""
-    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {}  # version prefix -> manifest
+    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {}
     version_keys: tuple[str, ...] = ("version",)
 
     def __init__(self, store_root: Path | None = None) -> None:
         self.store_root = store_root
 
     def manifest(self, version: str) -> CapabilityManifest | None:
-        if version == UNKNOWN_VERSION:
-            return None
-        for prefix, manifest in self.manifests.items():
-            if version == prefix or version.startswith(prefix.rstrip(".") + "."):
-                return manifest
-        return None
+        return self.manifests.get(version)
 
     def detect_version(self, payload: Mapping[str, Any]) -> str:
         for key in self.version_keys:

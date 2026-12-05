@@ -63,7 +63,7 @@ def test_full_session_is_captured(capture: Capture) -> None:
         [session] = store.sessions(capture.task_id)
         assert (session.adapter, session.adapter_version, session.adapter_session_ref) == (
             "claude_code",
-            "2.0.0",
+            "2.1.247",
             SESSION,
         )
         assert session.observed_branch == "main"

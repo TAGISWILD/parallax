@@ -6,7 +6,7 @@ Record each decision once: the date, what was decided, who agreed, and what it r
 
 | # | Question | Proposal | Decision | Date | Agreed by |
 |---|---|---|---|---|---|
-| D1 | Two adapters for the first release | Claude Code and Codex, if P3 qualifies them | _open_ | | |
+| D1 | Two adapters for the first release | Claude Code and Codex, if P3 qualifies them | Evaluation pins: Claude Code 2.1.247 and Codex CLI 0.141.0, observed on Windows. Release/platform approval remains open. | 2026-12-05 | |
 | D2 | Supported platforms | macOS and Linux; Windows best-effort for capture | _open_ | | |
 | D3 | Capture allowlist and default exclusions | `DEFAULT_ALLOWED_FIELDS` and `DEFAULT_EXCLUDE_GLOBS` in 01-contracts §3.3; request text off by default | _open_ | | |
 | D4 | Attempt lifecycle | Resume within the same task keeps the attempt and budget; a new attempt only via `parallax task retry` or an explicit replacement request | _open_ | | |

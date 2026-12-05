@@ -22,7 +22,7 @@ from tests.parallax.gitrepo import GitRepo
 def linked(
     git_repo: GitRepo, parallax_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[GitRepo, Path, str]:
-    monkeypatch.setenv("PARALLAX_CLAUDE_CODE_VERSION", "2.0.0")
+    monkeypatch.setenv("PARALLAX_CLAUDE_CODE_VERSION", "2.1.247")
     wt_path = git_repo.path.parent / "feature-wt"
     git_repo.git("worktree", "add", "-q", "-b", "feature", str(wt_path))
     with SqliteLedgerStore() as store:

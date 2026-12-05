@@ -55,7 +55,7 @@ class Capture:
 def capture(
     git_repo: GitRepo, parallax_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Capture]:
-    monkeypatch.setenv("PARALLAX_CLAUDE_CODE_VERSION", "2.0.0")
+    monkeypatch.setenv("PARALLAX_CLAUDE_CODE_VERSION", "2.1.247")
     with SqliteLedgerStore() as store:
         reg = identity.register(git_repo.path, store)
         task, _ = store.start_task(reg.repo.repo_id, "Fix the login redirect")

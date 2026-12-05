@@ -1,13 +1,4 @@
-"""Codex adapter (P1 S07).
-
-Hook events follow PRISM's Codex integration, verified against Codex 0.162:
-``SessionStart``, ``UserPromptSubmit``, ``PostToolUse`` and ``Stop``. Codex reads
-project hooks only for a trusted project and asks the user to review new hooks, so
-capture starts only after that review (recorded in the manifest's omissions).
-There is no failure or rate-limit hook: a stalled session is detected by inactivity
-(``last_event_at``), never by an invented signal. The manifest is PROVISIONAL until
-P3 pins versions and records fixtures.
-"""
+"""codex adapter. The runtime manifest reflects the recorded 0.141.0 scenarios."""
 
 from __future__ import annotations
 
@@ -15,7 +6,14 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
-from parallax.adapters.base import BaseAdapter, command_fields, mapping, plan_json, string
+from parallax.adapters.base import (
+    BaseAdapter,
+    command_fields,
+    mapping,
+    plan_json,
+    recorded_manifest,
+    string,
+)
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.records import CapturedEvent, EventKind, Outcome
 
@@ -25,6 +23,7 @@ PATCH_FILE = re.compile(
 COMMAND_TOOLS = frozenset({"shell", "exec_command", "local_shell", "container.exec", "Bash"})
 EDIT_TOOLS = frozenset({"Edit", "Write"})
 
+# Historical provisional manifest used by earlier card fixtures; excluded from runtime lookup.
 MANIFEST_0_162 = CapabilityManifest(
     adapter="codex",
     version="0.162",
@@ -54,6 +53,8 @@ MANIFEST_0_162 = CapabilityManifest(
     shutdown="kill or rate limit: no hook fires; rely on inactivity (last_event_at)",
     fixtures=("tests/parallax/fixtures/adapters/codex/0.162",),
 )
+
+MANIFEST_0_141 = recorded_manifest("codex")
 
 
 def _patch_text(tool_input: Mapping[str, Any]) -> str | None:
@@ -86,7 +87,7 @@ def _plan(tool_input: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 class CodexAdapter(BaseAdapter):
     name = "codex"
-    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {"0.162": MANIFEST_0_162}
+    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {MANIFEST_0_141.version: MANIFEST_0_141}
     version_keys = ("codex_version", "cli_version", "version")
 
     def normalise(self, hook_name: str, payload: Mapping[str, Any]) -> list[CapturedEvent]:
@@ -131,4 +132,8 @@ class CodexAdapter(BaseAdapter):
 
     def render_delivery(self, hook_name: str, text: str) -> str | None:
         # Codex adds SessionStart/UserPromptSubmit stdout to the context (as PRISM uses it).
-        return text if hook_name in ("SessionStart", "UserPromptSubmit") else None
+        return (
+            text
+            if hook_name in ("SessionStart", "UserPromptSubmit", "session_start", "prompt")
+            else None
+        )

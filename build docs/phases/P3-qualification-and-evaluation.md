@@ -6,7 +6,7 @@
 | **Wave** | 1 (weeks 1 to 3); runs the M1 gate |
 | **v5 stage** | 0 |
 | **Branch prefix** | `p3/` |
-| **Status** | Not started |
+| **Status** | Windows qualification evidence and evaluation tooling available. Consented task intake, owner scorecard freeze and M1 evaluation pending. |
 
 ## Goal
 
@@ -43,7 +43,7 @@ P3's first two slices unblock P1, so they come first, in week 1.
 
 ## Slices
 
-### S01 · Adapter qualification: Claude Code and Codex  [ ]
+### S01 · Adapter qualification: Claude Code and Codex  [x] (Windows evidence)
 
 - Pick and pin one version of each (record exact version strings in `decisions.md` D1).
 - `tests/benchmarks/parallax/recorder.py`: a tiny hook command that appends its stdin, hook name, time and process exit context to a JSONL file. Install it for every hook event the adapter documents, in a scratch repo.
@@ -51,7 +51,7 @@ P3's first two slices unblock P1, so they come first, in week 1.
 - Write `tests/parallax/fixtures/adapters/<adapter>/<version>/manifest.toml` matching `CapabilityManifest`. Anything not demonstrated is `unknown`. Note context-delivery points and payload limits only as observed or documented for that exact version.
 - **Done when:** both manifests and raw recordings exist (raw recordings stay on your machine until S02 sanitises them).
 
-### S02 · Sanitiser and replay  [ ]
+### S02 · Sanitiser and replay  [x]
 
 - `tests/benchmarks/parallax/sanitize.py`: replaces prompt text, file contents, home paths, usernames, tokens and URLs with stable placeholders, keeps structure, ordering and identifiers. Fails if a known secret pattern survives.
 - Commit sanitised fixtures under `tests/parallax/fixtures/adapters/<adapter>/<version>/*.jsonl`, one file per scenario.
@@ -65,13 +65,13 @@ P3's first two slices unblock P1, so they come first, in week 1.
 - Choose 12 pilot tasks × 3 repeats (v5 says this is a pilot, not a release-sized sample). Split by task family and repository **before** any tuning; keep a held-out set that nobody tunes on.
 - Store task definitions (prompt, starting commit, verification command, expected outcome notes) in `tests/benchmarks/parallax/tasks/`.
 
-### S04 · Baselines  [ ]
+### S04 · Baselines  [x]
 
 - For A: (1) original prompt plus `git diff`; (2) a structured handoff template filled by hand from the same information a careful developer would write.
 - For B (used in M2): (1) the same setup without retrieval; (2) ordinary repository documentation.
 - Each baseline is a harness arm with a written procedure, so it is not quietly weakened.
 
-### S05 · Harness  [ ]
+### S05 · Harness  [x]
 
 Extend the existing campaign tooling in `tests/benchmarks/parallax/`:
 
@@ -92,7 +92,7 @@ Extend the existing campaign tooling in `tests/benchmarks/parallax/`:
 - Interval method: predeclared 95% intervals that respect task families and repeated runs (for example a cluster bootstrap over families); gates apply to the adverse end, including an upper harm bound when zero events are observed.
 - `test_synthetic_release_scoring.py`: the `A/B · Synthetic release scoring` fixture, including v5's worked example (10% overlap, 20% saving on overlap, 9% overhead elsewhere → 6.1% overall loss → must fail).
 
-### S07 · Acceptance fixture registry and CI gate check  [ ]
+### S07 · Acceptance fixture registry and CI gate check  [x]
 
 - `tests/parallax/acceptance/registry.toml`: every v5 §11 scenario → owning phase → test file → milestone.
 - A pytest plugin or CI step that fails a milestone job when a required scenario has no test, is skipped or is `xfail`.
@@ -117,6 +117,8 @@ Building product features; tuning retrieval (P4) or distillation (P5).
 ## Notes for the next slice
 
 <!-- Each PR appends one or two lines here. -->
+
+Exact-version Windows JSONL recordings now cover two installed hosts. The older single-event JSON examples remain provisional. See the [qualification evidence](../../tests/parallax/fixtures/adapters/README.md) and [pilot procedure](../../tests/benchmarks/parallax/README.md). The runnable statistical scorer and milestone registry are in place. Real task consent, independent review, scorecard merge/tag, and the integrated P2 demo remain outstanding. Keep S08 pending until the application fixtures and both held-out comparisons pass.
 
 ## Kickoff prompt (first session of P3)
 
