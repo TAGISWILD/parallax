@@ -1,0 +1,35 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "11111111-aaaa-4bbb-8ccc-000000000001",
+        "command_digest": "sha256:328e123c63857fd8473bd4bd3581e655b08b7440d7f5d2c31cc375607582f539",
+        "exit_code": null,
+        "outcome": "interrupted",
+        "program": "npm",
+        "test_scope": ".",
+        "tool": "Bash"
+      },
+      "kind": "command_finished"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "permission_mode": "default",
+    "session_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "tool_input": {
+      "command": "npm test"
+    },
+    "tool_name": "Bash",
+    "tool_response": {
+      "interrupted": true,
+      "stderr": "",
+      "stdout": ""
+    },
+    "transcript_path": "/home/dev/.claude/projects/demo/session.jsonl"
+  },
+  "provisional": true
+}
