@@ -16,6 +16,7 @@ from rich.console import Console
 
 from parallax import __version__
 from parallax.contracts.store import StoreError
+from parallax.distill.cli import app as distill_app
 from parallax.flags import FlagError, load_flags
 
 if TYPE_CHECKING:
@@ -39,6 +40,9 @@ app.add_typer(repo_app, name="repo")
 app.add_typer(task_app, name="task")
 app.add_typer(handoff_app, name="handoff")
 app.add_typer(worktree_app, name="worktree")
+# Registration imports only command definitions; no store/model I/O.
+
+app.add_typer(distill_app, name="distill")
 out = Console(markup=False, highlight=False)
 err = Console(stderr=True, markup=False, highlight=False)
 P = ParamSpec("P")

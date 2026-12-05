@@ -19,7 +19,7 @@ Record each decision once: the date, what was decided, who agreed, and what it r
 
 | # | Question | Options | Decision | Date |
 |---|---|---|---|---|
-| D16 | Hosted distillation versus PRISM's "no API keys, never calls a model" principle | (a) optional extra, off by default, `SECURITY.md` updated; (b) local models only; (c) evaluation harness only | _open_ | |
+| D16 | Hosted distillation versus PRISM's "no API keys, never calls a model" principle | (a) optional extra, off by default, `SECURITY.md` updated; (b) local models only; (c) evaluation harness only | (b) Local models only; literal-loopback HTTP, no API keys, explicit per-model/provider consent; no hosted transport | 2026-12-05 (Atharva) |
 
 ## Before P6 (v5 §12, "before Stage C")
 
