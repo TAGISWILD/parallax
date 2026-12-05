@@ -50,10 +50,12 @@ CREATE UNIQUE INDEX distill_one_active_consent ON consent_generation(provider) W
 CREATE TRIGGER distill_checkpoint_session BEFORE INSERT ON hosted_job
 WHEN NOT EXISTS (SELECT 1 FROM checkpoint WHERE checkpoint_id=NEW.checkpoint_id AND session_id=NEW.source_session_id)
 BEGIN SELECT RAISE(ABORT, 'checkpoint belongs to a different source session'); END;
--- Source identity and its deletion fence belong to the original admission.
+-- Source identity, deletion fence and provider consent belong to the original admission.
 -- Lifecycle updates may clear payloads/change state but cannot reassign evidence.
-CREATE TRIGGER distill_source_immutable BEFORE UPDATE OF source_session_id,checkpoint_id,source_deletion_generation ON hosted_job
+CREATE TRIGGER distill_source_immutable BEFORE UPDATE OF source_session_id,checkpoint_id,source_deletion_generation,provider,consent_generation ON hosted_job
 WHEN NEW.source_session_id IS NOT OLD.source_session_id
   OR NEW.checkpoint_id IS NOT OLD.checkpoint_id
   OR NEW.source_deletion_generation IS NOT OLD.source_deletion_generation
-BEGIN SELECT RAISE(ABORT, 'distillation job source is immutable'); END;
+  OR NEW.provider IS NOT OLD.provider
+  OR NEW.consent_generation IS NOT OLD.consent_generation
+BEGIN SELECT RAISE(ABORT, 'distillation job admission binding is immutable'); END;

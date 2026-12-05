@@ -24,7 +24,8 @@ Tables and invariants:
   permits only local transports. Exact provider/consent, source session/checkpoint
   and deletion generation, binary payload <=8 KiB, source-capture-based expiry (untraceable outcomes refused), state and
   bounded attempt count. A trigger rejects a checkpoint/session mismatch on insert;
-  source session/checkpoint/deletion generation are immutable afterward.
+  source session/checkpoint/deletion generation and provider/consent generation are
+  immutable afterward, including after withdrawal and re-consent.
 - `distill_cursor`: monotonic checkpoint sequence per provider/session. Admission or
   a payload-free loss marker and cursor advancement commit in the same transaction.
   Callers must process checkpoints in order rather than silently skip a range.

@@ -12,9 +12,19 @@ from parallax.store.sqlite import SqliteLedgerStore
 
 
 @pytest.mark.parametrize(
-    "change", ["source_session_id", "checkpoint_id", "source_deletion_generation", "paired_source"]
+    "change",
+    [
+        "source_session_id",
+        "checkpoint_id",
+        "source_deletion_generation",
+        "paired_source",
+        "provider",
+        "consent_generation",
+    ],
 )
-def test_job_source_cannot_be_reassigned_after_insertion(tmp_path: Path, change: str) -> None:
+def test_job_admission_binding_cannot_be_reassigned_after_insertion(
+    tmp_path: Path, change: str
+) -> None:
     from parallax.contracts import clock
     from parallax.contracts.store import ConflictError
     from tests.parallax.unit.handoff.test_packet_render import make_world
@@ -37,7 +47,21 @@ def test_job_source_cannot_be_reassigned_after_insertion(tmp_path: Path, change:
                 "INSERT INTO hosted_job VALUES ('job','fixture',1,?,?,0,?,?,?,'queued',0)",
                 (cp.session_id, cp.checkpoint_id, b"{}", clock.now(), clock.now()),
             )
+        with ledger.write_transaction() as c:
+            assert c.execute("PRAGMA foreign_keys").fetchone() == (1,)
+            c.execute(
+                "INSERT INTO consent_generation VALUES ('other',1,?,NULL,'[]')", (clock.now(),)
+            )
+            c.execute(
+                "UPDATE consent_generation SET withdrawn_at=? WHERE provider='fixture'",
+                (clock.now(),),
+            )
+            c.execute(
+                "INSERT INTO consent_generation VALUES ('fixture',2,?,NULL,'[]')", (clock.now(),)
+            )
         assignments = {
+            "provider": ("provider=?", ("other",)),
+            "consent_generation": ("consent_generation=?", (2,)),
             "source_session_id": ("source_session_id=?", (successor.session_id,)),
             "checkpoint_id": ("checkpoint_id=?", (other_cp.checkpoint_id,)),
             "source_deletion_generation": ("source_deletion_generation=?", (1,)),
@@ -49,10 +73,15 @@ def test_job_source_cannot_be_reassigned_after_insertion(tmp_path: Path, change:
         sql, values = assignments[change]
         with pytest.raises(ConflictError), ledger.write_transaction() as c:
             c.execute(f"UPDATE hosted_job SET {sql} WHERE job_id='job'", values)
+        with ledger.read_connection() as c:
+            assert c.execute("SELECT provider,consent_generation FROM hosted_job").fetchone() == (
+                "fixture",
+                1,
+            )
         with ledger.write_transaction() as c:
             # Ordinary lifecycle updates and idempotent source assignments remain valid.
             c.execute(
-                "UPDATE hosted_job SET state='discarded',payload=X'',attempts=1,source_session_id=source_session_id WHERE job_id='job'"
+                "UPDATE hosted_job SET state='discarded',payload=X'',attempts=1,provider=provider,consent_generation=consent_generation,source_session_id=source_session_id WHERE job_id='job'"
             )
             assert c.execute(
                 "SELECT source_session_id,checkpoint_id,source_deletion_generation,state,length(payload),attempts FROM hosted_job"
