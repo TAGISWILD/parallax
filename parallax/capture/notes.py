@@ -76,14 +76,15 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 # Match URLs first so their contents aren't scanned as filenames. Path and filename
 # matches can be extended to include spaces when the longer span is confirmed.
+_URL = r"\b[a-zA-Z][a-zA-Z0-9+.-]*://(?:<redacted>@)?[^\s<>\"'`]+"
 _PATH_TOKEN = re.compile(
-    r"(?P<url>\b[a-zA-Z][a-zA-Z0-9+.-]*://(?:<redacted>@)?[^\s<>\"'`]+)"
+    rf"(?P<url>{_URL})"
     r"|(?<![\w<])(?:[A-Za-z]:[\\/]|~[\\/]|/|\.{1,2}[\\/])?"
     r"[\w.@+-]+(?:[\\/][\w.@+-]+)+[\\/]?"
     r"|(?<![\w/\\.])\.[\w.-]+"
     r"|(?<![\w.@+/\\-])(?P<basename>[\w.+-]+)(?![\w.@+/\\-])"
 )
-_QUOTED = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n]+)`")
+_DELIMITER = re.compile(rf"(?P<url>{_URL})|\"[^\"\n]+\"|(?<!\w)'[^'\n]+'|`[^`\n]+`|[()\n]")
 _ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|~[\\/]|/|\\\\")
 _TRAILING = ".,;:)]"
 _MAX_WORDS = 3  # words a path may span on either side of a detected token
@@ -162,15 +163,19 @@ def _relative(token: str, paths: PathPolicy) -> str | None:
     return rel
 
 
-def _replacement(token: str, paths: PathPolicy) -> tuple[str, bool] | None:
+def _replacement(
+    token: str, paths: PathPolicy, *, excluded_only: bool = False
+) -> tuple[str, bool] | None:
     """(new text, counts as a redaction) for a path token, or ``None`` to keep it."""
     looks_absolute = bool(_ABSOLUTE.match(token))
     rel = _relative(token, paths)
     if rel is None:
-        return ("<outside path>", True) if looks_absolute else None
+        return ("<outside path>", True) if looks_absolute and not excluded_only else None
     if rel != "." and paths.is_excluded(rel):
         hidden = paths.token(rel) if paths.policy.hide_excluded_paths else "<excluded path>"
         return hidden, True
+    if excluded_only:
+        return None
     if looks_absolute and rel != token:
         return rel, True  # private directory names (home, user) are not shared
     if "\\" in token and rel != token:
@@ -279,35 +284,68 @@ def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
     return line_end
 
 
-def _redact_quoted(text: str, paths: PathPolicy) -> tuple[str, int]:
-    """A quoted span is one path when it looks like one, so spaces never split it."""
-    count = 0
+def _delimited_spans(text: str) -> list[tuple[int, int]]:
+    """Find quoted and balanced parenthesized spans on each line, outer spans first."""
+    spans = []
+    openings: list[int] = []
+    for match in _DELIMITER.finditer(text):
+        if match.lastgroup == "url":
+            continue
+        delimiter = match.group()
+        if delimiter == "(":
+            openings.append(match.start())
+        elif delimiter == ")":
+            if openings:
+                spans.append((openings.pop(), match.end()))
+        elif delimiter == "\n":
+            openings.clear()
+        else:
+            spans.append(match.span())
+    return sorted(spans)
 
-    def replace(match: re.Match[str]) -> str:
-        nonlocal count
-        group = next(i for i in (1, 2, 3) if match.group(i) is not None)
-        inner = match.group(group)
-        candidate = re.sub(r":\d+(?::\d+)?$", "", inner.strip()).rstrip(_TRAILING)
-        if not (
-            re.search(r"[\\/]", candidate)
-            or candidate.startswith(".")
-            or _confirmed(candidate, paths)
-        ):
-            return match.group(0)
-        result = _replacement(candidate, paths)
+
+def _redact_delimited(text: str, paths: PathPolicy) -> tuple[str, int]:
+    count = 0
+    out: list[str] = []
+    pos = 0
+    for start, end in _delimited_spans(text):
+        if start < pos:
+            continue
+        inner = text[start + 1 : end - 1].strip()
+        if not inner or re.fullmatch(_URL, inner):
+            continue
+        # Delimiters identify the whole candidate, including names of deleted files.
+        result = _replacement(inner, paths, excluded_only=True)
         if result is None:
-            return match.group(0)
+            quoted = text[start] != "("
+            candidate = re.sub(r":\d+(?::\d+)?$", "", inner)
+            if quoted:
+                candidate = candidate.rstrip(_TRAILING)
+            if candidate != inner:
+                result = _replacement(candidate, paths, excluded_only=True)
+            if (
+                result is None
+                and quoted
+                and (
+                    re.search(r"[\\/]", candidate)
+                    or candidate.startswith(".")
+                    or _confirmed(candidate, paths)
+                )
+            ):
+                result = _replacement(candidate, paths)
+        if result is None:
+            continue
         hidden, counted = result
         count += int(counted)
-        quote = match.group(0)[0]
-        return quote + hidden + quote
-
-    return _QUOTED.sub(replace, text), count
+        out.append(text[pos : start + 1] + hidden + text[end - 1])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out), count
 
 
 def _redact_paths(text: str, paths: PathPolicy) -> tuple[str, int]:
     text, count = _strip_prefixes(text, paths)
-    text, n = _redact_quoted(text, paths)
+    text, n = _redact_delimited(text, paths)
     count += n
     out: list[str] = []
     pos = 0

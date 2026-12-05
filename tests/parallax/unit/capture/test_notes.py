@@ -84,8 +84,8 @@ def test_paths_inside_outside_and_excluded(tmp_path: Path) -> None:
 
 def test_urls_and_ordinary_words_survive(tmp_path: Path) -> None:
     text = (
-        "Docs at https://docs.example.invalid/guide/start?format=example.pem "
-        "explain the retry policy."
+        'Docs at "https://docs.example.invalid/guide/start?format=example.pem" '
+        "and https://docs.example.invalid/(example.pem) explain the retry policy."
     )
     assert redact(text, policy(tmp_path)).text == text
 
@@ -385,6 +385,25 @@ def test_excluded_standalone_filenames_with_spaces_never_reach_storage(capture: 
     assert stored == (
         f"Compared ({paths.token(default_name)}), {paths.token(custom_name)}, and public notes.txt."
     )
+
+
+def test_deleted_delimited_filename_never_reaches_storage(capture: Capture) -> None:
+    root = capture.repo.path
+    filename = "example  fixture (old).pem"
+    deleted = root / filename
+    deleted.touch()
+    deleted.unlink()
+    with capture.store() as ledger:
+        token = path_policy_for(root, ledger).token(filename)
+        add_explicit(
+            ledger,
+            root,
+            capture.task_id,
+            f"Removed \"{filename}\", '{filename}', `{filename}`, and ({filename}).",
+            "local user",
+        )
+        [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert stored == f"Removed \"{token}\", '{token}', `{token}`, and ({token})."
 
 
 def test_excluded_path_with_spaces_never_reaches_storage(capture: Capture) -> None:
