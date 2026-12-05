@@ -75,10 +75,17 @@ _SESSION_COLS = (
     "session_id, task_id, attempt_id, adapter, adapter_version, adapter_session_ref, "
     "worktree_id, observed_branch, observed_head, started_at"
 )
-_CHECKPOINT_COLS = (
+_CHECKPOINT_COLS_V1 = (
     "checkpoint_id, session_id, seq, source_first, source_last, request_seq, plan_json, "
     "actions_json, coverage, observation_id, committed_at"
 )
+# Contract v2: ownership recorded at commit time (migration 002).
+_CHECKPOINT_COLS = (
+    _CHECKPOINT_COLS_V1 + ", holder_generation_at_commit, holder_session_id_at_commit"
+)
+# A read-only client may open an unmigrated v1 store: those rows have no
+# attribution, so read them as unknown (NULL) instead of failing.
+_CHECKPOINT_SELECT_V1 = _CHECKPOINT_COLS_V1 + ", NULL, NULL"
 
 
 def _translate(exc: sqlite3.Error) -> StoreError:
@@ -259,6 +266,8 @@ class SqliteLedgerStore:
             coverage=Coverage(row[8]),
             observation_id=None if row[9] is None else str(row[9]),
             committed_at=str(row[10]),
+            holder_generation_at_commit=None if row[11] is None else int(row[11]),
+            holder_session_id_at_commit=None if row[12] is None else str(row[12]),
         )
 
     @staticmethod
@@ -716,10 +725,13 @@ class SqliteLedgerStore:
             coverage = weakest_coverage(
                 draft.coverage, self._coverage_state(conn, session.session_id)
             )
+            # Ownership comes from the task row inside this transaction, which
+            # serialises with take_over; draft-supplied values are ignored.
+            owner = self._get_task(conn, session.task_id)
             committed_at = clock.now()
             conn.execute(
                 f"INSERT INTO checkpoint ({_CHECKPOINT_COLS}) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     checkpoint_id,
                     session.session_id,
@@ -732,6 +744,8 @@ class SqliteLedgerStore:
                     coverage.value,
                     draft.observation_id,
                     committed_at,
+                    owner.holder_generation,
+                    owner.holder_session_id,
                 ),
             )
             conn.execute(
@@ -761,6 +775,8 @@ class SqliteLedgerStore:
                 coverage=coverage,
                 observation_id=draft.observation_id,
                 committed_at=committed_at,
+                holder_generation_at_commit=owner.holder_generation,
+                holder_session_id_at_commit=owner.holder_session_id,
             )
 
     # -------------------------------------------------------------------- reads
@@ -859,9 +875,9 @@ class SqliteLedgerStore:
     def checkpoints(self, session_id: str, after_seq: int = 0) -> list[Checkpoint]:
         with self._read() as conn:
             self._get_session(conn, session_id)
+            columns = _CHECKPOINT_COLS if self.contract_version >= 2 else _CHECKPOINT_SELECT_V1
             rows = conn.execute(
-                f"SELECT {_CHECKPOINT_COLS} FROM checkpoint WHERE session_id = ? AND seq > ? "
-                "ORDER BY seq",
+                f"SELECT {columns} FROM checkpoint WHERE session_id = ? AND seq > ? ORDER BY seq",
                 (session_id, after_seq),
             ).fetchall()
         return [self._checkpoint_row(r) for r in rows]
@@ -953,6 +969,10 @@ class SqliteLedgerStore:
                 return fail("generation_changed")
             if tip != req.expected_source_tip:
                 return fail("tip_advanced")
+            # Contract v2: a different holder can advance the task pointer without
+            # moving the source tip or the generation. None checks an empty pointer.
+            if task.current_checkpoint_id != req.expected_current_checkpoint_id:
+                return fail("current_checkpoint_changed")
             resulting = task.holder_generation + 1
             handoff = Handoff(
                 handoff_id=ids.new_id(),
