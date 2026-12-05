@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from parallax.contracts import clock
+from tests.parallax.gitrepo import GitRepo
 
 
 @pytest.fixture(autouse=True)
@@ -33,3 +34,15 @@ def fake_clock() -> Iterator[clock.FakeClock]:
     fake = clock.FakeClock()
     with clock.use_clock(fake):
         yield fake
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> GitRepo:
+    repo = GitRepo(tmp_path / "repo")
+    repo.path.mkdir()
+    repo.git("init", "-q")
+    repo.git("config", "core.autocrlf", "false")
+    repo.write("README.md", "hello\n")
+    repo.write("src/app.py", "print('hi')\n")
+    repo.commit_all("initial")
+    return repo

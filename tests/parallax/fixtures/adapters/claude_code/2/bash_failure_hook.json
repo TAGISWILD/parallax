@@ -1,0 +1,31 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "11111111-aaaa-4bbb-8ccc-000000000001",
+        "command_digest": "sha256:2b01214d32c382dbc73bf6b493bedb7926324af27bad3ee888f66774b9b114c8",
+        "exit_code": null,
+        "outcome": "failed",
+        "program": "pytest",
+        "test_scope": ".",
+        "tool": "Bash"
+      },
+      "kind": "command_finished"
+    }
+  ],
+  "hook": "PostToolUseFailure",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "error": "Command failed",
+    "hook_event_name": "PostToolUseFailure",
+    "permission_mode": "default",
+    "session_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "tool_input": {
+      "command": "pytest"
+    },
+    "tool_name": "Bash",
+    "transcript_path": "/home/dev/.claude/projects/demo/session.jsonl"
+  },
+  "provisional": true
+}
