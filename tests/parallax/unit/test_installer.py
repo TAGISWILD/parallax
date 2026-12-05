@@ -135,7 +135,11 @@ def test_apply_configures_everything_and_is_idempotent(
     assert load_consent(store) == {"claude_code", "codex", "antigravity"}
     if sys.platform != "win32":
         assert oct((store / CONSENT_FILE).stat().st_mode & 0o777) == "0o600"
-    assert (result.backup_dir / str(home / ".claude.json").strip("/").replace("/", "__")).exists()
+    assert any(
+        json.loads(p.read_text()).get("numStartups") == 3
+        for p in result.backup_dir.iterdir()
+        if p.read_text().lstrip().startswith("{")
+    )
     assert result.self_test is not None and result.self_test["ok"], result.self_test
     assert result.self_test["registered"] is True
 
@@ -298,3 +302,28 @@ def test_installer_preserves_a_supported_shared_config_symlink(
     assert not result.failed, result.failed
     assert link.is_symlink()
     assert "parallax" in json.loads(shared.read_text())["mcpServers"]
+
+
+def test_backup_copies_inside_backup_directory_before_live_config_changes(tmp_path: Path) -> None:
+    from parallax.installer import _backup
+
+    # On Windows this is a drive-qualified path: joining it directly onto the
+    # backup directory used to discard that directory and copy onto itself.
+    source = tmp_path / "home" / "config.json"
+    source.parent.mkdir()
+    source.write_text('{"existing": true}', encoding="utf-8")
+    backup_dir = tmp_path / "backups"
+    _backup(source.absolute(), backup_dir)
+    backups = list(backup_dir.iterdir())
+    assert len(backups) == 1
+    backup = backups[0]
+    assert backup.resolve().parent == backup_dir.resolve()
+    assert backup.read_bytes() == source.read_bytes()
+    source.write_text('{"updated": true}', encoding="utf-8")
+    assert backup.read_text(encoding="utf-8") == '{"existing": true}'
+    # Identically named configs in different app folders must not collide.
+    second = tmp_path / "other" / source.name
+    second.parent.mkdir()
+    second.write_text("second", encoding="utf-8")
+    _backup(second, backup_dir)
+    assert len(list(backup_dir.iterdir())) == 2

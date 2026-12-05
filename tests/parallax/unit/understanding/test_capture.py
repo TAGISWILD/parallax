@@ -506,3 +506,50 @@ def test_capture_delivery_rechecks_both_worktree_policies(
         codex.call("parallax_reasoning_search", query="already_stored_private_text")["entries"]
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "mutation", ["replacement", "rewrite", "same_prefix_replacement", "consumed_rewrite", "legacy"]
+)
+def test_changed_transcript_boundary_never_imports_or_delivers_unrelated_text(
+    setup_env: tuple[Path, Path], mutation: str
+) -> None:
+    repo, home = setup_env
+    log = home / ".claude/projects/-repo" / f"{CLAUDE_SESSION}.jsonl"
+    original = claude_line("user", "pre-task private text")
+    write_lines(log, [original])
+    claude = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
+    started = claude.call("parallax_task_start", goal="verify source integrity")
+    if mutation == "consumed_rewrite":
+        write_lines(log, [claude_line("user", "legitimate post-task text")], mode="a")
+        claude.call("parallax_task_select", task_id=started["task_id"])
+        with SqliteLedgerStore() as ledger:
+            assert ledger.conn.execute("SELECT next_line FROM transcript_source").fetchone()[0] == 2
+    if mutation == "legacy":
+        with SqliteLedgerStore() as ledger:
+            # Recreate the real v8 source layout, then exercise the v9 upgrade.
+            for column in ("file_identity", "prefix_bytes", "prefix_sha256"):
+                ledger.conn.execute(f"ALTER TABLE transcript_source DROP COLUMN {column}")
+            ledger.conn.execute("UPDATE schema_meta SET value='8' WHERE key='contract_version'")
+        write_lines(log, [claude_line("user", "unrelated_replacement_secret")], mode="a")
+    else:
+        lines = [
+            original
+            if mutation in ("same_prefix_replacement", "consumed_rewrite")
+            else claude_line("user", "different history")
+        ]
+        lines += [claude_line("user", "unrelated_replacement_secret")] * 3
+        if mutation in ("replacement", "same_prefix_replacement"):
+            other = log.with_suffix(".replacement")
+            write_lines(other, lines)
+            other.replace(log)
+        else:
+            write_lines(log, lines)
+    codex = App(repo, "codex", "0.163.0")
+    preview = codex.call("parallax_continue_preview")
+    assert "unrelated_replacement_secret" not in json.dumps(preview)
+    assert "unrelated_replacement_secret" not in json.dumps(codex.call("parallax_reasoning_search"))
+    with SqliteLedgerStore() as ledger:
+        assert not ledger.conn.execute(
+            "SELECT 1 FROM transcript_entry WHERE text LIKE '%unrelated_replacement_secret%'"
+        ).fetchall()

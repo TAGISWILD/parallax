@@ -36,6 +36,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(6, "006_working_notes.sql"),
     Migration(7, "007_understanding.sql"),
     Migration(8, "008_transcripts.sql"),
+    Migration(9, "009_transcript_integrity.sql"),
 )
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
@@ -119,6 +120,11 @@ def _check_lineage(conn: sqlite3.Connection, version: int, migrations: Sequence[
         columns = {r[1] for r in conn.execute("PRAGMA table_info(transcript_source)")}
         if "start_line" not in columns:
             raise IncompatibleStoreError("transcript store has no task capture boundary")
+
+    if version >= 9:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(transcript_source)")}
+        if not {"file_identity", "prefix_bytes", "prefix_sha256"} <= columns:
+            raise IncompatibleStoreError("transcript store has no source integrity fields")
 
 
 def migrate(

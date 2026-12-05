@@ -1,4 +1,4 @@
-# Proposal: understanding checkpoint contract (v7, transcripts v8)
+# Proposal: understanding checkpoint contract (v7, transcripts v8, integrity v9)
 
 Status: **proposed — needs all three owners' review before merge.** Roadmap v6 · R1.
 Code on this branch implements the proposal so it can be reviewed against running
@@ -79,8 +79,8 @@ content under the same ID is a `ConflictError`.
 ## Migration, rollback, old writers
 
 * Canonical migration 6 is PR #21 working notes; understanding follows at 7 and
-  task-bounded transcripts at 8. `CONTRACT_VERSION` is 8.
-* Older clients refuse to write a v8 store (existing v5 §9 rule) — this includes
+  task-bounded transcripts at 8 and source integrity at 9. `CONTRACT_VERSION` is 9.
+* Older clients refuse to write a v9 store (existing v5 §9 rule) — this includes
   the PR #19 capture hooks if they run v5 code against an upgraded store. **Owners
   must decide** whether that is acceptable for the local pilot or whether hooks
   must be upgraded together.
@@ -163,3 +163,22 @@ qualification.
   task. A rejected new-task request also leaves selection and task creation untouched.
 - General installer fixtures use regular files. Symlink behavior has a dedicated
   capability-dependent test; Unix mode assertions do not run as Windows ACL checks.
+
+## Second review: transcript integrity and Windows backups
+
+Migration 9 adds the source file identity (device/inode), consumed-prefix byte
+length and SHA-256 digest. Capture parses the same immutable byte snapshot that
+it verifies. A replacement file, changed consumed prefix, missing integrity anchor
+or concurrent cursor update refuses capture rather than importing new content.
+Normal appends remain supported. Existing v8 links retain their stored entries but
+cannot capture more automatically: start a new task/session with a fresh boundary.
+The migration deliberately does not bless an existing file as the old source.
+
+This verifies local append-only continuity, not provider authenticity. The snapshot
+currently reads the log into memory; very large logs still need a bounded streaming
+implementation before a production release.
+
+Config backups now use a relative SHA-256 filename derived from the absolute source
+path, avoiding Windows drive-qualified paths overriding the backup directory and
+avoiding collisions between apps with the same config basename. Runtime Windows
+validation still requires a Windows reviewer/runner.

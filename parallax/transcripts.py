@@ -12,6 +12,7 @@ never guessed. Only the file linked to one Parallax session is read.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import time
@@ -65,8 +66,13 @@ def _entry(
     return Entry(line, part, at, kind, capped, tool, cut)
 
 
-def _lines(path: Path, start: int) -> Iterator[tuple[int, dict[str, Any]]]:
-    with path.open(encoding="utf-8", errors="replace") as stream:
+def _lines(path: Path | bytes, start: int) -> Iterator[tuple[int, dict[str, Any]]]:
+    source = (
+        io.StringIO(path.decode("utf-8", errors="replace"), newline=None)
+        if isinstance(path, bytes)
+        else path.open(encoding="utf-8", errors="replace")
+    )
+    with source as stream:
         for number, raw in enumerate(stream):
             if number < start:
                 continue
@@ -106,7 +112,7 @@ def _compact(value: object) -> str:
 # ------------------------------------------------------------------ Claude Code
 
 
-def read_claude_code(path: Path, start: int = 0) -> tuple[list[Entry], int]:
+def read_claude_code(path: Path | bytes, start: int = 0) -> tuple[list[Entry], int]:
     """Entries from ``start``; returns (entries, next line to read)."""
     out: list[Entry] = []
     next_line = start
@@ -158,7 +164,7 @@ def read_claude_code(path: Path, start: int = 0) -> tuple[list[Entry], int]:
 # ------------------------------------------------------------------------ Codex
 
 
-def read_codex(path: Path, start: int = 0) -> tuple[list[Entry], int]:
+def read_codex(path: Path | bytes, start: int = 0) -> tuple[list[Entry], int]:
     out: list[Entry] = []
     next_line = start
     names: dict[str, str] = {}

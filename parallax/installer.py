@@ -24,6 +24,7 @@ shadow the installed package (R0 finding).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -148,7 +149,7 @@ def _backup(path: Path, backup_dir: Path) -> None:
     if not source.exists():
         return
     backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    name = str(source).strip("/").replace("/", "__")
+    name = "config-" + hashlib.sha256(str(source.absolute()).encode()).hexdigest() + ".bak"
     destination = backup_dir / name
     shutil.copy2(source, destination)
     destination.chmod(0o600)

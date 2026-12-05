@@ -12,6 +12,9 @@ File reads happen outside store transactions; transactions hold SQLite work only
 
 from __future__ import annotations
 
+import hashlib
+import io
+import os
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -82,7 +85,7 @@ class TranscriptCapture:
         return None if row is None else (Path(row[0]), row[1], int(row[2]))
 
     def sync(self, session: Session) -> SyncResult:
-        """Link the session's log if needed, then copy any new part of it."""
+        """Capture one immutable snapshot, verifying identity and consumed bytes."""
         found = self.source(session.session_id)
         if found is None:
             located = locate(
@@ -91,35 +94,74 @@ class TranscriptCapture:
             if located is None:
                 return SyncResult(False, None, 0)
             path, fmt = located
-            # Claude's existing log may contain unrelated earlier conversation.
-            # Start at its current EOF. Codex is linked only after the app logs
-            # the task's returned Parallax session ID; skip through that marker.
-            start = 0
-            marker = None
-            needle = session.session_id.encode()
-            with path.open("rb") as stream:
-                for i, line in enumerate(stream):
-                    start = i + 1
-                    if fmt == "codex" and marker is None and needle in line:
-                        marker = start
-            if marker is not None:
-                start = marker
+        else:
+            path, fmt, _ = found
+        # Parse exactly the bytes that were verified, never reopen the path for parsing.
+        # Appends between snapshots are supported; any write during a snapshot
+        # is rejected conservatively and can be retried.
+        with path.open("rb") as stream:
+            snapshot_before = os.fstat(stream.fileno())
+            data = stream.read()
+            after = os.fstat(stream.fileno())
+        current = path.stat()
+        identity = f"{snapshot_before.st_dev}:{snapshot_before.st_ino}"
+        if (snapshot_before.st_dev, snapshot_before.st_ino) != (current.st_dev, current.st_ino) or (
+            snapshot_before.st_size,
+            snapshot_before.st_mtime_ns,
+            snapshot_before.st_ctime_ns,
+        ) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError("source log changed during capture; retry required")
+        lines = io.BytesIO(data).readlines()
+        if found is None:
+            start = len(lines)
+            if fmt == "codex":
+                needle = session.session_id.encode()
+                start = next((i + 1 for i, line in enumerate(lines) if needle in line), start)
+            prefix_bytes = sum(map(len, lines[:start]))
+            digest = hashlib.sha256(data[:prefix_bytes]).hexdigest()
             now = clock.now()
             with self.ledger.write_transaction() as conn:
                 conn.execute(
-                    "INSERT OR IGNORE INTO transcript_source VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (session.session_id, str(path), fmt, start, start, now, now),
+                    "INSERT OR IGNORE INTO transcript_source "
+                    "(session_id,path,format,start_line,next_line,linked_at,updated_at,"
+                    "file_identity,prefix_bytes,prefix_sha256) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        session.session_id,
+                        str(path),
+                        fmt,
+                        start,
+                        start,
+                        now,
+                        now,
+                        identity,
+                        prefix_bytes,
+                        digest,
+                    ),
                 )
-            found = self.source(session.session_id)
-            assert found is not None
-        path, fmt, start = found
-        try:
-            size_lines = sum(1 for _ in path.open("rb"))
-        except OSError:
-            return SyncResult(True, str(path), 0)
-        if size_lines < start:
-            raise ValueError("source log was truncated; capture boundary cannot be reused")
-        entries, next_line = READERS[fmt](path, start)
+        with self.ledger.read_connection() as conn:
+            boundary = conn.execute(
+                "SELECT path,format,next_line,file_identity,prefix_bytes,prefix_sha256 "
+                "FROM transcript_source WHERE session_id=?",
+                (session.session_id,),
+            ).fetchone()
+        assert boundary is not None
+        saved_path, saved_fmt, start, saved_identity, prefix_bytes, digest = boundary
+        if saved_identity is None or prefix_bytes is None or digest is None:
+            raise ValueError("source log has no verified boundary; start a new task/session")
+        if (
+            str(path) != saved_path
+            or fmt != saved_fmt
+            or identity != saved_identity
+            or len(data) < prefix_bytes
+            or hashlib.sha256(data[:prefix_bytes]).hexdigest() != digest
+            or len(lines) < start
+        ):
+            raise ValueError(
+                "source log identity or prefix changed; capture boundary cannot be reused"
+            )
+        entries, next_line = READERS[fmt](data, start)
+        new_prefix_bytes = max(prefix_bytes, sum(map(len, lines[:next_line])))
+        new_digest = hashlib.sha256(data[:new_prefix_bytes]).hexdigest()
         now = clock.now()
         rows = []
         for e in entries:
@@ -139,6 +181,25 @@ class TranscriptCapture:
                 )
             )
         with self.ledger.write_transaction() as conn:
+            # Concurrent syncs must not roll the cursor or its integrity anchor back.
+            updated = conn.execute(
+                "UPDATE transcript_source SET next_line=?,updated_at=?,prefix_bytes=?,"
+                "prefix_sha256=? WHERE session_id=? AND next_line=? AND file_identity=? "
+                "AND prefix_bytes=? AND prefix_sha256=?",
+                (
+                    next_line,
+                    now,
+                    new_prefix_bytes,
+                    new_digest,
+                    session.session_id,
+                    start,
+                    saved_identity,
+                    prefix_bytes,
+                    digest,
+                ),
+            ).rowcount
+            if not updated:
+                raise ValueError("source capture boundary changed concurrently; retry required")
             before = conn.total_changes
             conn.executemany(
                 "INSERT OR IGNORE INTO transcript_entry "
@@ -147,13 +208,13 @@ class TranscriptCapture:
                 rows,
             )
             added = conn.total_changes - before
-            conn.execute(
-                "UPDATE transcript_source SET next_line = ?, updated_at = ? WHERE session_id = ?",
-                (next_line, now, session.session_id),
-            )
-        lines = [e.line for e in entries]
+        captured_lines = [e.line for e in entries]
         return SyncResult(
-            True, str(path), added, min(lines) if lines else None, max(lines) if lines else None
+            True,
+            str(path),
+            added,
+            min(captured_lines) if captured_lines else None,
+            max(captured_lines) if captured_lines else None,
         )
 
     def entries(
