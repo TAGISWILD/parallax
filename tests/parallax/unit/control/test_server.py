@@ -135,6 +135,11 @@ def test_http_save_preview_accept_preserve_atomic_preconditions(server: ControlS
     token = preview["selection_token"]
     status, accepted = call(server, "/v1/continue/accept", {**second, "selection_token": token})
     assert status == 200 and accepted["took_over"], accepted
+    receipts = [
+        json.loads(line)
+        for line in (server.api.store / "delivery" / "receipts.jsonl").read_text().splitlines()
+    ]
+    assert receipts and all(row["route"] == "http" for row in receipts)
     # An old writer cannot save after the HTTP continuation takes ownership.
     status, stale = call(
         server,

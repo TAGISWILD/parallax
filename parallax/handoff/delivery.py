@@ -314,7 +314,13 @@ def deliver(
     route: Route = fallback
     reason = "unsupported_delivery"
     if destination.point in {"cli", "mcp", "http"}:
-        route = "cli" if destination.point == "cli" else "mcp"
+        route = (
+            "http"
+            if destination.point == "http"
+            else "cli"
+            if destination.point == "cli"
+            else "mcp"
+        )
         reason = "local_output"
     else:
         manifest = _manifest(adapter, destination)

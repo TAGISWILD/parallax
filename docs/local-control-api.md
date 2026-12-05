@@ -38,7 +38,10 @@ are serialized and socket reads time out after five seconds. The stdlib server i
 for a trusted local development boundary, not an Internet service.
 
 Every body has `session_id`, a stable canonical UUID chosen by the controller for
-one conversation. It maps to an attributed `tandem` session, never Claude/Codex.
+one conversation. Session IDs are attribution/retry identifiers, not per-job
+authorization: every bearer has the same whole-worktree authority and could reuse
+a known ID. This v1 boundary is for one trusted controller, not mutually untrusted
+workers; those require separately scoped credentials before deployment. It maps to an attributed `tandem` session, never Claude/Codex.
 Reconnect with the same UUID to retry a committed handoff. Arbitrary workspace,
 adapter, provider and approval fields are refused.
 
