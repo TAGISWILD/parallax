@@ -307,3 +307,47 @@ def test_purge_marks_only_affected_conflicts_and_allows_reresolution(linked: Any
             "SELECT state FROM card_conflict_purge WHERE conflict_id='affected'"
         ).fetchone() == ("reviewed",)
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.parametrize("column", ["created_at", "expires_at"])
+def test_capture_deadline_cannot_be_extended(linked: Any, column: str) -> None:
+    ledger, _cards, _first, _cp = linked
+    with pytest.raises(ConflictError), ledger.write_transaction() as c:
+        c.execute(f"UPDATE hosted_job SET {column}=?", ("2099-01-01T00:00:00.000Z",))
+    with ledger.write_transaction() as c:
+        c.execute(f"UPDATE hosted_job SET {column}={column}")
+
+
+@pytest.mark.parametrize(
+    "mode,kind", [("automatic", "entry"), ("automatic", "expansion"), ("deliberate", "entry")]
+)
+def test_expired_origin_cannot_accept_content_receipts(linked: Any, mode: str, kind: str) -> None:
+    ledger, _cards, first, cp = linked
+    attempt = ledger.session(cp.session_id).attempt_id
+    with ledger.read_connection() as c:
+        expires = c.execute("SELECT expires_at FROM hosted_job").fetchone()[0]
+    with pytest.raises(ConflictError), ledger.write_transaction() as c:
+        c.execute(
+            "INSERT INTO card_delivery VALUES ('late',?,?, 'fixture:prompt',?,?,5,'bound',?)",
+            (attempt, first.revision_id, mode, kind, expires),
+        )
+    assert ledger.conn.execute("SELECT COUNT(*) FROM card_delivery").fetchone()[0] == 0
+
+
+def test_delivery_label_survives_content_purge(linked: Any) -> None:
+    ledger, cards, first, cp = linked
+    revision = cards.revise(first.card_id, 1, source=CardSource.HUMAN, conclusion="reviewed")
+    attempt = ledger.session(cp.session_id).attempt_id
+    budget.record(
+        ledger, attempt, revision.revision_id, "fixture:prompt", "automatic", "entry", 20, "bound"
+    )
+    with ledger.write_transaction() as c:
+        c.execute("UPDATE hosted_job SET state='discarded'")
+        assert c.execute("SELECT card_id,revision_no FROM card_delivery_reference").fetchone() == (
+            first.card_id,
+            2,
+        )
+    budget.record(
+        ledger, attempt, revision.revision_id, "fixture:prompt", "control", "notice", 5, "bound"
+    )
+    assert ledger.conn.execute("SELECT COUNT(*) FROM card_delivery_reference").fetchone()[0] == 2

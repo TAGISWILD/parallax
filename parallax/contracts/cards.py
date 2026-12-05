@@ -138,6 +138,14 @@ class CardStore(Protocol):
         """
         ...
 
+    def distilled_deadline(self, card_id: str) -> str | None:
+        """Original source deadline for a live derived card; None for other cards.
+
+        Editing/concluding never extends this deadline. Expired/suppressed cards
+        refuse access. Surface this before human adoption/editing decisions.
+        """
+        ...
+
     def revise(self, card_id: str, expected_revision_no: int, **changes: Any) -> CardRevision:
         """A new immutable revision. Raises ``RevisionConflictError`` on a stale base."""
         ...
