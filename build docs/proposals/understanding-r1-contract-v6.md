@@ -1,0 +1,147 @@
+# Proposal: understanding checkpoint contract (v6)
+
+Status: **proposed — needs all three owners' review before merge.** Roadmap v6 · R1.
+Code on this branch implements the proposal so it can be reviewed against running
+tests. The understanding migration adds tables; the branch also proposes a separate
+v7 transcript migration. Neither is approved for a production-store upgrade.
+
+## What is recorded
+
+One linear chain of agent-authored revisions per task
+(`parallax/contracts/understanding.py`, schema `006_understanding.sql`).
+
+| Field | Source | Notes |
+|---|---|---|
+| goal, summary | author | text or explicit gap (`unknown` / `not_applicable`) |
+| claims[] | author | `finding` / `hypothesis` / `refuted`, each with evidence refs (`checkpoint`, `event`, `path`, `command`, `test`, `commit`, `note`) |
+| approach | author | chosen approach + rationale (rationale may be a gap) |
+| rejected[], failed_attempts[], uncertainties[] | author | each item bounded |
+| next_action, next_verification | author | text or gap |
+| declared_coverage | author | `whole_task` / `since_parent` / `partial` / `unknown`; never upgraded by the store |
+| revision_no, parent_id | store | gapless per task; parent is the previous latest |
+| session_id, author (adapter), worktree_id | store | from the writer's session |
+| holder_generation_at_commit | store | read inside the write transaction |
+| request_seq | writer, checked | must equal the task's latest request revision |
+| observed_branch / observed_head | service | read live from the worktree, not from the agent |
+| checkpoint_id | store | payload-free carrier checkpoint committed in the same transaction |
+| withheld[] | service | field paths replaced by a marker because they matched an exclusion |
+| content_digest, created_at, withdrawn_at | store | |
+
+Bounds (proposal values, D6-style decision): 2,000 chars per text, 500 per
+evidence ref, 24 items per list, 12 evidence refs per claim, 48 KiB per record.
+Empty strings are rejected: missing information must be an explicit gap.
+
+It is *active task understanding*, not a decision card. Promotion to a card is a
+separate, later, human step.
+
+## Ownership and stale writes
+
+Every save names what it read: `expected_parent_id`, `expected_generation`,
+`request_seq`. Inside one `BEGIN IMMEDIATE` transaction (the same one that
+serialises `take_over` and `commit_checkpoint`) the store checks, in order:
+
+1. the session belongs to the task → `not_member`
+2. the task is open → `task_closed`
+3. the session is the task's current holder → `not_holder`
+4. the holder generation matches → `generation_changed`
+5. the latest revision is the named parent → `parent_changed`
+6. the request revision is the latest → `request_changed`
+
+Any failure raises `StaleUnderstandingError` with the current values and writes
+nothing (no revision, no carrier checkpoint). A trigger backstops rule 3 at the
+SQL level. A caller-supplied generation is a precondition only, never authority.
+
+**Why a carrier checkpoint.** It moves `task.current_checkpoint_id`, so a
+successor continues through the existing P2 `ResumeService.select` +
+`LedgerStore.take_over`. There is no second ownership mechanism.
+
+Conflicting explanations stay visible: a successor writes its own revision whose
+parent is the predecessor's; both remain, attributed. Nothing is merged.
+
+Retries: a save that supplies an existing `understanding_id` with identical
+session and content returns the stored record (`duplicate=True`); different
+content under the same ID is a `ConflictError`.
+
+## Privacy
+
+* Before persistence, every text value is checked against the capture defaults
+  plus the repository `exclude_globs` (the same matcher delivery uses). Matching
+  values are replaced by a fixed marker and their paths recorded in `withheld`.
+* At egress, each item is a separate `DeliveryBlock` under a new
+  `Field.UNDERSTANDING`, sent through `deliver()`: per-destination approval,
+  exclusions again, budget, framing as untrusted data, delivery receipt.
+* Approval comes from the private `delivery.toml` or from the person in the app
+  (MCP elicitation). A tool argument can never approve.
+* Withdrawal removes content permanently and keeps the payload-free row so the
+  chain and numbering stay intact. Retention/expiry rules for originals and derived
+  summaries still need an owner decision (open question 3).
+
+## Migration, rollback, old writers
+
+* Additive migration 6; `CONTRACT_VERSION` 5 → 6.
+* Old (v5) clients refuse to write a v6 store (existing v5 §9 rule) — this includes
+  the PR #19 capture hooks if they run v5 code against an upgraded store. **Owners
+  must decide** whether that is acceptable for the local pilot or whether hooks
+  must be upgraded together.
+* Rollback = stop using v6 code; v6 rows are ignored by nothing older, because
+  older code cannot write the store at all. No down-migration is proposed.
+* Not yet covered: `task export`/`import` and backup verification do not carry
+  understanding rows (follow-up before any release).
+
+## Fixtures
+
+`tests/parallax/fixtures/understanding/`:
+
+* `discovery_r1.json` — a normal debugging discovery with a finding, a hypothesis,
+  a chosen and a rejected approach.
+* `changed_hypothesis_r2.json` — the successor refutes the hypothesis, adds a new
+  one, records a failed attempt, keeps the old rejected approach and adds one.
+
+`tests/parallax/contract/test_understanding_contract.py` runs both through the
+in-memory and SQLite stores, plus every stale-write rule, idempotent retries,
+withdrawal, SQL immutability/delete/holder triggers and a two-connection race.
+
+## Open questions for the owners
+
+1. Should a non-holder be allowed to save a *side* revision (visible, never
+   current) instead of being rejected? This proposal rejects; side revisions add
+   UI and evaluation cost.
+2. Should `request_changed` block saves, or only label them? This proposal blocks,
+   so an agent must re-read the amended request first.
+3. Retention: should understanding follow checkpoint retention (never pruned
+   while the task is open) or expire separately?
+4. Final numeric bounds (D6).
+5. Old-writer behaviour for the PR #19 hooks (see above).
+
+## Current branch integration notes (6 December 2026)
+
+The branch now includes v6 understanding and v7 opt-in transcript capture, app
+setup and MCP operations. The installed app capability matrix is a developmental
+record; Antigravity IDE loading, attended in-app approval and Codex connection/thread
+isolation remain unqualified. Adapter-wide setup consent across versions is a
+proposal requiring explicit owner review, not an inherited exact-version approval.
+Retention, transcript selection/redaction and scope must be reviewed before release.
+
+**Migration collision:** open Parallax PR #21 independently proposes contract v6
+with `006_working_notes.sql`. This branch uses `006_understanding.sql`. Do not merge
+them independently or open one branch's experimental v6 store with the other.
+Owners must reconcile schemas, migration numbering and upgrade tests first. No
+valuable store was deliberately upgraded as part of the PRISM follow-up checks.
+
+PRISM continuation support is optional. Setup passes the explicitly detected apps
+to `prism init` even when the repository lacks agent folders or already has an
+index. PRISM's existing hook commands still need `prism` on the apps' PATH; setup
+warns with the executable directory rather than assuming GUI processes inherit
+the terminal environment.
+
+Preview and accepted continuation include `change_impact`: policy-filtered
+suggestions for changed indexed symbols, callers and tests relative to the
+understanding's saved Git commit. PRISM must have the saved-base API and an index,
+and the commit must exist locally. Missing prerequisites produce an unavailable
+result without an implicit scan or fetch. Results use the existing index, omit
+untracked files, and never claim suggested tests ran or that the inventory is
+complete. This is supporting evidence, not an independently verified conclusion.
+
+R6 real-task measurement remains deferred. The scripted integration test verifies
+mechanics only; it is not evidence of saved time, reasoning quality or release
+qualification.

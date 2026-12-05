@@ -697,95 +697,96 @@ class SqliteLedgerStore:
             )
 
     def commit_checkpoint(self, draft: Checkpoint) -> Checkpoint:
+        with self._tx() as conn:
+            return self.commit_checkpoint_in(conn, draft)
+
+    def commit_checkpoint_in(self, conn: sqlite3.Connection, draft: Checkpoint) -> Checkpoint:
+        """``commit_checkpoint`` inside a caller's ``write_transaction`` (stores that
+        share the database and must commit atomically with a checkpoint)."""
         plan_json = codec.encode_plan(draft.plan)
         actions_json = codec.encode_actions(draft.actions)
-        with self._tx() as conn:
-            session = self._get_session(conn, draft.session_id)
-            checkpoint_id = draft.checkpoint_id or ids.new_id()
-            if conn.execute(
-                "SELECT 1 FROM checkpoint WHERE checkpoint_id = ?", (checkpoint_id,)
-            ).fetchone():
-                raise ConflictError(f"checkpoint {checkpoint_id} is immutable")
-            if draft.observation_id is not None:
-                row = conn.execute(
-                    "SELECT worktree_id FROM worktree_observation WHERE observation_id = ?",
-                    (draft.observation_id,),
-                ).fetchone()
-                if row is None:
-                    raise NotFoundError(f"unknown observation {draft.observation_id}")
-                if row[0] != session.worktree_id:
-                    raise InvalidRecordError("observation is of a different worktree")
-            request_count = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM request_update WHERE task_id = ?", (session.task_id,)
-                ).fetchone()[0]
-            )
-            if not 1 <= draft.request_seq <= request_count:
-                raise InvalidRecordError(
-                    f"request_seq {draft.request_seq} outside 1..{request_count}"
-                )
-            seq = int(
-                conn.execute(
-                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM checkpoint WHERE session_id = ?",
-                    (session.session_id,),
-                ).fetchone()[0]
-            )
-            coverage = weakest_coverage(
-                draft.coverage, self._coverage_state(conn, session.session_id)
-            )
-            # Ownership comes from the task row inside this transaction, which
-            # serialises with take_over; draft-supplied values are ignored.
-            owner = self._get_task(conn, session.task_id)
-            committed_at = clock.now()
+        session = self._get_session(conn, draft.session_id)
+        checkpoint_id = draft.checkpoint_id or ids.new_id()
+        if conn.execute(
+            "SELECT 1 FROM checkpoint WHERE checkpoint_id = ?", (checkpoint_id,)
+        ).fetchone():
+            raise ConflictError(f"checkpoint {checkpoint_id} is immutable")
+        if draft.observation_id is not None:
+            row = conn.execute(
+                "SELECT worktree_id FROM worktree_observation WHERE observation_id = ?",
+                (draft.observation_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"unknown observation {draft.observation_id}")
+            if row[0] != session.worktree_id:
+                raise InvalidRecordError("observation is of a different worktree")
+        request_count = int(
             conn.execute(
-                f"INSERT INTO checkpoint ({_CHECKPOINT_COLS}) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    checkpoint_id,
-                    session.session_id,
-                    seq,
-                    draft.source_first,
-                    draft.source_last,
-                    draft.request_seq,
-                    plan_json,
-                    actions_json,
-                    coverage.value,
-                    draft.observation_id,
-                    committed_at,
-                    owner.holder_generation,
-                    owner.holder_session_id,
-                ),
-            )
+                "SELECT COUNT(*) FROM request_update WHERE task_id = ?", (session.task_id,)
+            ).fetchone()[0]
+        )
+        if not 1 <= draft.request_seq <= request_count:
+            raise InvalidRecordError(f"request_seq {draft.request_seq} outside 1..{request_count}")
+        seq = int(
             conn.execute(
-                "UPDATE session_capture_state SET last_checkpoint_at = ? WHERE session_id = ?",
-                (committed_at, session.session_id),
-            )
-            conn.execute(
-                "UPDATE task SET current_checkpoint_id = ? "
-                "WHERE task_id = ? AND holder_session_id = ? AND state IN (?, ?)",
-                (
-                    checkpoint_id,
-                    session.task_id,
-                    session.session_id,
-                    TaskState.ACTIVE.value,
-                    TaskState.INTERRUPTED.value,
-                ),
-            )
-            return Checkpoint(
-                checkpoint_id=checkpoint_id,
-                session_id=session.session_id,
-                seq=seq,
-                source_first=draft.source_first,
-                source_last=draft.source_last,
-                request_seq=draft.request_seq,
-                plan=draft.plan,
-                actions=draft.actions,
-                coverage=coverage,
-                observation_id=draft.observation_id,
-                committed_at=committed_at,
-                holder_generation_at_commit=owner.holder_generation,
-                holder_session_id_at_commit=owner.holder_session_id,
-            )
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM checkpoint WHERE session_id = ?",
+                (session.session_id,),
+            ).fetchone()[0]
+        )
+        coverage = weakest_coverage(draft.coverage, self._coverage_state(conn, session.session_id))
+        # Ownership comes from the task row inside this transaction, which
+        # serialises with take_over; draft-supplied values are ignored.
+        owner = self._get_task(conn, session.task_id)
+        committed_at = clock.now()
+        conn.execute(
+            f"INSERT INTO checkpoint ({_CHECKPOINT_COLS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                checkpoint_id,
+                session.session_id,
+                seq,
+                draft.source_first,
+                draft.source_last,
+                draft.request_seq,
+                plan_json,
+                actions_json,
+                coverage.value,
+                draft.observation_id,
+                committed_at,
+                owner.holder_generation,
+                owner.holder_session_id,
+            ),
+        )
+        conn.execute(
+            "UPDATE session_capture_state SET last_checkpoint_at = ? WHERE session_id = ?",
+            (committed_at, session.session_id),
+        )
+        conn.execute(
+            "UPDATE task SET current_checkpoint_id = ? "
+            "WHERE task_id = ? AND holder_session_id = ? AND state IN (?, ?)",
+            (
+                checkpoint_id,
+                session.task_id,
+                session.session_id,
+                TaskState.ACTIVE.value,
+                TaskState.INTERRUPTED.value,
+            ),
+        )
+        return Checkpoint(
+            checkpoint_id=checkpoint_id,
+            session_id=session.session_id,
+            seq=seq,
+            source_first=draft.source_first,
+            source_last=draft.source_last,
+            request_seq=draft.request_seq,
+            plan=draft.plan,
+            actions=draft.actions,
+            coverage=coverage,
+            observation_id=draft.observation_id,
+            committed_at=committed_at,
+            holder_generation_at_commit=owner.holder_generation,
+            holder_session_id_at_commit=owner.holder_session_id,
+        )
 
     # -------------------------------------------------------------------- reads
 

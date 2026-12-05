@@ -34,6 +34,8 @@ class Field(str, Enum):
     COMPARISON = "comparison"  # aggregates can reveal hidden-content changes
     LABELS = "labels"  # derived state, separately approved from underlying text
     ACTIVITY = "activity"
+    UNDERSTANDING = "understanding"  # agent-authored task understanding (roadmap v6 R1)
+    REASONING = "reasoning"  # captured app-log reasoning digest (roadmap v6 step 2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +186,12 @@ def _excluded(value: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     while "/./" in value:
         value = value.replace("/./", "/")
     return any(pattern.search(value) for pattern in patterns)
+
+
+def is_excluded(value: str, exclude_globs: tuple[str, ...] = ()) -> bool:
+    """Whether ``value`` (prose or a path) would be withheld by the capture defaults
+    plus ``exclude_globs``. Same matching as delivery, for checks before persistence."""
+    return _excluded(value, _exclusions(DEFAULT_EXCLUDE_GLOBS + tuple(exclude_globs)))
 
 
 def _counter(counter: Callable[[str], int] | None) -> Callable[[str], int]:

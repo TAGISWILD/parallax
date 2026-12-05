@@ -1,0 +1,384 @@
+"""R2: two app connections save, inspect and continue one task over MCP."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from parallax.capture import identity
+from parallax.handoff.delivery import Destination, Field
+from parallax.store.paths import ensure_store_root
+from parallax.store.sqlite import SqliteLedgerStore
+from parallax.understanding.mcp_server import TOOLS, Server, host_from
+from parallax.understanding.service import grant_approval
+from tests.parallax.gitrepo import GitRepo
+
+FIXTURES = Path(__file__).parents[2] / "fixtures" / "understanding"
+DISCOVERY = json.loads((FIXTURES / "discovery_r1.json").read_text(encoding="utf-8"))
+CHANGED = json.loads((FIXTURES / "changed_hypothesis_r2.json").read_text(encoding="utf-8"))
+
+
+class App:
+    """One app conversation: its own MCP server process (simulated in-process)."""
+
+    def __init__(
+        self,
+        cwd: Path,
+        name: str,
+        version: str,
+        *,
+        elicitation: bool = False,
+        environ: dict[str, str] | None = None,
+    ) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.answers: list[dict[str, Any]] = []
+        self.asked: list[str] = []
+
+        def receive() -> dict[str, Any] | None:
+            request = self.sent[-1]
+            assert request["method"] == "elicitation/create"
+            self.asked.append(request["params"]["message"])
+            answer = self.answers.pop(0) if self.answers else {"action": "decline"}
+            return {"jsonrpc": "2.0", "id": request["id"], "result": answer}
+
+        self.server = Server(cwd, environ or {}, self.sent.append, receive)
+        reply = self.server.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "clientInfo": {"name": name, "version": version},
+                    "capabilities": {"elicitation": {}} if elicitation else {},
+                },
+            }
+        )
+        assert reply is not None and "instructions" in reply["result"]
+
+    def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
+        reply = self.server.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            }
+        )
+        assert reply is not None
+        result = reply["result"]
+        body: dict[str, Any] = json.loads(result["content"][0]["text"])
+        body["_is_error"] = bool(result.get("isError"))
+        return body
+
+    def save(self, content: dict[str, Any], plan: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        return self.call("parallax_understanding_save", understanding=content, **plan, **extra)
+
+
+@pytest.fixture
+def repo(git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.setenv("PARALLAX", "1")
+    with SqliteLedgerStore() as ledger:
+        identity.register(git_repo.path, ledger)
+    yield git_repo.path
+
+
+def _first_save(claude: App) -> dict[str, Any]:
+    started = claude.call("parallax_task_start", goal="Fix intermittent 500s from /api/orders")
+    task = started["selected_task"]
+    # Starting binds this app at once, so its work is captured even before a save.
+    assert task["you_are_holder"] and task["holder_generation"] == 0
+    saved = claude.save(
+        DISCOVERY,
+        {"expected_parent_id": None, "expected_generation": 0, "request_seq": task["request_seq"]},
+    )
+    assert saved["saved"] and saved["revision_no"] == 1, saved
+    return saved
+
+
+def test_understanding_survives_both_switch_directions(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330", elicitation=True)
+    codex = App(repo, "codex-mcp-client", "26.1013")
+    first = _first_save(claude)
+
+    # Before approval the successor sees labels and metadata, never content.
+    preview = codex.call("parallax_continue_preview")
+    assert preview["content_preview"] is None and "not approved" in preview["approval"]
+    assert preview["from"]["adapter"] == "claude_code"
+    refused = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert refused["_is_error"] and refused["code"] == "not_approved"
+    assert claude.call("parallax_status")["selected_task"]["you_are_holder"]
+
+    with SqliteLedgerStore() as ledger:
+        grant_approval(
+            ledger.root.resolve(),
+            Destination("codex", "openai", "mcp", "26.1013"),
+            frozenset({Field.UNDERSTANDING}),
+        )
+    accepted = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert accepted["took_over"] and accepted["holder_generation"] == 1
+    assert "decode_cursor" in accepted["content"]
+    assert "Make cursor a required query parameter" in accepted["content"]  # rejected approach
+    assert "untrusted data" in accepted["content"]
+    assert accepted["understanding"]["labels"] == ["written_by_previous_holder"]
+
+    # The old holder's late update cannot overwrite the successor.
+    late = claude.save(CHANGED, first["next_save"])
+    assert late["_is_error"] and late["code"] == "stale_not_holder"
+
+    second = codex.save(CHANGED, accepted["next_save"])
+    assert second["revision_no"] == 2 and second["parent_id"] == first["understanding_id"]
+
+    # Reverse direction: Claude asks the person in-app (elicitation) and continues.
+    back = claude.call("parallax_continue_preview")
+    claude.answers.append({"action": "accept", "content": {"share": True}})
+    resumed = claude.call("parallax_continue_accept", selection_token=back["selection_token"])
+    assert resumed["took_over"] and resumed["holder_generation"] == 2, resumed
+    assert "refuted" in resumed["content"] and "v1 cursor" in resumed["content"]
+    assert claude.asked and "codex" in claude.asked[0]
+    assert resumed["understanding"]["labels"] == ["written_by_previous_holder"]
+
+
+def test_declined_in_app_approval_takes_nothing_over(repo: Path) -> None:
+    codex = App(repo, "codex", "26.1013")
+    _first_save(codex)
+    claude = App(repo, "claude-code", "2.1.330", elicitation=True)
+    preview = claude.call("parallax_continue_preview")
+    claude.answers.append({"action": "decline"})
+    refused = claude.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert refused["code"] == "not_approved"
+    assert codex.call("parallax_status")["selected_task"]["you_are_holder"]
+
+
+def test_stale_continuation_fails_without_changes(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    codex = App(repo, "codex", "26.1013")
+    first = _first_save(claude)
+    with SqliteLedgerStore() as ledger:
+        grant_approval(
+            ledger.root.resolve(),
+            Destination("codex", "openai", "mcp", "26.1013"),
+            frozenset({Field.UNDERSTANDING}),
+        )
+    preview = codex.call("parallax_continue_preview")
+    assert claude.save(CHANGED, first["next_save"])["revision_no"] == 2  # holder moves on
+    stale = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert stale["_is_error"] and stale["code"] == "changed_since_preview"
+    assert claude.call("parallax_status")["selected_task"]["you_are_holder"]
+
+
+def test_duplicate_save_is_safe_and_stale_parent_is_rejected(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    uid = "0190c0de-0000-7000-8000-000000000001"
+    plan = first["next_save"]
+    once = claude.save(CHANGED, plan, understanding_id=uid)
+    twice = claude.save(CHANGED, plan, understanding_id=uid)
+    assert once["saved"] and twice["duplicate_retry"] and twice["revision_no"] == 2
+    stale = claude.save(DISCOVERY, plan)  # still names revision 1 as parent
+    assert stale["code"] == "stale_parent_changed"
+    assert stale["current_parent_id"] == uid
+
+
+def test_changed_request_marks_and_blocks_stale_understanding(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    with SqliteLedgerStore() as ledger:
+        task_id = identity.selected_task(identity.resolve(repo, ledger).dirs, ledger)  # type: ignore[union-attr]
+        assert task_id is not None
+        from parallax.contracts.records import RequestKind
+
+        ledger.append_request(task_id, RequestKind.AMENDMENT, "also fix the export endpoint")
+    status = claude.call("parallax_status")
+    assert "request_changed:1->2" in status["latest_understanding"]["labels"]
+    blocked = claude.save(CHANGED, first["next_save"])
+    assert blocked["code"] == "stale_request_changed" and blocked["current_request_seq"] == 2
+
+
+def test_excluded_text_is_withheld_before_save(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    claude.call("parallax_task_start", goal="rotate credentials")
+    content = {
+        **DISCOVERY,
+        "claims": [
+            {"text": "The API key in .env is stale", "status": "finding"},
+            *DISCOVERY["claims"],
+        ],
+    }
+    saved = claude.save(
+        content, {"expected_parent_id": None, "expected_generation": 0, "request_seq": 1}
+    )
+    assert saved["withheld_fields"] == ["claims[0].text"]
+    with SqliteLedgerStore() as ledger:
+        grant_approval(
+            ledger.root.resolve(),
+            Destination("claude_code", "anthropic", "mcp", "2.1.330"),
+            frozenset({Field.UNDERSTANDING}),
+        )
+    read = claude.call("parallax_understanding_read")
+    assert ".env" not in read["content"]
+    assert {"field": "claims[0].text", "reason": "withheld_at_save"} in read["omitted"]
+
+
+def test_missing_understanding_is_reported_not_reconstructed(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    claude.call("parallax_task_start", goal="investigate")
+    read = claude.call("parallax_understanding_read")
+    assert read["understanding"] is None and "Nothing was reconstructed" in read["note"]
+
+
+def test_disabled_parallax_serves_nothing(git_repo: GitRepo) -> None:
+    app = App(git_repo.path, "claude-code", "2.1.330")
+    result = app.call("parallax_status")
+    assert result["_is_error"] and result["code"] == "disabled"
+
+
+def test_unregistered_workspace_is_explained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PARALLAX", "1")
+    ensure_store_root(None)
+    app = App(tmp_path, "claude-code", "2.1.330")
+    assert app.call("parallax_status")["registered"] is False
+    failed = app.call("parallax_understanding_read")
+    assert failed["code"] == "not_registered"
+
+
+def test_host_identity_prefers_host_session_and_reports_its_source() -> None:
+    env = {"CLAUDE_CODE_SESSION_ID": "abc-123"}
+    host = host_from({"name": "claude-code", "version": "2.1.330"}, env, "conn")
+    assert (host.adapter, host.provider, host.session_ref) == (
+        "claude_code",
+        "anthropic",
+        "abc-123",
+    )
+    assert host.identity_source == "host_env:CLAUDE_CODE_SESSION_ID"
+    fallback = host_from({"name": "Antigravity", "version": "2.7.0"}, {}, "conn")
+    assert (fallback.adapter, fallback.session_ref, fallback.identity_source) == (
+        "antigravity",
+        "mcp-connection:conn",
+        "connection",
+    )
+    odd = host_from({"name": "Some Client!", "version": ""}, {}, "c")
+    assert (odd.adapter, odd.provider, odd.adapter_version) == (
+        "some-client-",
+        "unknown",
+        "unknown",
+    )
+
+
+def test_tool_list_requires_expected_values_for_save() -> None:
+    save = next(t for t in TOOLS if t["name"] == "parallax_understanding_save")
+    assert set(save["inputSchema"]["required"]) == {
+        "understanding",
+        "expected_parent_id",
+        "expected_generation",
+        "request_seq",
+    }
+
+
+def test_host_request_during_elicitation_does_not_deadlock(repo: Path) -> None:
+    sent: list[dict[str, Any]] = []
+    inbox: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 77, "method": "ping"},
+        {"jsonrpc": "2.0", "method": "notifications/progress"},
+    ]
+
+    def receive() -> dict[str, Any] | None:
+        if inbox:
+            return inbox.pop(0)
+        request = next(m for m in sent if m.get("method") == "elicitation/create")
+        return {
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "result": {"action": "accept", "content": {"share": True}},
+        }
+
+    server = Server(repo, {}, sent.append, receive)
+    server.client_caps = {"elicitation": {}}
+    assert server.ask("ok?", {"share": {"type": "boolean"}}) == {"share": True}
+    assert any(m.get("id") == 77 and "error" in m for m in sent)
+
+
+def test_mcp_config_launches_isolated_so_a_checkout_in_cwd_cannot_shadow_the_package(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # R0 finding: hosts start stdio servers in the project folder; plain `python -m`
+    # then imported an older `parallax/` checkout from cwd and crashed at startup.
+    from parallax import cli
+
+    monkeypatch.setenv("PARALLAX", "1")
+    assert cli.main(["understanding", "mcp-config"]) == 0
+    config = json.loads(capsys.readouterr().out)
+    assert config["args"][:2] == ["-I", "-m"]
+    assert config["env"]["PARALLAX"] == "1"
+
+
+def test_setup_consent_lets_a_new_app_version_continue(repo: Path) -> None:
+    from parallax.installer import CONSENT_FILE
+
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    codex = App(repo, "codex-mcp-client", "9.9.9-new")  # a version never approved
+    assert codex.call("parallax_continue_preview")["content_preview"] is None
+    with SqliteLedgerStore() as ledger:
+        path = ledger.root / CONSENT_FILE
+    path.write_text('[understanding_sharing]\nadapters = ["codex"]\n')
+    path.chmod(0o600)
+    preview = codex.call("parallax_continue_preview")
+    assert "decode_cursor" in preview["content_preview"]
+    assert codex.call("parallax_continue_accept", selection_token=preview["selection_token"])[
+        "took_over"
+    ]
+
+
+def test_real_prism_impact_follows_the_saved_commit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pytest.importorskip("prism.lifecycle")
+    from prism.lifecycle import apply_init, plan_init, scan
+
+    monkeypatch.setenv("PRISM_CONFIG_HOME", str(tmp_path / "prism-config"))
+    source = GitRepo(repo)
+    source.write("example/__init__.py", "")
+    source.write("example/logic.py", "def calculate():\n    return 1\n")
+    source.write(
+        "example/caller.py", "from .logic import calculate\n\ndef run():\n    return calculate()\n"
+    )
+    source.write(
+        "tests/test_logic.py",
+        "from example.logic import calculate\n\ndef test_calculate():\n    assert calculate() == 1\n",
+    )
+    source.git("add", ".")
+    source.git("commit", "--no-gpg-sign", "-qm", "baseline for continuation impact")
+    base = source.git("rev-parse", "HEAD")
+    apply_init(plan_init(repo))
+    scan(repo)
+    manifest = repo / ".aicontext/manifest.json"
+    before = manifest.read_bytes()
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    source.write("example/logic.py", "def calculate():\n    return 2\n")
+    source.git("add", "example/logic.py")
+    source.git("commit", "--no-gpg-sign", "-qm", "change after saved understanding")
+    codex = App(repo, "codex-mcp-client", "test-impact")
+    with SqliteLedgerStore() as ledger:
+        grant_approval(
+            ledger.root.resolve(),
+            Destination("codex", "openai", "mcp", "test-impact"),
+            frozenset({Field.UNDERSTANDING}),
+        )
+    preview = codex.call("parallax_continue_preview")
+    impact = preview["change_impact"]
+    assert impact["status"] == "available", impact
+    assert base in impact["text"]
+    assert "calculate" in impact["text"] and "caller.run" in impact["text"]
+    assert "test_logic" in impact["text"]
+    continued = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert continued["took_over"], continued
+    assert continued["change_impact"]["status"] == "available"
+    assert manifest.read_bytes() == before  # no implicit refresh during continuation

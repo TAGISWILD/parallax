@@ -10,7 +10,7 @@ import pytest
 
 from parallax.cards import budget
 from parallax.cards.store import SqliteCardStore
-from parallax.contracts import clock
+from parallax.contracts import CONTRACT_VERSION, clock
 from parallax.contracts.cards import CardSource, EditorialState
 from parallax.contracts.store import ConflictError, NotFoundError
 from parallax.store.errors import IncompatibleStoreError
@@ -191,7 +191,7 @@ def test_v4_upgrade_is_once_and_old_writer_is_refused(tmp_path: Path) -> None:
     conn.close()
     for _ in range(2):
         with SqliteLedgerStore(root) as ledger:
-            assert ledger.contract_version == 5
+            assert ledger.contract_version == CONTRACT_VERSION
     with pytest.raises(IncompatibleStoreError):
         check_writable(5, 4)
 
@@ -247,7 +247,7 @@ def test_v4_delivery_rows_and_budgets_survive_migration(tmp_path: Path) -> None:
             (clock.now(),),
         )
         before = c.execute("SELECT * FROM card_delivery").fetchall()
-        assert migrate(c, root / "lock").to_version == 5
+        assert migrate(c, root / "lock").to_version == CONTRACT_VERSION
         assert c.execute("SELECT * FROM card_delivery").fetchall() == before
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
 

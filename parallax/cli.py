@@ -18,6 +18,7 @@ from parallax import __version__
 from parallax.contracts.store import StoreError
 from parallax.distill.cli import app as distill_app
 from parallax.flags import FlagError, load_flags
+from parallax.understanding.cli import app as understanding_app
 
 if TYPE_CHECKING:
     from parallax.handoff.cli_service import Context
@@ -43,6 +44,7 @@ app.add_typer(worktree_app, name="worktree")
 # Registration imports only command definitions; no store/model I/O.
 
 app.add_typer(distill_app, name="distill")
+app.add_typer(understanding_app, name="understanding")
 out = Console(markup=False, highlight=False)
 err = Console(stderr=True, markup=False, highlight=False)
 P = ParamSpec("P")
@@ -84,7 +86,7 @@ def root(
     except FlagError as exc:
         err.print("parallax: " + json.dumps(str(exc), ensure_ascii=True))
         raise typer.Exit(2) from None
-    if not flags.enabled:
+    if not flags.enabled and ctx.invoked_subcommand != "setup":
         err.print(DISABLED_MESSAGE)
         raise typer.Exit(1)
     ctx.obj = cwd.resolve()
@@ -471,6 +473,106 @@ def doctor_command(share: Annotated[bool, typer.Option("--share")] = False) -> N
     _emit(data)
     if not data["integrity_ok"]:
         raise typer.Exit(2)
+
+
+@app.command("setup")
+def setup_command(
+    ctx: typer.Context,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Apply the plan. Without it nothing changes.")
+    ] = False,
+    store: Annotated[Path | None, typer.Option(help="Parallax store (PARALLAX_HOME).")] = None,
+    apps: Annotated[
+        str | None,
+        typer.Option(
+            help="Comma list: claude,codex,antigravity,antigravity-ide (default: detected)."
+        ),
+    ] = None,
+    replace_existing: Annotated[
+        bool,
+        typer.Option("--replace-existing", help="Replace a Parallax entry setup did not write."),
+    ] = False,
+    no_share: Annotated[bool, typer.Option("--no-share", help="Do not allow sharing.")] = False,
+    no_instructions: Annotated[
+        bool, typer.Option("--no-instructions", help="Leave AGENTS.md / CLAUDE.md alone.")
+    ] = False,
+    no_prism: Annotated[bool, typer.Option("--no-prism", help="Skip PRISM indexing.")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+) -> None:
+    """Connect Parallax to every coding app on this computer, in one step.
+
+    Agents: run without --yes, show the person the plan, and only rerun with --yes
+    after they agree.
+    """
+    from parallax.contracts import clock
+    from parallax.installer import Env, Options, apply_plan, build_plan, render_plan
+    from parallax.store.paths import store_root
+
+    wanted = (
+        frozenset(a.strip() for a in apps.split(",") if a.strip()) if apps is not None else None
+    )
+    options = Options(
+        repo=Path(ctx.find_root().obj),
+        store=(store or store_root()).expanduser().resolve(),
+        apps=wanted,
+        share=not no_share,
+        instructions=not no_instructions,
+        prism=not no_prism,
+        replace_existing=replace_existing,
+    )
+    env = Env(home=Path.home(), python=sys.executable)
+    plan = build_plan(env, options)
+    summary: dict[str, Any] = {
+        "steps": [
+            {"app": s.app, "action": s.action, "detail": s.detail, "target": s.target}
+            for s in plan.steps
+        ],
+        "warnings": plan.warnings,
+        "server": plan.spec,
+    }
+    if not yes:
+        if as_json:
+            _emit({**summary, "applied": False})
+        else:
+            out.print(render_plan(plan))
+            if plan.changes:
+                out.print("Run `parallax setup --yes` to apply it.")
+        raise typer.Exit(1 if plan.conflicts else 0)
+    if plan.conflicts:
+        err.print(render_plan(plan))
+        err.print("Resolve the conflicts above first; nothing was changed.")
+        raise typer.Exit(2)
+    stamp = clock.now().replace(":", "").replace("-", "").replace(".", "")
+    result = apply_plan(plan, env, options, stamp)
+    summary.update(
+        {
+            "applied": [{"app": s.app, "target": s.target, "result": r} for s, r in result.applied],
+            "failed": [{"app": s.app, "target": s.target, "error": e} for s, e in result.failed],
+            "backups": str(result.backup_dir),
+            "self_test": result.self_test,
+        }
+    )
+    if as_json:
+        _emit(summary)
+    else:
+        for step, outcome in result.applied:
+            out.print(f"  done  [{step.app}] {outcome}")
+        for step, error in result.failed:
+            out.print(f"  FAIL  [{step.app}] {error}")
+        if result.applied:
+            out.print(f"Backups: {result.backup_dir}")
+        if result.self_test is not None:
+            test = result.self_test
+            out.print(
+                "Self-test: "
+                + ("ok" if test.get("ok") else "FAILED")
+                + f" ({test.get('tools', 0)} tools, registered={test.get('registered')})"
+            )
+        out.print(
+            "Next: start a NEW conversation in each app (Claude Code, Codex, Antigravity) "
+            "so it loads the Parallax tools."
+        )
+    raise typer.Exit(2 if result.failed or not (result.self_test or {}).get("ok", True) else 0)
 
 
 def build_parser() -> argparse.ArgumentParser:
