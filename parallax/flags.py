@@ -85,6 +85,17 @@ def _nearest_pyproject(start: Path) -> Path | None:
     return None
 
 
+def tool_prism_settings(cwd: Path | None = None) -> dict[str, Any]:
+    """Merged ``[tool.prism]`` settings: user config, then the nearest pyproject.toml."""
+    start = (cwd or Path.cwd()).resolve()
+    values: dict[str, Any] = {}
+    values.update(_read_tool_prism(prism_config_home() / "config.toml"))
+    project = _nearest_pyproject(start)
+    if project is not None:
+        values.update(_read_tool_prism(project))
+    return values
+
+
 @dataclass(frozen=True, slots=True)
 class Flags:
     enabled: bool
@@ -99,14 +110,7 @@ def load_flags(
     environ: Mapping[str, str] | None = None,
 ) -> Flags:
     env = os.environ if environ is None else environ
-    start = (cwd or Path.cwd()).resolve()
-
-    file_values: dict[str, Any] = {}
-    user_config = prism_config_home() / "config.toml"
-    file_values.update(_read_tool_prism(user_config))
-    project = _nearest_pyproject(start)
-    if project is not None:
-        file_values.update(_read_tool_prism(project))
+    file_values = tool_prism_settings(cwd)
 
     def resolve(key: str, env_name: str, default: bool) -> bool:
         if env_name in env:
