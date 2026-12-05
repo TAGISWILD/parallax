@@ -26,7 +26,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from parallax.capture import identity
 from parallax.capture.policy import load_policy
@@ -77,10 +77,11 @@ class Host:
     provider: str
     session_ref: str
     identity_source: str
+    point: Literal["mcp", "http"] = "mcp"
 
     @property
     def destination(self) -> Destination:
-        return Destination(self.adapter, self.provider, "mcp", self.adapter_version)
+        return Destination(self.adapter, self.provider, self.point, self.adapter_version)
 
 
 class UnderstandingError(Exception):
@@ -717,6 +718,7 @@ class UnderstandingService:
             globs,
             self.ledger.root.resolve() / "delivery" / "receipts.jsonl",
             budget=min(4000, max(0, budget // 4)),
+            store_root=self.ledger.root,
         )
 
     def _continuation_snapshot(self, task_id: str) -> tuple[Task, Understanding | None, Selection]:

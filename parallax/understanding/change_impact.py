@@ -22,6 +22,7 @@ def continuation_impact(
     receipt_path: Path,
     *,
     budget: int = 4000,
+    store_root: Path | None = None,
 ) -> dict[str, Any]:
     if base_commit is None:
         return {"status": "unavailable", "reason": "no_saved_commit"}
@@ -33,7 +34,7 @@ def continuation_impact(
         from parallax.context.repository import index_path
         from parallax.store.sqlite import SqliteLedgerStore
 
-        with SqliteLedgerStore() as ledger:
+        with SqliteLedgerStore(store_root) as ledger:
             reg = identity.resolve(workspace, ledger, refresh=False)
             if reg is None:
                 return {"status": "unavailable", "reason": "workspace_not_registered"}
