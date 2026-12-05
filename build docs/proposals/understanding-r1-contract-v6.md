@@ -292,3 +292,8 @@ Forgotten sessions cannot capture again; new sessions follow current consent. Re
 capture too if new sessions should not import. The command does
 not silently alter consent or erase another repository. No periodic retention or
 universal secret detection is claimed by this prototype.
+
+The local forget command enables SQLite secure-delete and attempts a truncating
+WAL checkpoint after logical deletion. It reports a busy checkpoint separately.
+This reduces ordinary database residue but is not forensic erasure: existing
+backups, snapshots, storage remapping and original app logs remain outside scope.

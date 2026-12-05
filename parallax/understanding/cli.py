@@ -167,11 +167,23 @@ def forget(
                     )
                 ]
         with context.store.write_transaction() as conn:
+            conn.execute("PRAGMA secure_delete=ON")
             deleted = 0
             for sid in ids:
                 deleted += forget_in(conn, sid)
+        with context.store.read_connection() as conn:
+            # A busy reader may prevent truncation. Report that separately from
+            # successful logical deletion; never pretend the delete rolled back.
+            try:
+                checkpoint_busy = bool(
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+                )
+            except Exception:
+                checkpoint_busy = True
         _emit(
             {
+                "wal_checkpoint_busy": checkpoint_busy,
+                "physical_erasure_guaranteed": False,
                 "forgotten_sessions": len(ids),
                 "deleted_entries": deleted,
                 "scope": "repository" if all_sessions else "task" if task else "session",
