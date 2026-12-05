@@ -267,6 +267,10 @@ class Checkpoint:
     coverage: Coverage
     observation_id: str | None
     committed_at: str
+    # Assigned under the takeover/checkpoint lock, never trusted from a draft.
+    # Both None means legacy/imported history with unknown ownership attribution.
+    holder_generation_at_commit: int | None = None
+    holder_session_id_at_commit: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +291,8 @@ class TakeoverRequest:
     expected_source_tip: str  # source session's latest checkpoint when selected
     expected_generation: int
     successor_session_id: str
+    # Required, including explicit historical selections; None checks an empty pointer.
+    expected_current_checkpoint_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
