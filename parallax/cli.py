@@ -24,12 +24,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"parallax {__version__} (contract v{CONTRACT_VERSION})",
     )
+    commands = parser.add_subparsers(dest="command")
+    from parallax.cards.cli import register as register_cards  # P4
+
+    register_cards(commands)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    parser.parse_args(argv)
+    args = parser.parse_args(argv)
     try:
         flags = load_flags()
     except FlagError as exc:
@@ -38,8 +42,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not flags.enabled:
         print(DISABLED_MESSAGE, file=sys.stderr)
         return 1
-    print("Parallax is enabled. No commands are available yet.")
-    return 0
+    handler = getattr(args, "handler", None)
+    if handler is None:
+        print("Parallax is enabled. Run `parallax --help` for commands.")
+        return 0
+    return int(handler(args))
 
 
 if __name__ == "__main__":  # pragma: no cover

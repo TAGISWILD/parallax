@@ -4,7 +4,8 @@ The PRISM hook runner calls :func:`run_hook` after its own work (follow-up PR in
 ``prism`` repo, decision D7). This module imports only the standard library and
 ``parallax.flags`` and ``parallax.store.limits`` until capture is known to be enabled, so a disabled install pays
 nothing. Capture runs in a daemon thread bounded by ``HOOK_BUDGET_MS``; whatever
-happens, the agent gets an empty answer and exit status 0.
+happens, the agent gets exit status 0 and, at most, a framed card delivery
+(only with ``parallax_cards``).
 """
 
 from __future__ import annotations
@@ -58,18 +59,35 @@ def run_hook(
     *,
     adapter: str | None = None,
     budget_ms: int = HOOK_BUDGET_MS,
+    output: list[str] | None = None,
     **ingest_kwargs: Any,
 ) -> bool:
-    """Capture one hook payload if enabled. Returns whether capture finished in budget."""
+    """Capture one hook payload if enabled, then (only with ``parallax_cards``) append
+    any card delivery text for the agent to ``output``. Returns whether the work
+    finished within the budget; unfinished delivery is simply not shown."""
     if not capture_enabled(payload):
         return True
+    collected: list[str] = []
 
     def work() -> None:
         from parallax.capture.ingest import ingest_hook  # imported only when enabled
 
         ingest_hook(hook_name, payload, adapter_name=adapter, **ingest_kwargs)
+        if output is None:
+            return
+        try:
+            from parallax.cards.hooks import deliver_for_hook
 
-    return run_bounded(work, budget_ms)
+            text = deliver_for_hook(hook_name, payload, adapter)
+        except Exception:
+            return  # delivery is optional; never affect the agent
+        if text:
+            collected.append(text)
+
+    finished = run_bounded(work, budget_ms)
+    if finished and output is not None:
+        output.extend(collected)
+    return finished
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -85,7 +103,10 @@ def main(argv: list[str] | None = None) -> int:
         raw = sys.stdin.read()
     except (OSError, ValueError):
         raw = ""
-    run_hook(args[0], parse_payload(raw), adapter=adapter)
+    output: list[str] = []
+    run_hook(args[0], parse_payload(raw), adapter=adapter, output=output)
+    if output:
+        sys.stdout.write(output[0])
     return 0
 
 

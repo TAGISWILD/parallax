@@ -42,4 +42,9 @@ Record each decision once: the date, what was decided, who agreed, and what it r
 
 <!-- Add new rows as decisions are made. -->
 
+| # | Question | Decision | Date | Agreed by |
+|---|---|---|---|---|
+| D17 | P4 · S04: cards versus PRISM decision memory | Option (b): PRISM decisions stay as they are; cards are separate, with a one-way import that creates draft cards with `UNKNOWN` applicability | 2026-12-05 | Aashutosh |
+| D18 | Numbering of the cards schema | `003_cards.sql`, contract v3, stacked on PR #3 (v2). P4 merges after #3 | 2026-12-05 | Aashutosh |
+
 Note (2026-12-05): the P0 code implements the *proposal* values for D3, D4, D5 and D8 as defaults (`parallax/contracts/policy.py`, `store.py`, `schema/local_v1.sql`, `PARALLAX_HOME`). Accepting them only means filling in the Decision column; changing them means a contracts PR.

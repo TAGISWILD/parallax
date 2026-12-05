@@ -37,6 +37,10 @@ ignore = ["RUF001", "RUF002", "RUF003", "E501"]
 strict = true
 packages = ["parallax"]
 
+[[tool.mypy.overrides]]
+module = ["prism", "prism.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

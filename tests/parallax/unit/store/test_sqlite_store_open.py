@@ -73,7 +73,15 @@ def test_schema_triggers_are_live() -> None:
         names = {
             r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
         }
-        assert names == {"checkpoint_immutable", "observation_immutable"}
+        assert {"checkpoint_immutable", "observation_immutable"} <= names
+        assert {
+            "card_revision_immutable",
+            "evidence_immutable",
+            "assumption_immutable",
+            "anchor_immutable",
+            "applicability_immutable",
+            "card_delivery_immutable",
+        } <= names
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
@@ -320,7 +328,7 @@ def test_split_statements_rejects_truncated_script() -> None:
     assert split_statements("CREATE TABLE a (x);\n-- trailing comment\n") == ["CREATE TABLE a (x);"]
 
 
-# ------------------------------------------------------------- contract v2 upgrade
+# ------------------------------------------------------------- checkpoint ownership
 
 _T = "2026-01-01T00:00:00.000Z"
 _V1_ROWS = f"""
@@ -360,7 +368,7 @@ def test_read_only_client_reads_unmigrated_v1_checkpoints_as_unattributed(
 def test_v1_store_upgrades_once_and_keeps_legacy_rows_unknown(parallax_home: Path) -> None:
     _v1_store(parallax_home)
     with SqliteLedgerStore() as store:
-        assert store.contract_version == CONTRACT_VERSION == 2
+        assert store.contract_version == CONTRACT_VERSION
         [legacy] = store.checkpoints("s1")
         assert (legacy.holder_generation_at_commit, legacy.holder_session_id_at_commit) == (
             None,
@@ -370,7 +378,7 @@ def test_v1_store_upgrades_once_and_keeps_legacy_rows_unknown(parallax_home: Pat
         fresh = store.commit_checkpoint(draft)
         assert (fresh.holder_generation_at_commit, fresh.holder_session_id_at_commit) == (0, "s1")
         assert store.checkpoints("s1") == [legacy, fresh]
-    with SqliteLedgerStore() as again:  # reopening does not re-run migration 002
+    with SqliteLedgerStore() as again:  # reopening does not rerun the migrations
         assert again.checkpoints("s1")[1] == fresh
 
 
