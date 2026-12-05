@@ -64,6 +64,7 @@ WHEN NOT EXISTS (
  JOIN card c ON c.card_id=NEW.card_id AND c.repo_id=t.repo_id
  JOIN card_revision r ON r.revision_id=NEW.revision_id AND r.card_id=c.card_id
  WHERE j.job_id=NEW.job_id AND j.state='done' AND g.withdrawn_at IS NULL
+ AND j.expires_at>NEW.created_at
  AND EXISTS (SELECT 1 FROM dispatch_attempt a WHERE a.job_id=j.job_id AND a.outcome='accepted')
  AND s.suppressed=0 AND s.generation=j.source_deletion_generation
  AND r.revision_no=1 AND r.source='distilled' AND r.state='draft'

@@ -776,3 +776,8 @@ notice remains allowed after expiry/purge. `card_delivery_reference` preserves
 card UUID and revision number (including migrated v4 deliveries) without retaining
 card content or requiring live card foreign keys. Display this together with the
 full revision UUID so a later correction refers to the entry already shown.
+
+Origin insertion is also a final authority boundary: the origin receipt timestamp
+must be freshly sampled after card/revision/index/quarantine writes, and strictly
+earlier than the immutable job expiry. Equality or later timestamps abort the
+whole materialization transaction, leaving no card, index or origin behind.
