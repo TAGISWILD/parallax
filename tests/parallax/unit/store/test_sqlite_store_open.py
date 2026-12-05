@@ -372,3 +372,13 @@ def test_v1_store_upgrades_once_and_keeps_legacy_rows_unknown(parallax_home: Pat
         assert store.checkpoints("s1") == [legacy, fresh]
     with SqliteLedgerStore() as again:  # reopening does not re-run migration 002
         assert again.checkpoints("s1")[1] == fresh
+
+
+def test_read_only_client_reads_new_ownership_after_live_upgrade(parallax_home: Path) -> None:
+    _v1_store(parallax_home)
+    with SqliteLedgerStore(read_only=True) as reader:
+        [legacy] = reader.checkpoints("s1")
+        with SqliteLedgerStore() as writer:
+            fresh = writer.commit_checkpoint(replace(legacy, checkpoint_id=""))
+        assert (fresh.holder_generation_at_commit, fresh.holder_session_id_at_commit) == (0, "s1")
+        assert reader.checkpoints("s1") == [legacy, fresh]

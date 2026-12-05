@@ -873,9 +873,14 @@ class SqliteLedgerStore:
         return [CaptureGap(*r) for r in rows]
 
     def checkpoints(self, session_id: str, after_seq: int = 0) -> list[Checkpoint]:
-        with self._read() as conn:
+        with self._read() as conn, conn:
+            # Keep the schema version and checkpoint rows in the same snapshot
+            # when another connection can migrate a store opened read-only on v1.
+            conn.execute("BEGIN")
             self._get_session(conn, session_id)
-            columns = _CHECKPOINT_COLS if self.contract_version >= 2 else _CHECKPOINT_SELECT_V1
+            columns = _CHECKPOINT_COLS
+            if self.contract_version < 2 and self._stored_version(conn) < 2:
+                columns = _CHECKPOINT_SELECT_V1
             rows = conn.execute(
                 f"SELECT {columns} FROM checkpoint WHERE session_id = ? AND seq > ? ORDER BY seq",
                 (session_id, after_seq),
