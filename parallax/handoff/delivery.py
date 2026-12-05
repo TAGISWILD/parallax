@@ -157,11 +157,17 @@ def _exclusions(globs: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
         directory = pattern.endswith("/**")
         if directory:
             pattern = pattern[:-3]
-        # fnmatch's **/ requires a slash; include zero directory levels too.
-        expression = "(?s:.*/)?".join(fnmatch.translate(p)[:-2] for p in pattern.split("**/"))
-        if directory:
-            expression += "(?s:/.*)?"
-        expressions.append(re.compile(expression))
+        # Capture treats brackets literally; fnmatch reads them as a character
+        # class. Hide under both readings rather than choose one.
+        forms = [pattern]
+        if "[" in pattern:
+            forms.append(pattern.replace("[", "[[]"))
+        for form in forms:
+            # fnmatch's **/ requires a slash; include zero directory levels too.
+            expression = "(?s:.*/)?".join(fnmatch.translate(p)[:-2] for p in form.split("**/"))
+            if directory:
+                expression += "(?s:/.*)?"
+            expressions.append(re.compile(expression))
     return tuple(expressions)
 
 

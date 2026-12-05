@@ -608,7 +608,8 @@ def test_explicit_resume_requires_boolean_not_truthy_config_string() -> None:
 
 
 def test_local_destinations_still_require_approval_and_do_not_call_formatter() -> None:
-    for point in ("cli", "mcp"):
+    points: tuple[Literal["cli", "mcp"], ...] = ("cli", "mcp")
+    for point in points:
         dest = replace(DESTINATION, point=point)
         adapter = FakeAdapter()
         result = deliver(
@@ -961,3 +962,67 @@ def test_trailing_globstar_does_not_hide_unrelated_paths() -> None:
         exclude_globs=("build/**",),
     )
     assert "public detail" in result.output
+
+
+@pytest.mark.parametrize("unsupported", [False, True])
+@pytest.mark.parametrize("surface", ["dependency", "prose"])
+def test_literal_bracket_exclusion_matches_capture_semantics(
+    surface: str, unsupported: bool
+) -> None:
+    # capture.policy.glob_match treats "[draft]" literally; egress must too.
+    from parallax.capture.policy import glob_match
+
+    name = "reports/[draft].txt"
+    assert glob_match(name, name)
+    blocks = (
+        [DeliveryBlock(Field.PATHS, "private detail", (name,))]
+        if surface == "dependency"
+        else [DeliveryBlock(Field.PLAN, f"private detail in {name}")]
+    )
+    adapter = FakeAdapter(unsupported=unsupported)
+    result = deliver(
+        DESTINATION,
+        blocks,
+        1000,
+        recorder=MemoryLog(),
+        approval=ALL,
+        explicit_resume=True,
+        adapter=adapter,
+        fallback="mcp",
+        exclude_globs=(name,),
+    )
+    assert result.record.route == ("mcp" if unsupported else "hook")
+    assert "private detail" not in result.output
+    assert all("private detail" not in payload for payload in adapter.received)
+
+
+def test_bracket_exclusion_still_hides_character_class_matches() -> None:
+    result = deliver(
+        DESTINATION,
+        [DeliveryBlock(Field.PATHS, "private detail", ("reports/d.txt",))],
+        1000,
+        recorder=MemoryLog(),
+        approval=ALL,
+        explicit_resume=True,
+        exclude_globs=("reports/[draft].txt",),
+    )
+    assert "private detail" not in result.output
+
+
+@pytest.mark.parametrize("provenance", ["established", "uncertain"])
+def test_plan_block_carries_its_provenance_without_labels_approval(
+    packet: HandoffPacket, provenance: Literal["established", "uncertain"]
+) -> None:
+    approval = Approval(DESTINATION, frozenset({Field.PLAN}))
+    result = deliver(
+        DESTINATION,
+        packet_blocks(replace(packet, plan_provenance=provenance)),
+        10_000,
+        recorder=MemoryLog(),
+        approval=approval,
+        explicit_resume=True,
+    )
+    plan_lines = [line for line in result.output.splitlines() if line.startswith("plan: ")]
+    assert len(plan_lines) == 1
+    assert f'\\"provenance\\": \\"{provenance}\\"' in plan_lines[0]
+    assert not any(line.startswith("labels: ") for line in result.output.splitlines())

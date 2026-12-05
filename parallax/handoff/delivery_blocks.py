@@ -93,6 +93,9 @@ def packet_blocks(packet: HandoffPacket) -> tuple[DeliveryBlock, ...]:
                 Field.PLAN,
                 {
                     "checkpoint": packet.plan_checkpoint_id,
+                    # Travels with the plan: approving PLAN must not require
+                    # LABELS to learn that the plan may predate the takeover.
+                    "provenance": packet.plan_provenance or "uncertain",
                     "source": packet.plan.source,
                     "captured_at": packet.plan.captured_at,
                     "age_seconds": packet.plan_age_seconds,
