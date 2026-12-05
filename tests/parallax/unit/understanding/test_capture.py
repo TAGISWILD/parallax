@@ -816,3 +816,74 @@ def test_codex_forget_cannot_reimport_from_session_marker(setup_env: tuple[Path,
                 ).fetchone()[0]
                 == ""
             )
+
+
+@pytest.mark.parametrize("adapter", ["claude_code", "codex"])
+def test_forget_fences_an_inflight_capture(
+    setup_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, adapter: str
+) -> None:
+    from parallax.transcripts import READERS, home_dir
+    from parallax.understanding.capture import TranscriptCapture
+
+    repo, home = setup_env
+    app = App(
+        repo,
+        "claude-code" if adapter == "claude_code" else "codex-mcp-client",
+        "1",
+        {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION, "CODEX_THREAD_ID": "codex-race"},
+    )
+    app.call("parallax_task_start", goal="g")
+    with SqliteLedgerStore() as ledger:
+        session = ledger.find_session(
+            adapter, CLAUDE_SESSION if adapter == "claude_code" else "codex-race"
+        )
+        assert session is not None
+        capture = TranscriptCapture(ledger, home_dir())
+        if adapter == "claude_code":
+            log = home / ".claude" / "projects" / "-repo" / f"{CLAUDE_SESSION}.jsonl"
+            write_lines(log, [claude_line("user", "start")])
+            capture.sync(session)
+            write_lines(
+                log, [claude_line("assistant", [{"type": "text", "text": "INFLIGHT_PRIVATE"}])], "a"
+            )
+        else:
+            log = home / ".codex" / "sessions" / "2026" / "12" / "05" / "rollout-race.jsonl"
+            write_lines(
+                log,
+                [
+                    codex_line(
+                        {
+                            "type": "message",
+                            "role": "user",
+                            "content": [{"type": "input_text", "text": session.session_id}],
+                        }
+                    ),
+                    codex_line(
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "INFLIGHT_PRIVATE"}],
+                        }
+                    ),
+                ],
+            )
+        original = READERS[adapter]
+
+        def forget_during_parse(data: bytes, start: int = 0) -> Any:
+            parsed = original(data, start)
+            capture.purge(session.session_id)
+            return parsed
+
+        monkeypatch.setitem(READERS, adapter, forget_during_parse)
+        with pytest.raises(ValueError, match="changed concurrently"):
+            capture.sync(session)
+        assert not capture.entries([session.session_id])
+        assert capture.sync(session).added == 0
+        with ledger.read_connection() as conn:
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM transcript_entry WHERE session_id=?",
+                    (session.session_id,),
+                ).fetchone()[0]
+                == 0
+            )
