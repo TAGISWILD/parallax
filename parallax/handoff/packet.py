@@ -13,6 +13,7 @@ from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.records import (
     CLOSED_TASK_STATES,
     ActionOutcome,
+    CapturedEvent,
     CaptureGap,
     Checkpoint,
     Coverage,
@@ -103,33 +104,48 @@ class PacketBuilder:
         """
         plan = checkpoint.plan
         generation = checkpoint.holder_generation_at_commit
-        if plan is None or generation is None:
-            return "uncertain"
         session_id = checkpoint.session_id
+        # Only a holder's own checkpoint has a holding period. Event order alone
+        # cannot show that a non-holder's plan belongs to the handed-over work.
+        if (
+            plan is None
+            or generation is None
+            or checkpoint.holder_session_id_at_commit != session_id
+        ):
+            return "uncertain"
         chain = sorted(self.store.checkpoints(session_id), key=lambda c: c.seq)
         period = [
             c
             for c in chain
             if c.holder_generation_at_commit == generation
-            and c.holder_session_id_at_commit == checkpoint.holder_session_id_at_commit
+            and c.holder_session_id_at_commit == session_id
         ]
         first = period[0] if period else checkpoint
         before = [c for c in chain if c.seq < first.seq]
         previous = before[-1] if before else None
-        recorded = [
-            number
-            for number, event in enumerate(self.store.events(session_id), start=1)
-            if event.kind is EventKind.PLAN_UPDATED
-            and event.observed_at == plan.captured_at
-            and _plan_items(event.fields.get("plan_items")) == plan.items
-        ]
-        if recorded and recorded[-1] <= covered_until(previous):
-            return "excluded"
-        if recorded and recorded[-1] > covered_until(first):
-            return "established"
+        # P1 copied the latest PLAN_UPDATED event this checkpoint had covered.
+        # Later events, even with identical content, cannot explain an immutable
+        # earlier snapshot, so only the checkpoint's own range is searched.
+        end = covered_until(checkpoint)
+        source: tuple[int, CapturedEvent] | None = None
+        for number, event in enumerate(self.store.events(session_id), start=1):
+            if number > end:
+                break
+            if event.kind is EventKind.PLAN_UPDATED:
+                source = (number, event)
+        if source is not None:
+            number, event = source
+            if (
+                event.observed_at == plan.captured_at
+                and _plan_items(event.fields.get("plan_items")) == plan.items
+            ):
+                if number <= covered_until(previous):
+                    return "excluded"
+                if number > covered_until(first):
+                    return "established"
         # The first session opened holds generation 0 from its first event.
-        if generation == 0 and session_id == checkpoint.holder_session_id_at_commit:
-            return "established" if previous is None else "uncertain"
+        if generation == 0 and previous is None:
+            return "established"
         return "uncertain"
 
     def _select_plan(

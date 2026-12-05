@@ -668,18 +668,21 @@ class _P1Task:
         self.service = ResumeService(self.store)
         self._n = itertools.count(1)
 
-    def plan(self, session: Session, text: str) -> None:
+    def plan(self, session: Session, text: str, *, at: str | None = None) -> str:
+        """Record a plan event; returns its observed time. ``at`` reuses a time."""
         n = next(self._n)
+        observed = at or f"2026-01-01T00:00:{n:02d}.000Z"
         self.store.ingest(
             CapturedEvent(
                 session.session_id,
                 EventKind.PLAN_UPDATED,
                 f"plan-{n}",
                 None,
-                f"2026-01-01T00:00:{n:02d}.000Z",
+                observed,
                 {"plan_items": json.dumps([["pending", text]])},
             )
         )
+        return observed
 
     def checkpoint(self, session: Session) -> Checkpoint:
         return self.store.commit_checkpoint(build_draft(self.store, session, None))
@@ -744,3 +747,35 @@ def test_plan_recorded_during_the_holding_period_is_established() -> None:
     assert _plan_text(packet) == "B's plan as holder"
     assert packet.plan_provenance == "established"
     assert "plan_provenance_unknown" not in packet.labels
+
+
+def test_later_identical_plan_event_cannot_establish_an_earlier_checkpoint() -> None:
+    world = _P1Task()
+    world.plan(world.a, "A's plan")
+    world.checkpoint(world.a)
+    explored = world.plan(world.b, "B's exploratory plan")
+    world.checkpoint(world.b)  # B is not holder yet
+    world.hand_to_b()
+    historical = world.checkpoint(world.b)  # carries the exploratory plan
+    # Same content and time, new event ID, recorded after the historical checkpoint.
+    world.plan(world.b, "B's exploratory plan", at=explored)
+    world.checkpoint(world.b)
+    selection = world.service.select(world.task_id, historical.checkpoint_id)
+    packet = PacketBuilder(world.store).build(selection, None)
+    assert _plan_text(packet) == "A's plan"
+    assert packet.plan_provenance == "established"
+
+
+def test_non_holder_checkpoint_plan_is_never_established() -> None:
+    world = _P1Task()
+    world.plan(world.a, "A's plan")
+    world.checkpoint(world.a)
+    world.checkpoint(world.b)  # B explores while A holds generation 0
+    world.plan(world.b, "B's exploratory plan")
+    explored = world.checkpoint(world.b)
+    selection = world.service.select(world.task_id, explored.checkpoint_id)
+    packet = PacketBuilder(world.store).build(selection, None)
+    assert not packet.lineage_complete
+    assert _plan_text(packet) == "B's exploratory plan"
+    assert packet.plan_provenance == "uncertain"
+    assert "plan_provenance_unknown" in packet.labels
