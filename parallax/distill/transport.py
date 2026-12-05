@@ -141,7 +141,13 @@ class LoopbackTransport:
             raise ValueError(
                 "use a literal-loopback http://127.0.0.1:PORT/api/generate endpoint and a local model"
             )
-        self.host, self.port = url.hostname, url.port or 11434
+        # The consent identity keeps the endpoint as written, so the connection
+        # must use exactly that port. Port 0 is not a destination; only an
+        # omitted port means Ollama's default.
+        port = url.port  # ValueError when out of range
+        if port == 0:
+            raise ValueError("loopback endpoint port must be 1-65535 or omitted")
+        self.host, self.port = url.hostname, 11434 if port is None else port
         self.model = model
         self.provider = f"ollama:{endpoint}:{model}"
 

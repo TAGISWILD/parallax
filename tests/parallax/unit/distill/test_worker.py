@@ -304,6 +304,27 @@ def test_local_transport_rejects_remote_dns_credentials_and_redirect_inputs(url:
         LoopbackTransport(url, "local-model")
 
 
+@pytest.mark.parametrize(
+    ("url", "port"),
+    [
+        ("http://127.0.0.1/api/generate", 11434),
+        ("http://127.0.0.1:8080/api/generate", 8080),
+        ("http://[::1]:11434/api/generate", 11434),
+    ],
+)
+def test_local_transport_connects_to_the_consented_port(url: str, port: int) -> None:
+    transport = LoopbackTransport(url, "local-model", local_only_server=True)
+    assert transport.port == port
+    assert url in transport.provider
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:0/api/generate", "http://[::1]:0/api/generate"])
+def test_local_transport_rejects_explicit_port_zero(url: str) -> None:
+    # Port 0 used to be kept in the consent identity but connected to 11434.
+    with pytest.raises(ValueError, match="port"):
+        LoopbackTransport(url, "local-model", local_only_server=True)
+
+
 def test_current_policy_is_reapplied_to_response_and_dispatch(world: Any) -> None:
     w, s = world
     admit(w, s)
