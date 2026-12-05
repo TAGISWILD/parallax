@@ -46,12 +46,22 @@ The MVP is **descriptive**: it explains observed state and never claims to resto
 - Late events from the old session stay in its history and are listed as post-handoff activity; they never move the successor's pointer (step 4).
 - **Tests (against `InMemoryLedgerStore`):** checkpoint 13 arrives after selecting 12; competing takeover; delayed hook after takeover.
 
-### S02 · Checkout comparison  [ ]
+### S02 · Checkout comparison  [x]
 
 - `handoff/compare.py`: compare the selected checkpoint's source observation with a fresh destination observation, **including when both are the same worktree** (v5 §4 step 5).
 - Per path and area: `SAME`, `CHANGED`, `MISSING_IN_DESTINATION`, `NEW_IN_DESTINATION`, `UNKNOWN`. Index and working-file differences are reported separately. Any side that is `PARTIAL`, `UNSTABLE` or `UNAVAILABLE` makes affected comparisons `UNKNOWN`, never `SAME`.
 - In shared-worktree mode, attribution of intervening changes is `unknown` unless the store proves which session made them.
 - **Tests:** table-driven comparisons over synthetic observations; same-worktree intervening edit; partial source observation.
+
+- Implemented locally in `handoff/compare.py`, stacked on S01 commit `27a2599`; review/merge pending. This pure function performs no filesystem reads or writes and makes no task-ownership inference.
+- Observation inventories are sparse (P1 S10 records changed/untracked paths). An absent entry means `UNKNOWN`, even with a stable observation. `MISSING_IN_DESTINATION` and `NEW_IN_DESTINATION` require an explicit `EntryStatus.MISSING` on the corresponding side. Matching digests mean matching recorded content, not identical file modes or environment.
+- `ComparisonReport` keeps HEAD, index fingerprint and captured working fingerprint comparisons separate from per-path/area content comparisons. `has_changes` and `has_unknowns` may both be true. Never treat an empty path list alone as a clean or fully compared checkout. Repository identity and delivery policy remain caller responsibilities.
+- Partial, unstable, unavailable, omitted-entry or changing-HEAD observations conservatively invalidate every comparison because v2 has no per-area completeness map. Hidden/excluded paths stay hidden; opaque path tokens are not exported or used to establish cross-worktree equality. Duplicate keys, unusable entries, incompatible digests and contradictory sizes remain unknown. Case is preserved.
+- S02 review corrections: the working fingerprint is comparable only against an equal index and fully covered, readable, unambiguous entries (or explicit absence). Hidden, excluded or unusable content blocks this comparison. An equal aggregate cannot override contradictory or unpaired path evidence. `working_fingerprint=SAME` is not an independent whole-filesystem equality guarantee.
+- Excluding a path on either side hides it across every area, including case-folded variants conservatively for privacy. Content identity retains native case. Hidden rows follow all visible rows in an order based only on public attributes; original alphabetical positions do not survive.
+- Reusing one observation ID adds `same_observation` and makes all path, HEAD and fingerprint comparisons `UNKNOWN`; it is not fresh destination evidence, even when separately loaded. An older destination adds `destination_predates_source`, and intersecting capture intervals add `observations_overlap`. These time checks are sanity warnings only, not proof of filesystem order or freshness. Consumers must honor `has_unknowns` and limitations.
+- PR #5 review corrections: when either observation withholds a path behind an opaque token, any name disclosed only by the other observation is withheld too (`exclusion_unresolved`, limitation `hidden_paths_unresolved`), because a token cannot be matched to a name. One-sided `MISSING` decisions now require a valid digest on the present side; otherwise the row is `UNKNOWN`. P1 staged entries use git object IDs, so staged rows stay `UNKNOWN` until the digest format is agreed.
+- P1 qualification follow-up: pin `sha256:` plus 64 lowercase hex characters (use `digest.sha256_hex`); define a deterministic working manifest keyed by path, area and status relative to the captured index; account for exclusions/unreadable content; distinguish confirmed absence from disappearance during a scan. Different policies or serializer versions cannot silently be treated as equivalent coverage. Agree this with the P1 owner before live observation integration. S04 must independently authorize aggregate change metadata because it can reflect hidden content even when no path is shown.
 
 ### S03 · Handoff packet and renderer  [ ]
 
@@ -98,6 +108,7 @@ parallax doctor [--share]            # diagnostics (S08)
 
 - After P1 S03 merges: run the whole P2 suite against both stores (parametrised factory), plus multi-process takeover tests on SQLite.
 - Wire `observe.observe_worktree` from P1 S10 in place of the stub.
+- Carry forward S01 review requirements: reject v1 writers after upgrading, apply each migration once under one explicit exclusive transaction, and exercise atomic source-tip/current-pointer/generation checks with multiple processes. SQL migration tests and the in-memory reference are not evidence that a persistent implementation already meets these requirements.
 
 ### S08 · Local operations  [ ]
 
