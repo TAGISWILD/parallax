@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -489,18 +490,37 @@ def test_receipt_log_is_local_private_and_contains_no_payload(tmp_path: Path) ->
     assert rows[0]["packet_digest"] == sha256_hex(result.payload)
     assert rows[0]["destination"]["provider"] == "provider-a"
     assert "private goal sentinel" not in path.read_text()
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert path.parent.stat().st_mode & 0o777 == 0o700
+    if sys.platform != "win32":  # Windows relies on the profile ACL, as the store does
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
 
 
-@pytest.mark.parametrize("unsafe", ["symlink", "public_file", "public_directory", "hardlink"])
+def _symlink(link: Path, target: Path, *, directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError:  # unprivileged Windows accounts cannot create symlinks
+        pytest.skip("symlink creation is not permitted here")
+
+
+POSIX_PERMISSIONS = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "symlink",
+        pytest.param("public_file", marks=POSIX_PERMISSIONS),
+        pytest.param("public_directory", marks=POSIX_PERMISSIONS),
+        "hardlink",
+    ],
+)
 def test_log_rejects_unsafe_targets(tmp_path: Path, unsafe: str) -> None:
     target = tmp_path / "target"
     target.write_text("keep")
     target.chmod(0o600)
     path = tmp_path / "receipt"
     if unsafe == "symlink":
-        path.symlink_to(target)
+        _symlink(path, target)
     elif unsafe == "hardlink":
         os.link(target, path)
     elif unsafe == "public_file":
@@ -782,6 +802,7 @@ def test_formatter_failure_receipt_has_payload_free_reason() -> None:
     assert "private adapter failure" not in repr(result.record)
 
 
+@POSIX_PERMISSIONS
 def test_all_new_log_directory_components_are_private(tmp_path: Path) -> None:
     path = tmp_path / "one" / "two" / "three" / "receipt.jsonl"
     deliver(DESTINATION, (), 1000, recorder=LocalDeliveryLog(path))
@@ -793,12 +814,13 @@ def test_log_refuses_symlink_ancestor_before_creating_children(tmp_path: Path) -
     target = tmp_path / "real"
     target.mkdir(mode=0o700)
     alias = tmp_path / "alias"
-    alias.symlink_to(target, target_is_directory=True)
+    _symlink(alias, target, directory=True)
     with pytest.raises(OSError):
         deliver(DESTINATION, (), 1000, recorder=LocalDeliveryLog(alias / "child" / "receipt.jsonl"))
     assert not (target / "child").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no dir_fd support")
 def test_log_opens_file_relative_to_checked_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
