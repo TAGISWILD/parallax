@@ -169,9 +169,15 @@ def test_cli_uses_source_policy_when_invoked_from_another_worktree(
 
 
 @pytest.mark.parametrize("failure", ["missing", "replaced", "malformed", "disabled"])
-def test_source_policy_fails_closed(capture: Capture, failure: str) -> None:
+def test_source_policy_fails_closed(
+    capture: Capture, failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PARALLAX", "1")
+    monkeypatch.delenv("PARALLAX_DISTILL", raising=False)
+    (capture.repo.path / "pyproject.toml").write_text("[tool.prism]\nparallax_distill = true\n")
     with capture.store() as ledger:
         cp = checkpoint(capture, ledger, EventKind.FILE_EDITED, "src/visible.py", CapturePolicy())
+        assert isinstance(source_policy(ledger, cp.session_id), CapturePolicy)
         if failure == "missing":
             ledger.refresh_worktree(ledger.session(cp.session_id).worktree_id, "/missing-worktree")
         elif failure == "replaced":

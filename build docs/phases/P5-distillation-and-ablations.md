@@ -220,7 +220,7 @@ P5 only. Review the contract proposal before using these commands on a real stor
   Its contract-only patch passed 107 contract/store tests on a clean main archive
   without P5 feature code. Approval from all three owners is still required.
 
-- Final local checks: **994 passed, 1 skipped** (optional PRISM parser module absent).
+- Final local checks: **1008 passed, 1 skipped** (optional PRISM parser module absent).
   Latest targeted P5/accounting tests also pass. Ruff check/format and source/test
   mypy pass for darwin, linux and win32 targets. The feature work is published in
   [PR #13](https://github.com/TAGISWILD/parallax/pull/13), stacked on #12. GitHub CI
