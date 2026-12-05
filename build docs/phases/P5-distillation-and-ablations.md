@@ -216,13 +216,13 @@ P5 only. Review the contract proposal before using these commands on a real stor
   found no source-policy leak or transaction nesting; its optional authorization
   error cleanup was also implemented, with tests proving no send/ambiguous retry
   on a busy authorization read and connection cleanup on any failed authorization.
-- The standalone contracts patch applies cleanly to merged main without P5 feature
-  code; its contract/store subset passes 107 tests. Review artifact:
-  `../proposals/p5-contract-v4.patch` (not an approved/applied user migration).
+- Contract review is isolated in [PR #12](https://github.com/TAGISWILD/parallax/pull/12).
+  Its contract-only patch passed 107 contract/store tests on a clean main archive
+  without P5 feature code. Approval from all three owners is still required.
 
 - Final local checks: **994 passed, 1 skipped** (optional PRISM parser module absent).
   Latest targeted P5/accounting tests also pass. Ruff check/format and source/test
-  mypy pass for darwin, linux and win32 targets. Actual P5 Windows/Linux runtime
-  CI has not run: this batch is local and uncommitted, awaiting the contract-first
-  review split. The contract-only patch independently passed 107 contract/store
-  tests on a clean archive of current main. Gate results remain pending.
+  mypy pass for darwin, linux and win32 targets. The feature work is published in
+  [PR #13](https://github.com/TAGISWILD/parallax/pull/13), stacked on #12. GitHub CI
+  runs the Linux/macOS/Windows matrix; inspect its current head checks before merge.
+  M2 and scorecard gate results remain pending.
