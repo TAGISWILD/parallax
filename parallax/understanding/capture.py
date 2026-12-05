@@ -91,11 +91,24 @@ class TranscriptCapture:
             if located is None:
                 return SyncResult(False, None, 0)
             path, fmt = located
+            # Claude's existing log may contain unrelated earlier conversation.
+            # Start at its current EOF. Codex is linked only after the app logs
+            # the task's returned Parallax session ID; skip through that marker.
+            start = 0
+            marker = None
+            needle = session.session_id.encode()
+            with path.open("rb") as stream:
+                for i, line in enumerate(stream):
+                    start = i + 1
+                    if fmt == "codex" and marker is None and needle in line:
+                        marker = start
+            if marker is not None:
+                start = marker
             now = clock.now()
             with self.ledger.write_transaction() as conn:
                 conn.execute(
-                    "INSERT OR IGNORE INTO transcript_source VALUES (?, ?, ?, 0, ?, ?)",
-                    (session.session_id, str(path), fmt, now, now),
+                    "INSERT OR IGNORE INTO transcript_source VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (session.session_id, str(path), fmt, start, start, now, now),
                 )
             found = self.source(session.session_id)
             assert found is not None
@@ -104,8 +117,8 @@ class TranscriptCapture:
             size_lines = sum(1 for _ in path.open("rb"))
         except OSError:
             return SyncResult(True, str(path), 0)
-        if size_lines < start:  # the app rewrote the log: read it again
-            start = 0
+        if size_lines < start:
+            raise ValueError("source log was truncated; capture boundary cannot be reused")
         entries, next_line = READERS[fmt](path, start)
         now = clock.now()
         rows = []

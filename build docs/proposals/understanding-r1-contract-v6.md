@@ -1,14 +1,14 @@
-# Proposal: understanding checkpoint contract (v6)
+# Proposal: understanding checkpoint contract (v7, transcripts v8)
 
 Status: **proposed — needs all three owners' review before merge.** Roadmap v6 · R1.
 Code on this branch implements the proposal so it can be reviewed against running
 tests. The understanding migration adds tables; the branch also proposes a separate
-v7 transcript migration. Neither is approved for a production-store upgrade.
+v8 transcript migration. Neither is approved for a production-store upgrade.
 
 ## What is recorded
 
 One linear chain of agent-authored revisions per task
-(`parallax/contracts/understanding.py`, schema `006_understanding.sql`).
+(`parallax/contracts/understanding.py`, schema `007_understanding.sql`).
 
 | Field | Source | Notes |
 |---|---|---|
@@ -78,13 +78,14 @@ content under the same ID is a `ConflictError`.
 
 ## Migration, rollback, old writers
 
-* Additive migration 6; `CONTRACT_VERSION` 5 → 6.
-* Old (v5) clients refuse to write a v6 store (existing v5 §9 rule) — this includes
+* Canonical migration 6 is PR #21 working notes; understanding follows at 7 and
+  task-bounded transcripts at 8. `CONTRACT_VERSION` is 8.
+* Older clients refuse to write a v8 store (existing v5 §9 rule) — this includes
   the PR #19 capture hooks if they run v5 code against an upgraded store. **Owners
   must decide** whether that is acceptable for the local pilot or whether hooks
   must be upgraded together.
-* Rollback = stop using v6 code; v6 rows are ignored by nothing older, because
-  older code cannot write the store at all. No down-migration is proposed.
+* Rollback = stop using this client and preserve its store. Older clients cannot
+  write the newer contract. No down-migration is proposed.
 * Not yet covered: `task export`/`import` and backup verification do not carry
   understanding rows (follow-up before any release).
 
@@ -115,18 +116,21 @@ withdrawal, SQL immutability/delete/holder triggers and a two-connection race.
 
 ## Current branch integration notes (6 December 2026)
 
-The branch now includes v6 understanding and v7 opt-in transcript capture, app
+The branch now includes v6 working-note storage, v7 understanding and v8 opt-in transcript capture, app
 setup and MCP operations. The installed app capability matrix is a developmental
 record; Antigravity IDE loading, attended in-app approval and Codex connection/thread
 isolation remain unqualified. Adapter-wide setup consent across versions is a
 proposal requiring explicit owner review, not an inherited exact-version approval.
 Retention, transcript selection/redaction and scope must be reviewed before release.
 
-**Migration collision:** open Parallax PR #21 independently proposes contract v6
-with `006_working_notes.sql`. This branch uses `006_understanding.sql`. Do not merge
-them independently or open one branch's experimental v6 store with the other.
-Owners must reconcile schemas, migration numbering and upgrade tests first. No
-valuable store was deliberately upgraded as part of the PRISM follow-up checks.
+**Migration lineage after review:** reserve `006_working_notes.sql` for PR #21's
+actual v6 migration. Understanding uses `007_understanding.sql`; transcripts use
+`008_transcripts.sql` with a task capture boundary. A frozen real #21 v6 fixture
+upgrades with its note retained and all new tables present. Incompatible earlier
+#22 v6/v7 experiments are refused before version advancement; preserve such stores
+and use their original client until an explicit conversion is reviewed. They are
+not silently relabeled, reset, or upgraded as canonical stores. Numbering consistency
+is repaired; shared-contract owner approval is still required.
 
 PRISM continuation support is optional. Setup passes the explicitly detected apps
 to `prism init` even when the repository lacks agent folders or already has an
@@ -145,3 +149,17 @@ complete. This is supporting evidence, not an independently verified conclusion.
 R6 real-task measurement remains deferred. The scripted integration test verifies
 mechanics only; it is not evidence of saved time, reasoning quality or release
 qualification.
+
+## Asu review fixes
+
+- Claude log capture begins after the first task-boundary snapshot (persisted
+  `start_line` and `next_line`), excluding pre-existing conversation. Codex late
+  linkage skips through its returned Parallax session-ID marker. A truncated log
+  cannot reset the cursor to zero and import unrelated earlier content.
+- Originating worktree identity/policy is resolved before transcript persistence.
+  Current source and destination exclusions are enforced on digest/search delivery.
+  An unavailable source policy fails closed.
+- A bound app session cannot redirect shared task selection when rejecting another
+  task. A rejected new-task request also leaves selection and task creation untouched.
+- General installer fixtures use regular files. Symlink behavior has a dedicated
+  capability-dependent test; Unix mode assertions do not run as Windows ACL checks.

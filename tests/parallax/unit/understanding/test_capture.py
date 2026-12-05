@@ -295,6 +295,8 @@ def test_excluded_text_in_a_log_is_withheld(setup_env: tuple[Path, Path]) -> Non
     repo, home = setup_env
     claude = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
     log = home / ".claude" / "projects" / "-repo" / f"{CLAUDE_SESSION}.jsonl"
+    log.write_text("")
+    claude.call("parallax_task_start", goal="rotate keys")
     write_lines(
         log,
         [
@@ -312,7 +314,6 @@ def test_excluded_text_in_a_log_is_withheld(setup_env: tuple[Path, Path]) -> Non
             claude_line("assistant", [{"type": "text", "text": "Rotation plan ready."}]),
         ],
     )
-    claude.call("parallax_task_start", goal="rotate keys")
     codex = App(repo, "codex", "0.163.0")
     preview = codex.call("parallax_continue_preview")
     assert "abc123" not in json.dumps(preview)
@@ -344,7 +345,7 @@ def test_capture_is_incremental_and_deduplicated(setup_env: tuple[Path, Path]) -
     assert status["capture"][0]["new_entries"] == 0
     write_lines(log, CLAUDE_LOG[3:5], mode="a")
     again = claude.call("parallax_task_select", task_id=status["selected_task"]["task_id"])
-    assert (first, again["capture"][0]["new_entries"]) == (2, 2)
+    assert (first, again["capture"][0]["new_entries"]) == (0, 2)
 
 
 def test_a_store_already_at_v6_gains_the_capture_tables(tmp_path: Path) -> None:
@@ -389,3 +390,119 @@ def test_a_broken_capture_never_blocks_continuing(setup_env: tuple[Path, Path]) 
     accepted = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
     assert accepted["took_over"] is True and "investigating" in accepted["content"]
     assert codex.call("parallax_reasoning_search")["capture_error"]
+
+
+def test_pre_task_log_text_never_enters_storage_or_delivery(setup_env: tuple[Path, Path]) -> None:
+    repo, home = setup_env
+    log = home / ".claude/projects/-repo" / f"{CLAUDE_SESSION}.jsonl"
+    write_lines(log, [claude_line("user", "pre_task_unrelated_private_message")])
+    claude = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
+    claude.call("parallax_task_start", goal="unrelated new task")
+    write_lines(
+        log,
+        [claude_line("assistant", [{"type": "text", "text": "task_specific_progress"}])],
+        mode="a",
+    )
+    codex = App(repo, "codex", "0.163.0")
+    preview = codex.call("parallax_continue_preview")
+    assert "task_specific_progress" in json.dumps(preview)
+    assert "pre_task_unrelated_private_message" not in json.dumps(preview)
+    assert (
+        codex.call("parallax_reasoning_search", query="pre_task_unrelated_private_message")[
+            "entries"
+        ]
+        == []
+    )
+    with SqliteLedgerStore() as ledger:
+        assert not ledger.conn.execute(
+            "SELECT 1 FROM transcript_entry WHERE text LIKE '%pre_task_unrelated_private_message%'"
+        ).fetchall()
+        assert ledger.conn.execute("SELECT start_line FROM transcript_source").fetchone()[0] == 1
+
+
+def test_source_exclusions_survive_a_destination_worktree(setup_env: tuple[Path, Path]) -> None:
+    repo, home = setup_env
+    source = GitRepo(repo)
+    other = repo.parent / "destination"
+    source.git("worktree", "add", "-b", "destination", str(other))
+    with SqliteLedgerStore() as ledger:
+        identity.register(other, ledger)
+    (repo / "pyproject.toml").write_text('[tool.prism]\nparallax_exclude = ["private/**"]\n')
+    log = home / ".claude/projects/-repo" / f"{CLAUDE_SESSION}.jsonl"
+    log.write_text("")
+    claude = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
+    started = claude.call("parallax_task_start", goal="source policy test")
+    write_lines(
+        log,
+        [
+            claude_line(
+                "assistant", [{"type": "text", "text": "private/fixture.txt source_only_secret"}]
+            ),
+            claude_line("assistant", [{"type": "text", "text": "public progress"}]),
+        ],
+        mode="a",
+    )
+    codex = App(other, "codex", "0.163.0")
+    codex.call("parallax_task_select", task_id=started["task_id"])
+    preview = codex.call("parallax_continue_preview")
+    assert "public progress" in json.dumps(preview)
+    assert "source_only_secret" not in json.dumps(preview)
+    assert codex.call("parallax_reasoning_search", query="source_only_secret")["entries"] == []
+    with SqliteLedgerStore() as ledger:
+        assert not ledger.conn.execute(
+            "SELECT 1 FROM transcript_entry WHERE text LIKE '%source_only_secret%'"
+        ).fetchall()
+        assert (
+            ledger.conn.execute(
+                "SELECT COUNT(*) FROM transcript_entry WHERE withheld=1"
+            ).fetchone()[0]
+            >= 1
+        )
+
+
+@pytest.mark.parametrize("policy_location", ["source", "destination", "missing_source"])
+def test_capture_delivery_rechecks_both_worktree_policies(
+    setup_env: tuple[Path, Path], policy_location: str
+) -> None:
+    repo, home = setup_env
+    other = repo.parent / "other"
+    GitRepo(repo).git("worktree", "add", "-b", "other", str(other))
+    with SqliteLedgerStore() as ledger:
+        identity.register(other, ledger)
+    log = home / ".claude/projects/-repo" / f"{CLAUDE_SESSION}.jsonl"
+    log.write_text("")
+    claude = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
+    started = claude.call("parallax_task_start", goal="recheck policies")
+    write_lines(
+        log,
+        [
+            claude_line(
+                "assistant",
+                [{"type": "text", "text": "later/fixture.txt already_stored_private_text"}],
+            )
+        ],
+        mode="a",
+    )
+    claude.call("parallax_task_select", task_id=started["task_id"])
+    with SqliteLedgerStore() as ledger:
+        assert (
+            ledger.conn.execute(
+                "SELECT COUNT(*) FROM transcript_entry WHERE text LIKE '%already_stored_private_text%'"
+            ).fetchone()[0]
+            == 1
+        )
+        if policy_location == "missing_source":
+            ledger.conn.execute(
+                "UPDATE worktree SET last_seen_path=? WHERE last_seen_path=?",
+                (str(repo / "missing"), str(repo)),
+            )
+    if policy_location != "missing_source":
+        root = repo if policy_location == "source" else other
+        (root / "pyproject.toml").write_text('[tool.prism]\nparallax_exclude=["later/**"]\n')
+    codex = App(other, "codex", "0.163.0")
+    codex.call("parallax_task_select", task_id=started["task_id"])
+    assert "already_stored_private_text" not in json.dumps(codex.call("parallax_continue_preview"))
+    assert (
+        codex.call("parallax_reasoning_search", query="already_stored_private_text")["entries"]
+        == []
+    )

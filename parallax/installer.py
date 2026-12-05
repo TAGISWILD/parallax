@@ -631,8 +631,9 @@ def _store_warnings(env: Env, store: Path) -> list[str]:
             version = 0
         if 0 < version < CONTRACT_VERSION:
             warnings.append(
-                f"The store at {store} is at contract v{version}; first use upgrades it to "
-                f"v{CONTRACT_VERSION}, after which older Parallax installs can read but not write it."
+                f"The store at {store} is at contract v{version}; compatible migration lineages "
+                f"can upgrade to v{CONTRACT_VERSION}, after which older installs cannot write it. "
+                "Incompatible experimental lineages are refused; preserve the store until reviewed."
             )
     for hooks in (env.home / ".codex" / "hooks.json", env.home / ".claude" / "settings.json"):
         try:

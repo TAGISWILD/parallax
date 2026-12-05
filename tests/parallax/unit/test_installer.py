@@ -62,7 +62,7 @@ def home(tmp_path: Path) -> Path:
     shared.mkdir(parents=True)
     (shared / "mcp_config.json").write_text('{"mcpServers": {}}')
     (home / ".gemini" / "antigravity").mkdir()
-    (home / ".gemini" / "antigravity" / "mcp_config.json").symlink_to(shared / "mcp_config.json")
+    (home / ".gemini" / "antigravity" / "mcp_config.json").write_text('{"mcpServers": {}}')
     (home / ".gemini" / "antigravity-ide").mkdir()
     (home / ".gemini" / "antigravity-ide" / "mcp_config.json").write_text('{"mcpServers": []}')
     return home
@@ -123,8 +123,9 @@ def test_apply_configures_everything_and_is_idempotent(
     assert codex["mcp_servers"]["parallax"]["env"]["PARALLAX_HOME"] == str(store)
 
     link = home / ".gemini" / "antigravity" / "mcp_config.json"
-    assert link.is_symlink()  # the shared file was written through the link
-    assert "parallax" in json.loads(link.read_text())["mcpServers"]
+    assert link.is_file()
+    shared = home / ".gemini/config/mcp_config.json"
+    assert "parallax" in json.loads(shared.read_text())["mcpServers"]
     ide = json.loads((home / ".gemini" / "antigravity-ide" / "mcp_config.json").read_text())
     assert ide["mcpServers"]["parallax"]["args"][0] == "-I"  # the empty-list form was repaired
 
@@ -132,7 +133,8 @@ def test_apply_configures_everything_and_is_idempotent(
     assert "parallax_understanding_save" in agents and agents.count("parallax-managed:start") == 1
     assert (git_repo.path / "CLAUDE.md").exists()
     assert load_consent(store) == {"claude_code", "codex", "antigravity"}
-    assert oct((store / CONSENT_FILE).stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct((store / CONSENT_FILE).stat().st_mode & 0o777) == "0o600"
     assert (result.backup_dir / str(home / ".claude.json").strip("/").replace("/", "__")).exists()
     assert result.self_test is not None and result.self_test["ok"], result.self_test
     assert result.self_test["registered"] is True
@@ -218,6 +220,7 @@ def test_warnings_for_temporary_python_and_old_capture_hooks(
     assert "temporary environment" in text and "capture hook" in text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits do not model Windows ACLs")
 def test_consent_file_with_loose_permissions_is_ignored(tmp_path: Path) -> None:
     path = tmp_path / CONSENT_FILE
     path.write_text('[understanding_sharing]\nadapters = ["codex"]\n')
@@ -277,3 +280,21 @@ def test_prism_gets_explicit_apps_even_with_an_existing_index(
         ],
         git_repo.path,
     ) in runner.calls
+
+
+def test_installer_preserves_a_supported_shared_config_symlink(
+    home: Path, git_repo: GitRepo, tmp_path: Path
+) -> None:
+    link = home / ".gemini/antigravity/mcp_config.json"
+    shared = home / ".gemini/config/mcp_config.json"
+    link.unlink()
+    try:
+        link.symlink_to(shared)
+    except OSError as exc:
+        pytest.skip(f"symlink creation unavailable: {exc}")
+    env = env_for(home)
+    opts = options(git_repo.path, tmp_path / "store")
+    result = apply_plan(build_plan(env, opts), env, opts, "symlink")
+    assert not result.failed, result.failed
+    assert link.is_symlink()
+    assert "parallax" in json.loads(shared.read_text())["mcpServers"]

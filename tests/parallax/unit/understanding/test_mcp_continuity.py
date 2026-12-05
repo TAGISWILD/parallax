@@ -382,3 +382,18 @@ def test_real_prism_impact_follows_the_saved_commit(
     assert continued["took_over"], continued
     assert continued["change_impact"]["status"] == "available"
     assert manifest.read_bytes() == before  # no implicit refresh during continuation
+
+
+def test_rejected_task_switch_preserves_the_shared_selection(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    first = claude.call("parallax_task_start", goal="task A")
+    with SqliteLedgerStore() as ledger:
+        reg = identity.resolve(repo, ledger)
+        assert reg is not None
+        other, _ = ledger.start_task(reg.repo.repo_id, "task B")
+    rejected = claude.call("parallax_task_select", task_id=other.task_id)
+    assert rejected["_is_error"] and rejected["code"] == "session_bound_elsewhere"
+    assert claude.call("parallax_status")["selected_task"]["task_id"] == first["task_id"]
+    again = claude.call("parallax_task_start", goal="task C")
+    assert again["_is_error"] and again["code"] == "session_bound_elsewhere"
+    assert claude.call("parallax_status")["selected_task"]["task_id"] == first["task_id"]
