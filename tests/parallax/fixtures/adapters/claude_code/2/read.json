@@ -1,0 +1,27 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "11111111-aaaa-4bbb-8ccc-000000000001",
+        "outcome": "ok",
+        "tool": "Read"
+      },
+      "kind": "tool_completed"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "permission_mode": "default",
+    "session_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "tool_input": {
+      "file_path": "/work/demo/src/app.py"
+    },
+    "tool_name": "Read",
+    "tool_response": {},
+    "transcript_path": "/home/dev/.claude/projects/demo/session.jsonl"
+  },
+  "provisional": true
+}

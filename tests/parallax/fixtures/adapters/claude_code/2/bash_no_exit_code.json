@@ -1,0 +1,34 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "11111111-aaaa-4bbb-8ccc-000000000001",
+        "command_digest": "sha256:98e3f86dffa57be34c185ed2a01d0098d1b02c16863232a246675d82054d6c3b",
+        "exit_code": null,
+        "outcome": "unknown",
+        "program": "ls",
+        "tool": "Bash"
+      },
+      "kind": "command_finished"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "permission_mode": "default",
+    "session_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "tool_input": {
+      "command": "TOKEN=redacted ls -la"
+    },
+    "tool_name": "Bash",
+    "tool_response": {
+      "interrupted": false,
+      "stderr": "",
+      "stdout": ""
+    },
+    "transcript_path": "/home/dev/.claude/projects/demo/session.jsonl"
+  },
+  "provisional": true
+}

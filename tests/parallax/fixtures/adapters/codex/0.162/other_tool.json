@@ -1,0 +1,24 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "22222222-aaaa-4bbb-8ccc-000000000002",
+        "tool": "view_image"
+      },
+      "kind": "tool_completed"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "session_id": "22222222-aaaa-4bbb-8ccc-000000000002",
+    "tool_input": {},
+    "tool_name": "view_image",
+    "tool_response": "ok",
+    "transcript_path": "/home/dev/.codex/sessions/rollout.jsonl",
+    "turn_id": "turn-1"
+  },
+  "provisional": true
+}

@@ -128,11 +128,18 @@ class ResumeService:
                     other.append(checkpoint)
         # Only the holder's current tenure counts; an earlier tenure or its late
         # captures must not be shown as what a takeover would supersede.
+        # A pointer inside the holder's own chain also proves current tenure, even
+        # with legacy (NULL) attribution: a takeover always points at a checkpoint
+        # of its source, and the source is never the successor, so only the
+        # holder's own commits can move the pointer into the holder's chain.
         holder_chain = [
             c
             for c in chains.get(task.holder_session_id or "", [])
-            if c.holder_session_id_at_commit == task.holder_session_id
-            and c.holder_generation_at_commit == task.holder_generation
+            if (
+                c.holder_session_id_at_commit == task.holder_session_id
+                and c.holder_generation_at_commit == task.holder_generation
+            )
+            or c.checkpoint_id == task.current_checkpoint_id
         ]
         return Selection(
             task_id=task_id,

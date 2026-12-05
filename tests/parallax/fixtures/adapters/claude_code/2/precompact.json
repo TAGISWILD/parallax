@@ -1,0 +1,22 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "11111111-aaaa-4bbb-8ccc-000000000001"
+      },
+      "kind": "compacting"
+    }
+  ],
+  "hook": "PreCompact",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "custom_instructions": "",
+    "cwd": "/work/demo",
+    "hook_event_name": "PreCompact",
+    "permission_mode": "default",
+    "session_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "transcript_path": "/home/dev/.claude/projects/demo/session.jsonl",
+    "trigger": "auto"
+  },
+  "provisional": true
+}
