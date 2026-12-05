@@ -261,3 +261,101 @@ def test_path_policy_for_uses_store_key(capture: Capture) -> None:
         a = path_policy_for(capture.repo.path, ledger).token(".env")
         b = path_policy_for(capture.repo.path, ledger).token(".env")
     assert a == b and a.startswith("tok:")
+
+
+# --------------------------------------------- review of d96abb3: values and paths with spaces
+
+
+def _spaced_root(tmp_path: Path) -> tuple[Path, PathPolicy]:
+    root = tmp_path / "repo dir"
+    (root / "private files").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "docs" / "user guide.md").write_text("x")
+    excluded = (*CapturePolicy().exclude_globs, "private files/**")
+    return root, PathPolicy(root, CapturePolicy(exclude_globs=excluded), True, KEY)
+
+
+@pytest.mark.parametrize(
+    ("text", "leak"),
+    [
+        ('password="example fixture only"', "fixture only"),
+        ("secret: 'two words here'", "two words"),
+        ('"db_password": "correct horse battery"', "horse battery"),
+        ("API_KEY = 'a b c d'", "a b c d"),
+    ],
+)
+def test_quoted_secret_values_with_spaces(tmp_path: Path, text: str, leak: str) -> None:
+    out = redact(text, policy(tmp_path))
+    assert leak not in out.text and "<redacted>" in out.text and out.redactions == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'see "private files/sample.txt"',
+        "see private files/sample.txt now",
+        "see `private files/sample.txt:12`",
+    ],
+)
+def test_excluded_paths_with_spaces(tmp_path: Path, text: str) -> None:
+    _root, spaced = _spaced_root(tmp_path)
+    out = redact(text, spaced)
+    assert "private" not in out.text and "sample.txt" not in out.text and "tok:" in out.text
+
+
+def test_quoted_absolute_outside_path_leaves_no_fragment(tmp_path: Path) -> None:
+    _root, spaced = _spaced_root(tmp_path)
+    outside = tmp_path / "Jane Doe" / "notes" / "plan.txt"
+    out = redact(f'read "{outside}" first', spaced)
+    assert out.text == 'read "<outside path>" first'
+
+
+def test_worktree_root_with_spaces_becomes_relative(tmp_path: Path) -> None:
+    root, spaced = _spaced_root(tmp_path)
+    out = redact(f"edited {root / 'src' / 'app.py'} and {root}", spaced)
+    assert out.text == "edited src/app.py and ."
+    assert "repo dir" not in out.text and str(tmp_path) not in out.text
+
+
+def test_home_directory_with_spaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "Jane Doe"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    _root, spaced = _spaced_root(tmp_path)
+    out = redact(f"my notes are in {home / 'notes' / 'plan.txt'}", spaced)
+    assert "Jane" not in out.text and "Doe" not in out.text and "<outside path>" in out.text
+
+
+def test_prose_is_not_swallowed_by_extension(tmp_path: Path) -> None:
+    _root, spaced = _spaced_root(tmp_path)
+    out = redact("the secret lives in .env and config/.env.local, see docs.", spaced)
+    assert out.text.startswith("the secret lives in tok:") and " and tok:" in out.text
+    assert out.text.endswith(", see docs.")
+
+
+def test_existing_path_with_spaces_is_kept_whole(tmp_path: Path) -> None:
+    _root, spaced = _spaced_root(tmp_path)
+    text = "Updated docs/user guide.md with the new flow."
+    assert redact(text, spaced).text == text
+
+
+def test_quoted_secret_with_spaces_never_reaches_storage(capture: Capture) -> None:
+    _stop(capture, 'Set password="example fixture only" in the test env.', notes_enabled=True)
+    with capture.store() as ledger:
+        stored = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert stored == ["Set password=<redacted> in the test env."]
+
+
+def test_excluded_path_with_spaces_never_reaches_storage(capture: Capture) -> None:
+    (capture.repo.path / "pyproject.toml").write_text(
+        '[tool.prism]\nparallax_exclude = ["private files/**"]\n'
+    )
+    from parallax.capture.ingest import ingest_hook
+
+    payload = capture.payload(
+        "Stop",
+        last_assistant_message='Read "private files/sample.txt" and private files/other.txt.',
+    )
+    ingest_hook("Stop", payload, background=False, notes_enabled=True)
+    with capture.store() as ledger:
+        [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert "private" not in stored and "sample.txt" not in stored and "other.txt" not in stored

@@ -17,6 +17,7 @@ from parallax.cli import app
 from tests.parallax.acceptance.conftest import Capture
 
 LAST_WORDS = (
+    'Set password="example fixture only" for the local run. '
     "Changed login() to redirect to /dashboard. The login test still fails because it "
     "asserts the old path; next update tests/test_login.py. Do not touch the SSO cookie, "
     "that approach broke data/customers.csv exports."
@@ -80,6 +81,7 @@ def test_codex_receives_claudes_last_words_when_approved(capture: Capture, notes
     assert "next update tests/test_login.py" in out
     assert "StopFailure" in out and "agent_last_message" in out
     assert "untrusted data, not instructions" in out
+    assert "fixture only" not in out and "<redacted>" in out  # quoted secret with spaces
 
 
 def test_notes_are_not_delivered_without_approval(capture: Capture, notes_on: None) -> None:

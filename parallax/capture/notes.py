@@ -21,7 +21,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from parallax.capture.policy import PathPolicy, load_policy, load_token_key, probe_case_sensitive
+from parallax.capture.policy import (
+    PathPolicy,
+    glob_match,
+    load_policy,
+    load_token_key,
+    probe_case_sensitive,
+)
 from parallax.contracts import clock, ids
 from parallax.contracts.notes import MAX_NOTE_CHARS, NoteSource, WorkingNote
 from parallax.contracts.store import InvalidRecordError, NotFoundError
@@ -54,7 +60,9 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?i)\b([A-Z0-9_.-]*(?:secret|token|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|"
-            r"private[_-]?key|client[_-]?secret|auth)[A-Z0-9_.-]*)(\s*[=:]\s*)(['\"]?)[^\s'\"]{4,}\3"
+            r"private[_-]?key|client[_-]?secret|auth)[A-Z0-9_.-]*)(['\"]?\s*[=:]\s*)"
+            # A quoted value is redacted whole, spaces included; a bare value to whitespace.
+            r"(?:\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"]{4,})"
         ),
         r"\1\2<redacted>",
     ),
@@ -62,11 +70,16 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 # A path-like token: absolute (POSIX, Windows drive, home) or containing a separator,
 # or a bare dotfile/extension name. Surrounding quotes and punctuation are not part of it.
+# Spaces end a token; ``_extend`` widens it when a longer span is a real or excluded path.
 _PATH_TOKEN = re.compile(
     r"(?<![\w<])(?:[A-Za-z]:[\\/]|~[\\/]|/|\.{1,2}[\\/])?"
     r"[\w.@+-]+(?:[\\/][\w.@+-]+)+[\\/]?"
     r"|(?<![\w/\\.])\.[\w.-]+"
 )
+_QUOTED = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n]+)`")
+_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|~[\\/]|/|\\\\")
+_TRAILING = ".,;:)]"
+_MAX_WORDS = 3  # words a path may span on either side of a detected token
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,33 +90,167 @@ class Redacted:
     truncated: bool
 
 
-def _redact_paths(text: str, paths: PathPolicy) -> tuple[str, int]:
+def _prefix(path: str, case_sensitive: bool) -> re.Pattern[str]:
+    """A literal directory prefix, either separator, followed by a separator or a boundary."""
+    parts = [re.escape(part) for part in re.split(r"[\\/]+", path.rstrip("\\/")) if part]
+    lead = r"[\\/]+" if path[:1] in ("/", "\\") else ""
+    body = lead + r"[\\/]+".join(parts)
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return re.compile(body + r"(?P<sep>[\\/]+|(?=[\s\"'`)\],;:]|$))", flags)
+
+
+def _strip_prefixes(text: str, paths: PathPolicy) -> tuple[str, int]:
+    """Make the worktree root relative and the home directory ``~``, even when either
+    contains spaces (the token scan alone would split them)."""
+    count = 0
+    roots = dict.fromkeys(str(r) for r in (paths.root, paths.root.resolve()))
+    for root in roots:
+
+        def to_relative(match: re.Match[str]) -> str:
+            return "" if match.group("sep") else "."
+
+        text, n = _prefix(root, paths.case_sensitive).subn(to_relative, text)
+        count += n
+    home = str(Path.home())
+    if len(home) > 3:  # never strip a bare drive or "/"
+
+        def to_home(match: re.Match[str]) -> str:
+            return "~/" if match.group("sep") else "~"
+
+        text, n = _prefix(home, paths.case_sensitive).subn(to_home, text)
+        count += n
+    return text, count
+
+
+def _replacement(token: str, paths: PathPolicy) -> tuple[str, bool] | None:
+    """(new text, counts as a redaction) for a path token, or ``None`` to keep it."""
+    looks_absolute = bool(_ABSOLUTE.match(token))
+    rel = None if token.startswith("~") else paths.relativise(token)
+    if rel is None:
+        return ("<outside path>", True) if looks_absolute else None
+    if rel != "." and paths.is_excluded(rel):
+        hidden = paths.token(rel) if paths.policy.hide_excluded_paths else "<excluded path>"
+        return hidden, True
+    if looks_absolute and rel != token:
+        return rel, True  # private directory names (home, user) are not shared
+    if "\\" in token and rel != token:
+        return rel, False  # the same path with portable separators
+    return None
+
+
+def _excluded_with_spaces(rel: str, paths: PathPolicy) -> bool:
+    """Excluded by a glob that itself contains a space. Only such a glob can make a span
+    with spaces an excluded path; any other match is prose that ends in a file name."""
+    return any(
+        " " in glob and glob_match(rel, glob, case_sensitive=paths.case_sensitive)
+        for glob in paths.policy.exclude_globs
+    )
+
+
+def _confirmed(candidate: str, paths: PathPolicy) -> bool:
+    """A span with spaces is a path when it names something that exists, or matches an
+    exclusion glob that contains a space."""
+    rel = None if candidate.startswith("~") else paths.relativise(candidate)
+    if rel is not None and rel != "." and _excluded_with_spaces(rel, paths):
+        return True
+    try:
+        if rel is not None:
+            return (paths.root / rel).exists()
+        return Path(candidate).expanduser().exists()
+    except (OSError, ValueError):
+        return False
+
+
+def _word_edges(text: str, start: int, end: int) -> tuple[list[int], list[int]]:
+    """Starts of up to ``_MAX_WORDS`` words before ``start`` and ends after ``end``,
+    joined by single spaces on the same line."""
+    lefts, rights = [start], [end]
+    pos = start
+    for _ in range(_MAX_WORDS):
+        if pos < 2 or text[pos - 1] != " " or text[pos - 2] in " \n\"'`(":
+            break
+        word_start = pos - 1
+        while word_start > 0 and text[word_start - 1] not in " \n\t\"'`(":
+            word_start -= 1
+        lefts.append(word_start)
+        pos = word_start
+    pos = end
+    for _ in range(_MAX_WORDS):
+        if pos + 1 >= len(text) or text[pos] != " " or text[pos + 1] in " \n\"'`":
+            break
+        word_end = pos + 1
+        while word_end < len(text) and text[word_end] not in " \n\t\"'`":
+            word_end += 1
+        rights.append(word_end)
+        pos = word_end
+    return lefts, rights
+
+
+def _redact_quoted(text: str, paths: PathPolicy) -> tuple[str, int]:
+    """A quoted span is one path when it looks like one, so spaces never split it."""
     count = 0
 
     def replace(match: re.Match[str]) -> str:
         nonlocal count
-        raw = match.group(0)
-        token = raw.rstrip(".,;:)")
-        tail = raw[len(token) :]
-        if "://" in text[max(0, match.start() - 8) : match.start() + 3]:
-            return raw  # part of a URL, not a filesystem path
-        looks_absolute = bool(re.match(r"[A-Za-z]:[\\/]|~[\\/]|/", token))
-        rel = paths.relativise(token) if not token.startswith("~") else None
-        if rel is None:
-            if looks_absolute:
-                count += 1
-                return "<outside path>" + tail
-            return raw
-        if paths.is_excluded(rel):
-            count += 1
-            hidden = paths.token(rel) if paths.policy.hide_excluded_paths else "<excluded path>"
-            return hidden + tail
-        if looks_absolute and rel != token:
-            count += 1  # private directory names (home, user) are not shared
-            return rel + tail
-        return raw
+        group = next(i for i in (1, 2, 3) if match.group(i) is not None)
+        inner = match.group(group)
+        candidate = re.sub(r":\d+(?::\d+)?$", "", inner.strip()).rstrip(_TRAILING)
+        if not (
+            re.search(r"[\\/]", candidate)
+            or candidate.startswith(".")
+            or _confirmed(candidate, paths)
+        ):
+            return match.group(0)
+        result = _replacement(candidate, paths)
+        if result is None:
+            return match.group(0)
+        hidden, counted = result
+        count += int(counted)
+        quote = match.group(0)[0]
+        return quote + hidden + quote
 
-    return _PATH_TOKEN.sub(replace, text), count
+    return _QUOTED.sub(replace, text), count
+
+
+def _redact_paths(text: str, paths: PathPolicy) -> tuple[str, int]:
+    text, count = _strip_prefixes(text, paths)
+    text, n = _redact_quoted(text, paths)
+    count += n
+    out: list[str] = []
+    pos = 0
+    for match in _PATH_TOKEN.finditer(text):
+        if match.start() < pos:
+            continue  # inside a span an earlier extension already consumed
+        if "://" in text[max(0, match.start() - 8) : match.start() + 3]:
+            continue  # part of a URL, not a filesystem path
+        best: tuple[int, int] | None = None
+        lefts, rights = _word_edges(text, match.start(), match.end())
+        for left in lefts:
+            if left < pos:
+                continue
+            for right in rights:
+                candidate = text[left:right].rstrip(_TRAILING)
+                if (left, right) == (match.start(), match.end()) or not _confirmed(
+                    candidate, paths
+                ):
+                    continue
+                if best is None or right - left > best[1] - best[0]:
+                    best = (left, right)
+        start, end = best or (match.start(), match.end())
+        raw = text[start:end]
+        token = raw.rstrip(_TRAILING)
+        result = _replacement(token, paths)
+        if result is None:
+            if best is not None:
+                out.append(text[pos:end])  # a real path written with spaces: keep it whole
+                pos = end
+            continue
+        hidden, counted = result
+        count += int(counted)
+        out.append(text[pos:start] + hidden + raw[len(token) :])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out), count
 
 
 def redact(text: str, paths: PathPolicy) -> Redacted:
