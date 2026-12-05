@@ -358,6 +358,10 @@ class UnderstandingService:
         if found is None:
             return None, None
         session, digest = found
+        from parallax.installer import load_capture_consent
+
+        if session.adapter not in load_capture_consent(self.ledger.root.resolve()):
+            return None, None
         meta = {
             "from_session": session.session_id,
             "adapter": session.adapter,

@@ -275,3 +275,18 @@ The original legacy rows remain private recovery data; they are not silently
 purged. Agent-authored user/assistant/reasoning text still follows explicit capture
 consent and path exclusions; this is not universal secret detection. No schema
 migration or expansion of capture consent is included.
+
+### Capture revocation and local deletion
+
+Capture consent is rechecked for the originating adapter before every transcript
+read, including search and continuation digests. Removing, emptying or corrupting
+the consent file suppresses existing captured text as well as new imports.
+Agent-authored understanding has its separate sharing/withdrawal policy.
+
+`parallax understanding forget --session ID --yes`, `--task ID --yes`, or
+`--all --yes` deletes captured entries and source links atomically. `--all` is
+restricted to the currently registered repository, including its closed tasks.
+It retains payload-free checkpoint/delivery receipts and never deletes app logs.
+Revoke capture before forgetting to prevent subsequent imports; the command does
+not silently alter consent or erase another repository. No periodic retention or
+universal secret detection is claimed by this prototype.

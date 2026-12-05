@@ -460,7 +460,8 @@ def _consent_step(store: Path, adapters: list[str]) -> Step:
         merged = sorted(current | set(wanted))
         _atomic_write(
             path,
-            "# Written by `parallax setup` after the person agreed. Delete to revoke.\n"
+            "# Written by `parallax setup` after the person agreed. Delete to revoke sharing and transcript reads.\n"
+            "# Existing copies remain private; delete with `parallax understanding forget --all --yes`.\n"
             "[understanding_sharing]\n"
             f"adapters = [{', '.join(json.dumps(a) for a in merged)}]\n\n"
             "[transcript_capture]\n"
@@ -496,8 +497,11 @@ def _read_consent(store: Path) -> dict[str, set[str]]:
         return {}
     out: dict[str, set[str]] = {}
     for section in ("understanding_sharing", "transcript_capture"):
-        adapters = (data.get(section) or {}).get("adapters") or []
-        out[section] = {a for a in adapters if isinstance(a, str)}
+        table = data.get(section)
+        adapters = table.get("adapters", []) if isinstance(table, dict) else []
+        out[section] = (
+            {a for a in adapters if isinstance(a, str)} if isinstance(adapters, list) else set()
+        )
     return out
 
 

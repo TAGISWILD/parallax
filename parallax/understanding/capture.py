@@ -236,8 +236,11 @@ class TranscriptCapture:
         limit: int | None = None,
         newest_first: bool = False,
     ) -> list[Captured]:
+        from parallax.installer import load_capture_consent
+
+        allowed = sorted(load_capture_consent(self.ledger.root.resolve()))
         ids = list(session_ids)
-        if not ids:
+        if not ids or not allowed:
             return []
         # Legacy writers may have imported unrelated text. Preserve those rows
         # for recovery, but never deliver them without a verified source anchor.
@@ -249,7 +252,11 @@ class TranscriptCapture:
             "AND source.file_identity IS NOT NULL AND source.prefix_bytes IS NOT NULL "
             "AND source.prefix_sha256 IS NOT NULL)"
         )
-        args: list[object] = list(ids)
+        sql += (
+            " AND EXISTS (SELECT 1 FROM session AS s WHERE s.session_id = "
+            "transcript_entry.session_id AND s.adapter IN (" + ",".join("?" * len(allowed)) + "))"
+        )
+        args: list[object] = [*ids, *allowed]
         wanted = list(kinds or [])
         if wanted:
             sql += f" AND kind IN ({','.join('?' * len(wanted))})"
