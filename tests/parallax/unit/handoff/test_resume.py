@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -11,8 +12,8 @@ import pytest
 from parallax.contracts import clock
 from parallax.contracts.records import Checkpoint, Coverage, Session, TakeoverRequest, TaskState
 from parallax.contracts.store import (
-    InMemoryLedgerStore,
     InvalidRecordError,
+    LedgerStore,
     NotFoundError,
     TakeoverResult,
 )
@@ -21,7 +22,7 @@ from parallax.handoff.resume import ResumeService
 
 @dataclass
 class World:
-    store: InMemoryLedgerStore
+    store: LedgerStore
     service: ResumeService
     task_id: str
     source: Session
@@ -47,8 +48,8 @@ class World:
 
 
 @pytest.fixture
-def world() -> World:
-    store = InMemoryLedgerStore()
+def world(ledger_factory: Callable[[], LedgerStore]) -> World:
+    store = ledger_factory()
     repo = store.register_repo("/demo/.git", "demo")
     wt = store.register_worktree(repo.repo_id, "/demo", False)
     task, _ = store.start_task(repo.repo_id, "Fix login")

@@ -1,53 +1,503 @@
-"""``parallax`` console script (P0 stub; P2 owns this file and adds subcommands)."""
+"""Explicit local CLI; provider output goes through P2 delivery policy."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, redirect_stdout
+from functools import wraps
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, ParamSpec, TypeVar
+
+import typer
+from rich.console import Console
 
 from parallax import __version__
+from parallax.contracts.store import StoreError
 from parallax.flags import FlagError, load_flags
+
+if TYPE_CHECKING:
+    from parallax.handoff.cli_service import Context
 
 DISABLED_MESSAGE = (
     "Parallax is disabled. Enable it with PARALLAX=1 or `parallax = true` under "
     "[tool.prism] in pyproject.toml."
 )
+app = typer.Typer(
+    name="parallax",
+    invoke_without_command=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+repo_app = typer.Typer(help="Register repository/worktree identity.")
+task_app = typer.Typer(help="Select tasks and record explicit requests.")
+handoff_app = typer.Typer(help="Inspect private local handoff history.")
+worktree_app = typer.Typer(help="Create isolated worktrees for concurrent agents.")
+app.add_typer(repo_app, name="repo")
+app.add_typer(task_app, name="task")
+app.add_typer(handoff_app, name="handoff")
+app.add_typer(worktree_app, name="worktree")
+out = Console(markup=False, highlight=False)
+err = Console(stderr=True, markup=False, highlight=False)
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def guarded(fn: Callable[P, R]) -> Callable[P, R]:
+    @wraps(fn)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        from parallax.capture.identity import IdentityError
+        from parallax.contracts.store import StoreError
+        from parallax.observe.git import GitError
+
+        try:
+            return fn(*args, **kwargs)
+        except (StoreError, IdentityError, GitError, ValueError, OSError) as exc:
+            err.print("parallax: " + json.dumps(str(exc), ensure_ascii=True))
+            raise typer.Exit(2) from None
+
+    return run
+
+
+def _version(value: bool) -> None:
+    if value:
+        from parallax.contracts import CONTRACT_VERSION
+
+        typer.echo(f"parallax {__version__} (contract v{CONTRACT_VERSION})")
+        raise typer.Exit()
+
+
+@app.callback()
+def root(
+    ctx: typer.Context,
+    cwd: Annotated[Path, typer.Option("--cwd", help="Worktree directory.")] = Path("."),
+    version: Annotated[bool, typer.Option("--version", callback=_version, is_eager=True)] = False,
+) -> None:
+    try:
+        flags = load_flags(cwd)
+    except FlagError as exc:
+        err.print("parallax: " + json.dumps(str(exc), ensure_ascii=True))
+        raise typer.Exit(2) from None
+    if not flags.enabled:
+        err.print(DISABLED_MESSAGE)
+        raise typer.Exit(1)
+    ctx.obj = cwd.resolve()
+    if ctx.invoked_subcommand is None:
+        out.print("Parallax is enabled. Run `parallax --help` for commands.")
+
+
+def _emit(data: Any) -> None:
+    typer.echo(json.dumps(data, sort_keys=True, ensure_ascii=True))
+
+
+@contextmanager
+def _context(ctx: typer.Context) -> Iterator[Context]:
+    from parallax.handoff.cli_service import Context
+
+    context = Context(ctx.find_root().obj)
+    try:
+        yield context
+    finally:
+        context.store.close()
+
+
+@repo_app.command("register")
+@guarded
+def repo_register(
+    ctx: typer.Context,
+    path: Annotated[Path | None, typer.Argument()] = None,
+    shared: Annotated[bool | None, typer.Option("--shared-worktree/--isolated-worktree")] = None,
+) -> None:
+    from dataclasses import asdict
+
+    from parallax.capture.identity import register
+
+    with _context(ctx) as c:
+        reg = register(path or c.cwd, c.store, shared_mode=shared)
+        _emit({"schema_version": 1, "repo": asdict(reg.repo), "worktree": asdict(reg.worktree)})
+
+
+@task_app.command("start")
+@guarded
+def task_start(ctx: typer.Context, goal: str) -> None:
+    from parallax.capture import identity
+
+    with _context(ctx) as c:
+        from parallax.handoff.worktrees import other_holder_in_worktree
+
+        if other_holder_in_worktree(c.store, c.registration()):
+            err.print(
+                "Another active task has a holder in this worktree; liveness is unverified. Use parallax worktree new for concurrent editing."
+            )
+        task, attempt = c.store.start_task(c.registration().repo.repo_id, goal)
+        try:
+            identity.select_task(c.cwd, c.store, task.task_id)
+        except (OSError, identity.IdentityError, StoreError):
+            err.print(
+                f"Task creation committed: {task.task_id}; capture selection failed. Run parallax task select {task.task_id}."
+            )
+            raise typer.Exit(3) from None
+        _emit(
+            {
+                "schema_version": 1,
+                "task_id": task.task_id,
+                "attempt_id": attempt.attempt_id,
+                "selected": True,
+            }
+        )
+
+
+@task_app.command("list")
+@guarded
+def task_list(
+    ctx: typer.Context, all_tasks: Annotated[bool, typer.Option("--all")] = False
+) -> None:
+    from dataclasses import asdict
+
+    from parallax.contracts.records import TaskState
+
+    with _context(ctx) as c:
+        reg = c.registration()
+        tasks = (
+            c.store.tasks(reg.repo.repo_id, states=list(TaskState))
+            if all_tasks
+            else c.store.tasks(reg.repo.repo_id)
+        )
+        _emit({"schema_version": 1, "tasks": [asdict(t) for t in tasks]})
+
+
+@task_app.command("select")
+@guarded
+def task_select(ctx: typer.Context, task_id: str) -> None:
+    from parallax.capture import identity
+
+    with _context(ctx) as c:
+        c.task(task_id)
+        identity.select_task(c.cwd, c.store, task_id)
+        _emit({"schema_version": 1, "selected_task_id": task_id})
+
+
+@task_app.command("status")
+@guarded
+def task_status(
+    ctx: typer.Context, task_id: Annotated[str | None, typer.Argument()] = None
+) -> None:
+    with _context(ctx) as c:
+        _emit(c.status(task_id))
+
+
+@app.command("status")
+@guarded
+def status(
+    ctx: typer.Context, task_id: Annotated[str | None, typer.Option("--task")] = None
+) -> None:
+    with _context(ctx) as c:
+        _emit(c.status(task_id))
+
+
+def _request(ctx: typer.Context, text: str, kind: str, task_id: str | None) -> None:
+    from dataclasses import asdict
+
+    from parallax.contracts.records import RequestKind
+
+    with _context(ctx) as c:
+        update = c.store.append_request(c.task(task_id).task_id, RequestKind(kind), text)
+        _emit({"schema_version": 1, "request": asdict(update), "attempt_unchanged": True})
+
+
+@task_app.command("amend")
+@guarded
+def task_amend(
+    ctx: typer.Context,
+    text: str,
+    task_id: Annotated[str | None, typer.Option("--task")] = None,
+    ambiguous: Annotated[bool, typer.Option("--ambiguous")] = False,
+) -> None:
+    _request(ctx, text, "ambiguous" if ambiguous else "amendment", task_id)
+
+
+@task_app.command("replace")
+@guarded
+def task_replace(
+    ctx: typer.Context, text: str, task_id: Annotated[str | None, typer.Option("--task")] = None
+) -> None:
+    """Record a replacement request. Use retry to explicitly start a new attempt."""
+    _request(ctx, text, "replacement", task_id)
+
+
+@task_app.command("retry")
+@guarded
+def task_retry(
+    ctx: typer.Context, task_id: Annotated[str | None, typer.Option("--task")] = None
+) -> None:
+    from dataclasses import asdict
+
+    from parallax.contracts.records import AttemptReason
+
+    with _context(ctx) as c:
+        attempt = c.store.new_attempt(c.task(task_id).task_id, AttemptReason.EXPLICIT_NEW)
+        _emit({"schema_version": 1, "attempt": asdict(attempt)})
+
+
+@task_app.command("session")
+@guarded
+def task_session(
+    ctx: typer.Context,
+    adapter: Annotated[str, typer.Option("--adapter")],
+    adapter_version: Annotated[str, typer.Option("--adapter-version")],
+    session_ref: Annotated[str, typer.Option("--ref")],
+    task_id: Annotated[str | None, typer.Option("--task")] = None,
+) -> None:
+    """Bind an explicitly identified host session; this does not take over a holder."""
+    from dataclasses import asdict
+
+    with _context(ctx) as c:
+        reg = c.registration()
+        session = c.store.open_session(
+            c.task(task_id).task_id,
+            adapter,
+            adapter_version,
+            session_ref,
+            reg.worktree.worktree_id,
+            reg.branch,
+            reg.head,
+        )
+        _emit({"schema_version": 1, "session": asdict(session)})
+
+
+@handoff_app.command("show")
+@guarded
+def handoff_show(
+    ctx: typer.Context,
+    task_id: Annotated[str | None, typer.Option("--task")] = None,
+    checkpoint_id: Annotated[str | None, typer.Option("--checkpoint")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    budget: Annotated[int, typer.Option(min=1)] = 65_536,
+) -> None:
+    """Explicit private local inspection; this is not provider delivery approval."""
+    from dataclasses import asdict
+
+    from parallax.handoff.render import render
+
+    with _context(ctx) as c:
+        _, packet = c.packet(task_id, checkpoint_id)
+        if as_json:
+            _emit({"schema_version": 1, "packet": asdict(packet)})
+        else:
+            typer.echo(render(packet, budget).text, nl=False)
+
+
+@app.command("resume")
+@guarded
+def resume(
+    ctx: typer.Context,
+    session_id: Annotated[
+        str,
+        typer.Option(
+            "--session",
+            envvar="PARALLAX_SESSION_ID",
+            help="Successor session ID belonging to this worktree.",
+        ),
+    ],
+    task_id: Annotated[str | None, typer.Option("--task")] = None,
+    checkpoint_id: Annotated[str | None, typer.Option("--checkpoint")] = None,
+    yes: Annotated[bool, typer.Option("--yes")] = False,
+    provider: Annotated[str, typer.Option("--provider")] = "local",
+    fields: Annotated[list[str] | None, typer.Option("--allow-field")] = None,
+    budget: Annotated[int, typer.Option(min=1)] = 32_768,
+) -> None:
+    """Preview approved output, confirm once, and atomically take over once."""
+    from parallax.capture import identity
+    from parallax.handoff.delivery import Field
+    from parallax.handoff.resume import ResumeService
+
+    with _context(ctx) as c:
+        selected, packet = c.packet(task_id, checkpoint_id)
+        from parallax.handoff.worktrees import shared_notice
+
+        allowed_fields = [Field(f) for f in fields or ()]
+        payload = c.prepare(packet, session_id, provider, allowed_fields, budget)
+        # Validate session and log preparation before consuming its warning marker.
+        notice = shared_notice(c.store, session_id)
+        if notice:
+            err.print(notice)
+        # Stdout is reserved for a committed delivery. A shell wrapper must never
+        # mistake a preview or a failed takeover for a successful handoff.
+        if not yes:
+            typer.echo(payload, err=True, nl=False)
+            # Typer's readline helper writes a trailing prompt character to
+            # stdout even with err=True; redirect that helper too.
+            with redirect_stdout(sys.stderr):
+                confirmed = typer.confirm(
+                    "Take over the selected checkpoint?", default=False, err=True
+                )
+            if not confirmed:
+                raise typer.Exit(1)
+            # A user can withdraw private approvals while the prompt is open.
+            # Recheck at the output boundary; any changed preview needs a new run.
+            current = c.prepare(packet, session_id, provider, allowed_fields, budget)
+            if current != payload:
+                err.print(
+                    "Delivery approval changed during confirmation; run resume again. Nothing committed."
+                )
+                raise typer.Exit(4)
+        outcome = ResumeService(c.store).take_over(selected, session_id)
+        if not outcome.result.ok:
+            err.print(
+                f"Takeover did not commit ({outcome.result.reason}); select again. No automatic retry was made."
+            )
+            raise typer.Exit(4)
+        typer.echo(payload, nl=False)
+        try:
+            identity.select_task(c.cwd, c.store, selected.task_id)
+        except (OSError, identity.IdentityError, StoreError):
+            err.print(
+                "Takeover committed, but capture task selection failed. Run parallax task select explicitly."
+            )
+            raise typer.Exit(3) from None
+        err.print("Takeover committed. The approved delivery block is on stdout.")
+
+
+@worktree_app.command("new")
+@guarded
+def worktree_new(
+    ctx: typer.Context, name: str, ref: Annotated[str, typer.Option("--from")] = "HEAD"
+) -> None:
+    from dataclasses import asdict
+
+    from parallax.handoff.worktrees import create
+
+    with _context(ctx) as c:
+        reg = create(c.store, c.registration(), name, ref)
+        _emit({"schema_version": 1, "worktree": asdict(reg.worktree)})
+
+
+@app.command("backup")
+@guarded
+def backup_command(ctx: typer.Context, destination: Path) -> None:
+    """Publish a consistent private database backup without overwriting files."""
+    from parallax.ops.backup import backup
+
+    with _context(ctx) as c:
+        path = backup(c.store, destination)
+        _emit({"schema_version": 1, "backup": str(path), "integrity_checked": True})
+
+
+@task_app.command("export")
+@guarded
+def task_export(ctx: typer.Context, task_id: str) -> None:
+    """Write a filtered descriptive archive to stdout; no working files included."""
+    from parallax.capture.policy import load_policy
+    from parallax.ops.export import export_task
+
+    with _context(ctx) as c:
+        task = c.task(task_id)
+        typer.echo(export_task(c.store, task.task_id, load_policy(c.cwd)).decode("utf-8"), nl=False)
+
+
+@task_app.command("import")
+@guarded
+def task_import(ctx: typer.Context, archive: Path) -> None:
+    """Import into a NEW unverified lineage; never restore files or revoke holders."""
+    from parallax.capture.policy import load_policy
+    from parallax.ops.export import MAX_ARCHIVE_BYTES, import_task
+
+    with archive.open("rb") as stream:
+        raw = stream.read(MAX_ARCHIVE_BYTES + 1)
+    with _context(ctx) as c:
+        reg = c.registration()
+        task_id = import_task(
+            c.store, raw, reg.repo.repo_id, reg.worktree.worktree_id, load_policy(c.cwd)
+        )
+        _emit(
+            {
+                "schema_version": 1,
+                "task_id": task_id,
+                "selected": False,
+                "provenance": "unverified_import",
+                "files_restored": False,
+            }
+        )
+
+
+@handoff_app.command("pin")
+@guarded
+def handoff_pin(
+    ctx: typer.Context,
+    task_id: Annotated[str | None, typer.Option("--task")] = None,
+    checkpoint_id: Annotated[str | None, typer.Option("--checkpoint")] = None,
+) -> None:
+    from parallax.handoff.resume import ResumeService
+    from parallax.ops.retention import pin
+
+    with _context(ctx) as c:
+        selected = ResumeService(c.store).select(c.task(task_id).task_id, checkpoint_id)
+        pin(c.store, selected.task_id, selected.selected_checkpoint.checkpoint_id)
+        _emit({"schema_version": 1, "pinned": selected.selected_checkpoint.checkpoint_id})
+
+
+@app.command("retention")
+@guarded
+def retention_command(
+    ctx: typer.Context,
+    days: Annotated[int, typer.Option(min=1)] = 30,
+    apply: Annotated[bool, typer.Option("--apply")] = False,
+) -> None:
+    """Preview optional old-event pruning; --apply records loss before deleting."""
+    from parallax.ops.retention import prune
+
+    with _context(ctx) as c:
+        _emit(prune(c.store, days, apply))
+
+
+@app.command("doctor")
+def doctor_command(share: Annotated[bool, typer.Option("--share")] = False) -> None:
+    """Read-only, share-safe counts and integrity check; no task text or paths."""
+    from parallax.ops.doctor import report, unavailable
+    from parallax.store.sqlite import SqliteLedgerStore
+
+    try:
+        with SqliteLedgerStore(read_only=True) as store:
+            data = report(store)
+    except (StoreError, OSError, ValueError):
+        _emit(unavailable())
+        raise typer.Exit(2) from None
+    _emit(data)
+    if not data["integrity_ok"]:
+        raise typer.Exit(2)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from parallax.contracts import CONTRACT_VERSION
+    """Compatibility entry point for existing P4 argparse commands."""
+    from parallax.cards.cli import register
 
-    parser = argparse.ArgumentParser(prog="parallax", description="Parallax handoff and memory")
-    parser.add_argument(
-        "--version",
-        action="version",
-        version=f"parallax {__version__} (contract v{CONTRACT_VERSION})",
-    )
-    commands = parser.add_subparsers(dest="command")
-    from parallax.cards.cli import register as register_cards  # P4
-
-    register_cards(commands)
+    parser = argparse.ArgumentParser(prog="parallax")
+    register(parser.add_subparsers(dest="command"))
     return parser
 
 
+@app.command(
+    "card",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    add_help_option=False,
+)
+def card_bridge(ctx: typer.Context) -> None:
+    args = build_parser().parse_args(["card", *ctx.args])
+    raise typer.Exit(int(args.handler(args)))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = list(sys.argv[1:] if argv is None else argv)
     try:
-        flags = load_flags()
-    except FlagError as exc:
-        print(f"parallax: {exc}", file=sys.stderr)
-        return 2
-    if not flags.enabled:
-        print(DISABLED_MESSAGE, file=sys.stderr)
-        return 1
-    handler = getattr(args, "handler", None)
-    if handler is None:
-        print("Parallax is enabled. Run `parallax --help` for commands.")
-        return 0
-    return int(handler(args))
+        app(args=args, prog_name="parallax")
+    except SystemExit as exc:
+        if "--version" in args:
+            raise
+        return int(exc.code or 0)
+    return 0
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())
