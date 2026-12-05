@@ -54,3 +54,9 @@ Note (2026-12-05): the P0 code implements the *proposal* values for D3, D4, D5 a
 | # | Question | Proposal / local implementation | Decision | Date | Agreed by |
 |---|---|---|---|---|---|
 | D17 | Session-start handoff delivery | Notice only; no full packet at session start. Include task/checkpoint identity only when approved for the exact destination. Full fields require explicit resume plus field approval and exclusions. S04 implements this conservative default; live hook wiring remains disabled/pending qualification. | _open — team agreement pending_ | 2026-12-05 | |
+
+## Working notes (D19)
+
+| # | Question | Decision | Date | Agreed by |
+|---|---|---|---|---|
+| D19 | How does an agent's thinking reach the next agent? | Opt-in **working notes**: the agent's own stated summary, not hidden reasoning (v5 §4 still holds). (1) Automatic, only with `parallax_notes` on: the `last_assistant_message` that the pinned hosts send in `Stop`/`StopFailure` (Claude Code sends it even when rate limited). No transcript files are read. (2) Explicit, always available when Parallax is on: `parallax note add` or the `parallax_handoff_note` MCP tool, for any agent. Notes are redacted before persistence (secrets, outside and excluded paths), capped at 4,000 characters, immutable, and delivered only when the `notes` field is approved for the destination; egress exclusions apply again. Contract v6 (`006_working_notes.sql`). | 2026-12-06 | Aashutosh; pending Atharva and Dhruv |

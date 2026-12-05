@@ -36,6 +36,7 @@ class Field(str, Enum):
     ACTIVITY = "activity"
     UNDERSTANDING = "understanding"  # agent-authored task understanding (roadmap v6 R1)
     REASONING = "reasoning"  # captured app-log reasoning digest (roadmap v6 step 2)
+    NOTES = "notes"  # D19: agents' stated working notes; free text, approve deliberately
 
 
 @dataclass(frozen=True, slots=True)
