@@ -62,12 +62,14 @@ def consume_failure_marker(
     if session_ref is None:
         return False
     path = _marker_path(store_root, adapter, session_ref)
+    # Only a marker that exists is evidence of loss. A blocked or missing marker
+    # directory proves nothing (POSIX reports NotADirectoryError, Windows not found).
+    if not path.is_file():
+        return False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return False
     except (OSError, ValueError):
-        data = {}
+        data = {}  # the marker exists but is unreadable: the loss is still proven
     since = data.get("at") if isinstance(data.get("at"), str) else None
     store.record_gap(
         CaptureGap(
