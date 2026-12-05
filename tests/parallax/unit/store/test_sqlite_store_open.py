@@ -241,8 +241,11 @@ def test_read_only_needs_an_existing_store() -> None:
 # --------------------------------------------------------------------- migrations
 
 
+NEXT = len(MIGRATIONS) + 1
+
+
 def _v2_loader(name: str) -> str:
-    if name == "002_test.sql":
+    if name == "next_test.sql":
         return "CREATE TABLE v2_thing (\n  id TEXT PRIMARY KEY\n);\n"
     return load_schema(name)
 
@@ -251,12 +254,16 @@ def test_later_migrations_apply_in_order(tmp_path: Path) -> None:
     db = tmp_path / DB_FILENAME
     conn = connect(db)
     first = migrate(conn, tmp_path / "lock")
-    assert (first.from_version, first.to_version) == (0, 1)
-    plan = (*MIGRATIONS, Migration(2, "002_test.sql"))
+    assert (first.from_version, first.to_version) == (0, NEXT - 1)
+    plan = (*MIGRATIONS, Migration(NEXT, "next_test.sql"))
     second = migrate(conn, tmp_path / "lock", migrations=plan, loader=_v2_loader)
-    assert (second.from_version, second.to_version, second.store_id) == (1, 2, first.store_id)
+    assert (second.from_version, second.to_version, second.store_id) == (
+        NEXT - 1,
+        NEXT,
+        first.store_id,
+    )
     assert "v2_thing" in tables(conn)
-    assert read_version(conn) == 2
+    assert read_version(conn) == NEXT
     conn.close()
 
 
@@ -267,10 +274,10 @@ def test_failed_migration_rolls_back_completely(tmp_path: Path) -> None:
     def broken(name: str) -> str:
         return "CREATE TABLE half_done (id TEXT);\nCREATE TABLE half_done (id TEXT);\n"
 
-    plan = (*MIGRATIONS, Migration(2, "002_broken.sql"))
+    plan = (*MIGRATIONS, Migration(NEXT, "broken.sql"))
     with pytest.raises(sqlite3.OperationalError):
         migrate(conn, tmp_path / "lock", migrations=plan, loader=broken)
-    assert read_version(conn) == 1
+    assert read_version(conn) == NEXT - 1
     assert "half_done" not in tables(conn)
     conn.close()
 

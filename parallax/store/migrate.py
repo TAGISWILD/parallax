@@ -27,7 +27,10 @@ class Migration(NamedTuple):
     name: str
 
 
-MIGRATIONS: tuple[Migration, ...] = (Migration(1, "local_v1.sql"),)
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "local_v1.sql"),
+    Migration(2, "002_checkpoint_ownership.sql"),
+)
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
 
