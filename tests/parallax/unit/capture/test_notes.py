@@ -359,3 +359,71 @@ def test_excluded_path_with_spaces_never_reaches_storage(capture: Capture) -> No
     with capture.store() as ledger:
         [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
     assert "private" not in stored and "sample.txt" not in stored and "other.txt" not in stored
+
+
+# ----------------------------------------- review of 4f250b2: escapes and excluded dirs
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password="example \\"quoted\\" fixture-suffix"',
+        "secret: 'it's fixture-suffix'",
+        "secret: 'it's fixture-suffix'",
+        'password="never closed fixture-suffix',
+        "api_key = 'unterminated fixture-suffix\nnext line stays",
+    ],
+)
+def test_quoted_values_with_escapes_and_open_quotes(tmp_path: Path, text: str) -> None:
+    out = redact(text, policy(tmp_path))
+    assert "fixture-suffix" not in out.text and "<redacted>" in out.text
+
+
+def test_open_quote_redacts_only_to_end_of_line(tmp_path: Path) -> None:
+    out = redact("api_key = 'unterminated value\nnext line stays", policy(tmp_path))
+    assert out.text == "api_key = <redacted>\nnext line stays"
+
+
+def _private_dir(tmp_path: Path) -> PathPolicy:
+    root = tmp_path / "repo"
+    root.mkdir()
+    excluded = (*CapturePolicy().exclude_globs, "private/**")
+    return PathPolicy(root, CapturePolicy(exclude_globs=excluded), True, KEY)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Touched private/customer files/fixture.txt today",
+        "Touched private/customer files/deep dir/fixture.txt.",
+        "Touched private/a b/c d/e f/fixture.txt",
+    ],
+)
+def test_missing_path_with_spaces_under_excluded_directory(tmp_path: Path, text: str) -> None:
+    out = redact(text, _private_dir(tmp_path))
+    assert "files" not in out.text and "fixture" not in out.text and "tok:" in out.text
+    assert out.text.startswith("Touched tok:")
+
+
+def test_excluded_extension_stops_at_ordinary_words(tmp_path: Path) -> None:
+    out = redact("Touched private/x and docs/readme.md", _private_dir(tmp_path))
+    assert out.text.endswith(" and docs/readme.md") and out.redactions == 1
+
+
+def test_escaped_secret_and_missing_excluded_path_never_reach_storage(capture: Capture) -> None:
+    (capture.repo.path / "pyproject.toml").write_text(
+        '[tool.prism]\nparallax_exclude = ["private/**"]\n'
+    )
+    from parallax.capture.ingest import ingest_hook
+
+    message = 'password="example \\"quoted\\" fixture-suffix". Touched private/customer files/fixture.txt.'
+    ingest_hook(
+        "Stop",
+        capture.payload("Stop", last_assistant_message=message),
+        background=False,
+        notes_enabled=True,
+    )
+    with capture.store() as ledger:
+        [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert "fixture-suffix" not in stored and "files/fixture.txt" not in stored
+    assert stored.startswith("password=<redacted>") and "tok:" in stored

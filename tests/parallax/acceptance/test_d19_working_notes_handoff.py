@@ -109,3 +109,24 @@ def test_egress_exclusion_withholds_a_note_mentioning_an_excluded_path(
     out = _codex_resume(capture, "goal", "notes")
     assert "Fix the login redirect" in out  # the handoff itself was delivered
     assert "customers.csv" not in out and "redirect to /dashboard" not in out
+
+
+def test_escaped_secret_and_excluded_path_with_spaces_stay_out_of_the_handoff(
+    capture: Capture, notes_on: None
+) -> None:
+    from parallax.capture.ingest import ingest_hook
+
+    Path(capture.repo.path / "pyproject.toml").write_text(
+        '[tool.prism]\nparallax_exclude = ["private/**"]\n'
+    )
+    capture.hook("SessionStart")
+    message = (
+        'Use password="example \\"quoted\\" fixture-suffix" locally. '
+        "Touched private/customer files/fixture.txt. Next: update tests/test_login.py."
+    )
+    payload = capture.payload("StopFailure", last_assistant_message=message)
+    payload["error"] = {"type": "rate_limit_error"}
+    ingest_hook("StopFailure", payload, background=False)
+    out = _codex_resume(capture, "goal", "notes")
+    assert "Next: update tests/test_login.py." in out  # the note itself was delivered
+    assert "fixture-suffix" not in out and "files/fixture.txt" not in out

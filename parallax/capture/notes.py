@@ -59,10 +59,15 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@"), r"\1<redacted>@"),
     (
         re.compile(
-            r"(?i)\b([A-Z0-9_.-]*(?:secret|token|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|"
+            r"(?im)\b([A-Z0-9_.-]*(?:secret|token|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|"
             r"private[_-]?key|client[_-]?secret|auth)[A-Z0-9_.-]*)(['\"]?\s*[=:]\s*)"
-            # A quoted value is redacted whole, spaces included; a bare value to whitespace.
-            r"(?:\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"]{4,})"
+            # A quoted value is redacted whole: spaces and backslash escapes included, a
+            # quote directly followed by a letter or digit (it's) is inside the value,
+            # and an unterminated quote runs to the end of the line. A bare value ends at
+            # whitespace.
+            r"(?:\"(?:[^\"\\\n]|\\.|\"(?=\w))*(?:\"|$)"
+            r"|'(?:[^'\\\n]|\\.|'(?=\w))*(?:'|$)"
+            r"|[^\s'\"]{4,})"
         ),
         r"\1\2<redacted>",
     ),
@@ -186,6 +191,33 @@ def _word_edges(text: str, start: int, end: int) -> tuple[list[int], list[int]]:
     return lefts, rights
 
 
+_PATH_WORD = re.compile(r"[\\/]|\.[A-Za-z0-9]{1,8}[.,;:)\]]*$")
+
+
+def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
+    """Widen an excluded span over the words that continue its path.
+
+    A directory exclusion such as ``private/**`` hides everything under it, whether or
+    not it exists, so ``private/customer files/x.txt`` must not leave ``files/x.txt``.
+    A following word continues the path only if it contains a separator or ends in a
+    file extension, and the wider span must still be excluded. This over-hides rather
+    than leaks when two paths are written next to each other.
+    """
+    rel = paths.relativise(text[start:end].rstrip(_TRAILING))
+    if rel is None or rel == "." or not paths.is_excluded(rel):
+        return end
+    _lefts, rights = _word_edges(text, start, end)
+    for right in rights[1:]:
+        word = text[text.rfind(" ", start, right) + 1 : right]
+        if not _PATH_WORD.search(word):
+            break
+        wider = paths.relativise(text[start:right].rstrip(_TRAILING))
+        if wider is None or not paths.is_excluded(wider):
+            break
+        end = right
+    return end
+
+
 def _redact_quoted(text: str, paths: PathPolicy) -> tuple[str, int]:
     """A quoted span is one path when it looks like one, so spaces never split it."""
     count = 0
@@ -237,6 +269,7 @@ def _redact_paths(text: str, paths: PathPolicy) -> tuple[str, int]:
                 if best is None or right - left > best[1] - best[0]:
                     best = (left, right)
         start, end = best or (match.start(), match.end())
+        end = _extend_excluded(text, start, end, paths)
         raw = text[start:end]
         token = raw.rstrip(_TRAILING)
         result = _replacement(token, paths)
