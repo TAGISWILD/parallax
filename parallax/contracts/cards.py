@@ -115,6 +115,37 @@ class CardStore(Protocol):
         """Revision 1 of a new card, in ``DRAFT``. (v3: ``repo_id`` added.)"""
         ...
 
+    def materialize_distilled(
+        self,
+        job_id: str,
+        author: str,
+        expected_body: bytes,
+        expected_projection_sha256: str,
+    ) -> CardRevision:
+        """Atomically materialize one checked staged proposal as a quarantined draft.
+
+        Contract v5. The caller rechecks current source policy and supplies the exact
+        canonical body and input projection digest it checked. The store compares
+        both against worker-staged values inside its own write transaction, checks
+        job/consent/source-generation/expiry, and derives repo/task from the source.
+        It writes the card, revision, quarantine, index and immutable job origin
+        together. Repeats return the original revision, never a second card or a
+        later human revision. Missing legacy digests and stale fences refuse.
+
+        No conclusion/approval/publication or quarantine release is authorized.
+        Origin follows every later revision, including human revisions; discard
+        purges the entire derived card. Materialization never resets the job TTL.
+        """
+        ...
+
+    def distilled_deadline(self, card_id: str) -> str | None:
+        """Original source deadline for a live derived card; None for other cards.
+
+        Editing/concluding never extends this deadline. Expired/suppressed cards
+        refuse access. Surface this before human adoption/editing decisions.
+        """
+        ...
+
     def revise(self, card_id: str, expected_revision_no: int, **changes: Any) -> CardRevision:
         """A new immutable revision. Raises ``RevisionConflictError`` on a stale base."""
         ...
