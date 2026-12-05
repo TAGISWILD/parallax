@@ -76,6 +76,29 @@ def _row(row: Sequence[object]) -> Captured:
     )
 
 
+def forget_in(conn: sqlite3.Connection, session_id: str) -> int:
+    """Erase payloads and source path; keep a tombstone so old logs cannot relink."""
+    row = conn.execute("SELECT adapter FROM session WHERE session_id=?", (session_id,)).fetchone()
+    if row is None:
+        raise ValueError("unknown session")
+    deleted = conn.execute(
+        "DELETE FROM transcript_entry WHERE session_id=?", (session_id,)
+    ).rowcount
+    if row[0] in {"claude_code", "codex"}:
+        now = clock.now()
+        conn.execute(
+            "INSERT INTO transcript_source "
+            "(session_id,path,format,start_line,next_line,linked_at,updated_at) "
+            "VALUES (?, '', ?, 0, 0, ?, ?) ON CONFLICT(session_id) DO UPDATE SET "
+            "path='', start_line=0, next_line=0, updated_at=excluded.updated_at, "
+            "file_identity=NULL, prefix_bytes=NULL, prefix_sha256=NULL",
+            (session_id, row[0], now, now),
+        )
+    else:
+        conn.execute("DELETE FROM transcript_source WHERE session_id=?", (session_id,))
+    return int(deleted)
+
+
 class TranscriptCapture:
     def __init__(
         self, ledger: SqliteLedgerStore, home: Path, exclude_globs: tuple[str, ...] = ()
@@ -90,10 +113,17 @@ class TranscriptCapture:
                 "SELECT path, format, next_line FROM transcript_source WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
-        return None if row is None else (Path(row[0]), row[1], int(row[2]))
+        return None if row is None or row[0] == "" else (Path(row[0]), row[1], int(row[2]))
 
     def sync(self, session: Session) -> SyncResult:
         """Capture one immutable snapshot, verifying identity and consumed bytes."""
+        with self.ledger.read_connection() as conn:
+            forgotten = conn.execute(
+                "SELECT 1 FROM transcript_source WHERE session_id=? AND path=''",
+                (session.session_id,),
+            ).fetchone()
+        if forgotten:
+            return SyncResult(False, None, 0)
         found = self.source(session.session_id)
         if found is None:
             located = locate(
@@ -275,11 +305,7 @@ class TranscriptCapture:
 
     def purge(self, session_id: str) -> int:
         with self.ledger.write_transaction() as conn:
-            deleted = conn.execute(
-                "DELETE FROM transcript_entry WHERE session_id = ?", (session_id,)
-            ).rowcount
-            conn.execute("DELETE FROM transcript_source WHERE session_id = ?", (session_id,))
-        return int(deleted)
+            return forget_in(conn, session_id)
 
 
 # ----------------------------------------------------------------------- digest

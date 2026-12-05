@@ -137,9 +137,10 @@ def forget(
     """Delete captured transcripts and source links; retain payload-free ledger receipts.
 
     This removes Parallax's copies only, never the originating app's own logs.
-    Consent is unchanged. Revoke capture first to prevent new capture.
+    Consent is unchanged. Forgotten sessions cannot capture again; new sessions follow consent.
     """
     from parallax.handoff.cli_service import Context
+    from parallax.understanding.capture import forget_in
 
     if sum((session is not None, task is not None, all_sessions)) != 1:
         raise typer.BadParameter("choose exactly one of --session, --task or --all")
@@ -168,16 +169,13 @@ def forget(
         with context.store.write_transaction() as conn:
             deleted = 0
             for sid in ids:
-                deleted += conn.execute(
-                    "DELETE FROM transcript_entry WHERE session_id=?", (sid,)
-                ).rowcount
-                conn.execute("DELETE FROM transcript_source WHERE session_id=?", (sid,))
+                deleted += forget_in(conn, sid)
         _emit(
             {
                 "forgotten_sessions": len(ids),
                 "deleted_entries": deleted,
                 "scope": "repository" if all_sessions else "task" if task else "session",
-                "notice": "App logs and consent unchanged. Revoke capture to prevent new copies.",
+                "notice": "App logs and consent unchanged. These sessions cannot capture again; new sessions follow consent.",
             }
         )
     finally:

@@ -762,8 +762,57 @@ def test_forget_removes_transcripts_and_source_links_only(
     assert json.loads(result.output)["deleted_entries"] > 0
     with SqliteLedgerStore() as ledger, ledger.read_connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM transcript_entry").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM transcript_source").fetchone()[0] == 0
+        assert (
+            conn.execute("SELECT COUNT(*) FROM transcript_source WHERE path != ''").fetchone()[0]
+            == 0
+        )
         assert ledger.session(session_id).task_id == task_id
         assert ledger.checkpoints(session_id)
     assert "PRIVATE_PLAN_TEXT" in log.read_text()
     assert started["task_id"] == task_id
+
+
+def test_codex_forget_cannot_reimport_from_session_marker(setup_env: tuple[Path, Path]) -> None:
+    from parallax.transcripts import home_dir
+    from parallax.understanding.capture import TranscriptCapture
+
+    repo, home = setup_env
+    codex = App(repo, "codex-mcp-client", "0.163.0", {"CODEX_THREAD_ID": "codex-thread"})
+    codex.call("parallax_task_start", goal="g")
+    with SqliteLedgerStore() as ledger:
+        session = ledger.find_session("codex", "codex-thread")
+        assert session is not None
+        log = home / ".codex" / "sessions" / "2026" / "12" / "05" / "rollout-forget.jsonl"
+        write_lines(
+            log,
+            [
+                codex_line(
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": session.session_id}],
+                    }
+                ),
+                codex_line(
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "FORGET_CODEX_TEXT"}],
+                    }
+                ),
+            ],
+        )
+        capture = TranscriptCapture(ledger, home_dir())
+        assert capture.sync(session).added > 0
+        assert capture.entries([session.session_id], query="FORGET_CODEX_TEXT")
+        assert capture.purge(session.session_id) > 0
+        assert capture.sync(session).added == 0
+        assert capture.source(session.session_id) is None
+        assert not capture.entries([session.session_id])
+        with ledger.read_connection() as conn:
+            assert (
+                conn.execute(
+                    "SELECT path FROM transcript_source WHERE session_id=?", (session.session_id,)
+                ).fetchone()[0]
+                == ""
+            )
