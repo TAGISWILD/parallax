@@ -460,6 +460,38 @@ class HostedJob:
     source_deletion_generation: int
 ```
 
+### 4.2.1 Proposed v4 jobs persistence (P5; three-owner review pending)
+
+D16(b) selects local models only. The historical `HostedJob`/`hosted_job` names do
+not authorize a hosted transport. `004_jobs.sql` follows merged `003_cards.sql`;
+clients older than contract v4 must stop writing after migration.
+
+The proposal adds exact consent generations, one active generation per provider,
+checkpoint/session ownership validation, binary payload bounds, atomic per-source
+admission/loss cursors, source suppression generations, attempt receipts and
+quarantined draft bodies. Queue bound: 1 MiB; request/response: 8 KiB; expiry: 24h
+from the oldest traceable covered source capture (empty checkpoints use commit
+time; untraceable outcomes are refused). Failed minimisation writes no payload and advances
+the cursor with a loss marker only if that transaction commits. No skipped source
+checkpoint sequence is silently acknowledged. Source session, checkpoint, deletion
+generation, provider and consent generation are immutable after job insertion, including updates that would otherwise
+form another valid session/checkpoint pair. Loss-marker reasons are constrained on
+insert and update to `no_consent`, `source_suppressed`, `capture_time_unavailable`,
+`expired_at_admission`, `queue_full` or `minimisation_failed`; arbitrary diagnostics
+and the successful admission result `queued` are not marker reasons.
+
+All consent/source mutators coordinate with request initiation through the same
+inter-process dispatch lock. A separate worker lease prevents concurrent recovery
+of live requests. Persisted dispatch permission is revalidated after connecting,
+immediately before request bytes, and before storing output. No SQL transaction
+spans model I/O. Crashed/ambiguous sends may retry once, with duplicate possibility
+accounted for. Output remains quarantined and generation/TTL-fenced.
+
+Source suppression here covers P5 derivatives only; it does not implement P1/P6
+source-content deletion. CardStore needs a separately reviewed atomic draft/job
+link and deletion-read policy before P5 proposals can become reusable revisions.
+See `proposals/p5-jobs-v4.md` for the proposed split and required integration API.
+
 ### 4.3 Sync (`parallax/contracts/sync.py`, extended by P6)
 
 ```python
