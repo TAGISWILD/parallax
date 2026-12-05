@@ -1,0 +1,657 @@
+# Parallax shared contracts (P0)
+
+These are the shapes every phase codes against. They are written once, by all three owners together, as the **P0 pull request** on day 1 to 2. After M0, changing anything here needs a `contracts/*` PR approved by all three owners (see [02-git-workflow.md](02-git-workflow.md#5-changing-contracts)).
+
+Behaviour comes from v5 §3 (identity and minimum data contracts). Where this file is more specific than v5, it is a proposal the P0 review can change.
+
+---
+
+## 1. Rules that apply to every record
+
+1. **IDs are UUIDv7 strings** (time-ordered, generated locally). Paths, branch names, remote URLs and HEAD are *observations*, never IDs (v5 §3).
+2. **Times are UTC ISO 8601 strings** with milliseconds, from one helper: `parallax.contracts.clock.now()`. Tests inject a fake clock.
+3. **Records are frozen dataclasses** (`@dataclass(frozen=True, slots=True)`). Collections inside them are tuples. No ORM.
+4. **Unknown is a value.** Every field that a capture source might not provide has an explicit `UNKNOWN` enum member or is `None` with a documented meaning. Never default a missing observation to a "good" value (v5 §2 adapter qualification, §4 capture).
+5. **Immutable after commit.** Checkpoints, observations, handoffs, card revisions and evidence records are never updated in place. Corrections are new records.
+6. **No raw prompts or transcripts by default.** Captured fields pass the capture allowlist (§5) before they reach any record (v5 §5).
+7. **Contract version.** `parallax.contracts.CONTRACT_VERSION = 1`. Any change to a record, protocol or schema bumps it and adds a migration.
+
+---
+
+## 2. Enums (`parallax/contracts/records.py`)
+
+```python
+class Coverage(StrEnum):            # event coverage, v5 §4
+    CONTIGUOUS = "contiguous"       # contiguous within the declared observable stream
+    KNOWN_LOSS = "known_loss"       # a gap record proves loss
+    UNKNOWN = "unknown"             # default when completeness cannot be shown
+
+class FsStability(StrEnum):         # filesystem observation, v5 §4
+    STABLE = "stable"
+    UNSTABLE = "unstable"
+    PARTIAL = "partial"
+    UNAVAILABLE = "unavailable"
+
+class TaskState(StrEnum):
+    ACTIVE = "active"; INTERRUPTED = "interrupted"; COMPLETED = "completed"; ABANDONED = "abandoned"
+
+class AttemptReason(StrEnum):
+    INITIAL = "initial"; EXPLICIT_NEW = "explicit_new"; REPLACEMENT = "replacement"
+
+class RequestKind(StrEnum):
+    INITIAL = "initial"; AMENDMENT = "amendment"; REPLACEMENT = "replacement"; AMBIGUOUS = "ambiguous"
+
+class EventKind(StrEnum):           # normalised adapter events
+    SESSION_STARTED = "session_started"
+    PROMPT_SUBMITTED = "prompt_submitted"
+    TOOL_COMPLETED = "tool_completed"
+    FILE_EDITED = "file_edited"
+    PLAN_UPDATED = "plan_updated"
+    COMMAND_FINISHED = "command_finished"
+    TURN_STOPPED = "turn_stopped"
+    TURN_FAILED = "turn_failed"     # includes rate limit where the adapter reports it
+    COMPACTING = "compacting"
+    SESSION_ENDED = "session_ended"
+
+class Outcome(StrEnum):
+    OK = "ok"; FAILED = "failed"; INTERRUPTED = "interrupted"; NOT_RUN = "not_run"; UNKNOWN = "unknown"
+
+class Area(StrEnum):
+    STAGED = "staged"; UNSTAGED = "unstaged"; UNTRACKED = "untracked"
+
+class EntryStatus(StrEnum):
+    INCLUDED = "included"; EXCLUDED = "excluded"; UNREADABLE = "unreadable"
+    MISSING = "missing"; OVERSIZED = "oversized"; UNSTABLE = "unstable"; UNSUPPORTED = "unsupported"
+
+class Comparison(StrEnum):          # source vs destination, v5 §4 step 5
+    SAME = "same"; CHANGED = "changed"; MISSING_IN_DESTINATION = "missing_in_destination"
+    NEW_IN_DESTINATION = "new_in_destination"; UNKNOWN = "unknown"
+```
+
+Wave-2 enums live in `cards.py`, `jobs.py` and `sync.py` (§4).
+
+---
+
+## 3. Wave-1 records
+
+```python
+@dataclass(frozen=True, slots=True)
+class RepoRegistration:
+    repo_id: str
+    store_id: str
+    git_common_dir: str          # observation used to map linked worktrees to one repo
+    display_name: str
+    team_repo_id: str | None     # set only by authorised team registration (P6)
+    registered_at: str
+
+@dataclass(frozen=True, slots=True)
+class Worktree:
+    worktree_id: str
+    repo_id: str
+    last_seen_path: str          # observation; may change (moved worktree)
+    shared_mode: bool            # explicit shared-worktree mode, v5 §4
+    registered_at: str
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    task_id: str
+    store_id: str
+    repo_id: str
+    initial_goal: str            # immutable; from explicit `parallax task start`
+    state: TaskState
+    holder_generation: int       # local only, v5 §4
+    holder_session_id: str | None
+    current_checkpoint_id: str | None
+    parent_task_id: str | None   # set when imported from another machine (new lineage)
+    created_at: str
+
+@dataclass(frozen=True, slots=True)
+class RequestUpdate:
+    task_id: str
+    seq: int
+    kind: RequestKind
+    text: str | None             # None when withheld by capture policy
+    text_digest: str
+    recorded_at: str
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    attempt_id: str
+    task_id: str
+    seq: int
+    reason: AttemptReason
+    started_at: str
+
+@dataclass(frozen=True, slots=True)
+class Session:
+    session_id: str
+    task_id: str
+    attempt_id: str
+    adapter: str                 # "claude_code" | "codex" | ...
+    adapter_version: str         # pinned version string, or "unknown"
+    adapter_session_ref: str | None
+    worktree_id: str
+    observed_branch: str | None
+    observed_head: str | None
+    started_at: str
+
+@dataclass(frozen=True, slots=True)
+class CapturedEvent:
+    session_id: str
+    kind: EventKind
+    source_event_id: str | None  # adapter's stable id, if any
+    source_offset: int | None    # durable offset, if any
+    observed_at: str
+    fields: Mapping[str, str | int | bool | None]   # allowlisted only (§5)
+
+@dataclass(frozen=True, slots=True)
+class TestRun:
+    command_digest: str
+    program: str                 # first token only, e.g. "pytest"
+    scope: str | None            # e.g. "tests/unit/test_x.py", post-exclusion
+    environment_summary: str     # e.g. "py3.12 linux"; no env values
+    outcome: Outcome             # FAILED, INTERRUPTED and NOT_RUN stay distinct
+    exit_code: int | None
+    observation_id: str | None   # snapshot the result belongs to
+
+@dataclass(frozen=True, slots=True)
+class ActionOutcome:
+    kind: EventKind
+    target: str | None           # path or program, post-exclusion
+    outcome: Outcome
+    test: TestRun | None
+
+@dataclass(frozen=True, slots=True)
+class PlanSnapshot:
+    source: str                  # e.g. "claude_code.todo", "explicit_cli"
+    captured_at: str
+    items: tuple[tuple[str, str], ...]   # (status, text), statuses as reported
+
+@dataclass(frozen=True, slots=True)
+class ObservedEntry:
+    path: str | None             # root-relative, filesystem-native normalisation; None if policy hides it
+    path_token: str | None       # stable opaque token when the path is hidden
+    area: Area
+    status: EntryStatus
+    digest: str | None
+    size: int | None
+
+@dataclass(frozen=True, slots=True)
+class WorktreeObservation:
+    observation_id: str
+    worktree_id: str
+    started_at: str
+    ended_at: str
+    head_start: str | None
+    head_end: str | None
+    index_fingerprint: str | None
+    working_fingerprint: str | None
+    entries: tuple[ObservedEntry, ...]
+    stability: FsStability
+    omitted_count: int
+
+@dataclass(frozen=True, slots=True)
+class Checkpoint:
+    checkpoint_id: str
+    session_id: str
+    seq: int                     # per session, gapless
+    source_first: str | None     # first source event id/offset covered
+    source_last: str | None
+    request_seq: int             # request revision in force
+    plan: PlanSnapshot | None    # keeps its own source and age
+    actions: tuple[ActionOutcome, ...]
+    coverage: Coverage
+    observation_id: str | None
+    committed_at: str
+
+@dataclass(frozen=True, slots=True)
+class CaptureGap:
+    gap_id: str
+    session_id: str
+    from_ref: str | None
+    to_ref: str | None
+    reason: str
+    recorded_at: str
+
+@dataclass(frozen=True, slots=True)
+class TakeoverRequest:
+    task_id: str
+    source_session_id: str
+    selected_checkpoint_id: str
+    expected_source_tip: str     # checkpoint_id of the source session's latest checkpoint when selected
+    expected_generation: int
+    successor_session_id: str
+
+@dataclass(frozen=True, slots=True)
+class Handoff:
+    handoff_id: str
+    task_id: str
+    source_session_id: str
+    selected_checkpoint_id: str
+    expected_source_tip: str
+    expected_generation: int
+    successor_session_id: str
+    resulting_generation: int
+    committed_at: str
+```
+
+### 3.1 `LedgerStore` protocol (`parallax/contracts/store.py`)
+
+P0 ships the protocol **and** `InMemoryLedgerStore`, a reference implementation used as a fake by P2 and as the semantic reference for P1's SQLite store. Both must pass `tests/parallax/contract/test_store_contract.py` (also written in P0).
+
+```python
+class TakeoverResult(NamedTuple):
+    ok: bool
+    handoff: Handoff | None
+    reason: Literal["ok", "tip_advanced", "generation_changed", "not_member", "task_closed"]
+    current_tip: str | None
+    current_generation: int
+
+class LedgerStore(Protocol):
+    # identity
+    def register_repo(self, git_common_dir: str, display_name: str) -> RepoRegistration: ...
+    def register_worktree(self, repo_id: str, path: str, shared_mode: bool) -> Worktree: ...
+    def start_task(self, repo_id: str, goal: str) -> tuple[Task, Attempt]: ...
+    def append_request(self, task_id: str, kind: RequestKind, text: str | None) -> RequestUpdate: ...
+    def new_attempt(self, task_id: str, reason: AttemptReason) -> Attempt: ...
+    def open_session(self, task_id: str, adapter: str, adapter_version: str,
+                     adapter_session_ref: str | None, worktree_id: str,
+                     observed_branch: str | None, observed_head: str | None) -> Session: ...
+
+    # capture (must be fast: called from hooks inside a time bound)
+    def ingest(self, event: CapturedEvent) -> Literal["stored", "duplicate"]: ...
+    def record_gap(self, gap: CaptureGap) -> None: ...
+    def save_observation(self, obs: WorktreeObservation) -> None: ...
+    def commit_checkpoint(self, draft: Checkpoint) -> Checkpoint: ...   # assigns seq; serialised with take_over
+
+    # reads
+    def task(self, task_id: str) -> Task: ...
+    def tasks(self, repo_id: str, states: Iterable[TaskState] = ...) -> list[Task]: ...
+    def sessions(self, task_id: str) -> list[Session]: ...
+    def checkpoints(self, session_id: str, after_seq: int = 0) -> list[Checkpoint]: ...
+    def observation(self, observation_id: str) -> WorktreeObservation: ...
+    def coverage(self, session_id: str) -> tuple[Coverage, str | None, str | None]:
+        """(coverage, last_event_at, last_checkpoint_at)"""
+    def handoffs(self, task_id: str) -> list[Handoff]: ...
+
+    # handoff (atomic with respect to commit_checkpoint)
+    def take_over(self, req: TakeoverRequest) -> TakeoverResult: ...
+```
+
+Semantics the contract tests pin down (from v5 §4 resume transaction and §11 `A ·` fixtures):
+
+- `take_over` succeeds only if the selected checkpoint belongs to the source session, the source session's latest checkpoint still equals `expected_source_tip`, and `holder_generation` still equals `expected_generation`. Otherwise it changes nothing and returns the current tip and generation.
+- Two racing `take_over` calls with the same expectations: exactly one succeeds.
+- After a takeover, `commit_checkpoint` from the old session still succeeds (history survives) but never changes `task.current_checkpoint_id` or the holder.
+- `ingest` deduplicates by `(session_id, source_event_id)` or `(session_id, source_offset)`; with neither, it stores duplicates and the session's coverage cannot be `CONTIGUOUS`.
+
+### 3.2 `Adapter` protocol (`parallax/contracts/adapters.py`)
+
+```python
+@dataclass(frozen=True, slots=True)
+class CapabilityManifest:          # one per pinned adapter version, written by P3
+    adapter: str
+    version: str
+    events: Mapping[EventKind, Literal["yes", "no", "unknown"]]
+    session_identity: Literal["stable", "unstable", "unknown"]
+    event_ids: Literal["ids", "offsets", "none", "unknown"]
+    ordering: Literal["ordered", "unordered", "unknown"]
+    known_omissions: tuple[str, ...]          # e.g. "edits made outside tool calls"
+    delivery: Mapping[str, Literal["yes", "no", "unknown"]]   # "session_start", "prompt", "post_tool"
+    payload_limit: str | None                 # as documented, e.g. "10000 chars"
+    shutdown: str                             # what happens on kill / rate limit
+    fixtures: tuple[str, ...]                 # paths under tests/parallax/fixtures/adapters/
+
+class Adapter(Protocol):
+    name: str
+    def manifest(self, version: str) -> CapabilityManifest | None: ...   # None = unqualified
+    def detect_version(self, payload: Mapping[str, Any]) -> str: ...
+    def normalise(self, hook_name: str, payload: Mapping[str, Any]) -> list[CapturedEvent]: ...
+    def render_delivery(self, hook_name: str, text: str) -> str | None: ...  # None = unsupported → CLI fallback
+```
+
+### 3.3 Capture policy (`parallax/contracts/policy.py`)
+
+```python
+@dataclass(frozen=True, slots=True)
+class CapturePolicy:
+    allowed_fields: frozenset[str]           # default below
+    exclude_globs: tuple[str, ...]           # applied before persistence and again before egress
+    hide_excluded_paths: bool                # True: excluded entries become path_token only
+    store_request_text: bool                 # default False
+    max_entry_bytes: int                     # observation size cap
+    scan_budget_ms: int
+
+DEFAULT_ALLOWED_FIELDS = frozenset({
+    "tool", "target_path", "program", "command_digest", "exit_code",
+    "outcome", "plan_items", "test_scope", "adapter_session_ref", "rate_limited",
+})
+DEFAULT_EXCLUDE_GLOBS = (".env", ".env.*", "**/*.pem", "**/*.key", "**/id_*", "**/secrets/**")
+```
+
+The final allowlist is P0 decision 3 ([decisions.md](decisions.md)).
+
+---
+
+## 4. Wave-2 records (shapes only; tables come with each phase)
+
+These shapes are frozen in P0 so wave-2 phases can start against them. Owners may extend them through a contracts PR.
+
+### 4.1 Cards (`parallax/contracts/cards.py`, extended by P4)
+
+```python
+class EditorialState(StrEnum): DRAFT = "draft"; CONCLUDED = "concluded"; WITHDRAWN = "withdrawn"
+class Applicability(StrEnum): CHECKED = "checked"; CHANGED = "changed"; UNKNOWN = "unknown"
+class AssumptionRole(StrEnum): REQUIRED = "required"; INFORMATIONAL = "informational"
+class CardSource(StrEnum): EXPLICIT = "explicit"; DISTILLED = "distilled"; HUMAN = "human"
+
+@dataclass(frozen=True, slots=True)
+class Anchor:
+    repo_id: str
+    path: str                    # root-relative
+    symbol: str | None           # qualified symbol, if any
+    parser_version: str
+    digest: str
+    role: AssumptionRole         # unclassified → REQUIRED
+    verification: str            # e.g. "symbol_digest", "file_digest", "config_key"
+    observation_id: str
+    expires_at: str | None
+
+@dataclass(frozen=True, slots=True)
+class Assumption:
+    text: str
+    role: AssumptionRole
+    anchors: tuple[Anchor, ...]
+    verification: str | None     # None → cannot be checked → applicability UNKNOWN
+    expires_at: str | None
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    evidence_id: str
+    claim: str                   # the specific claim this supports
+    source_revision: str         # commit or dirty-state digest
+    procedure: str               # e.g. "two-replica session test", "review"
+    result: Outcome
+    issuer: str
+    environment: str
+    assumptions: tuple[Assumption, ...]
+    expires_at: str | None
+
+@dataclass(frozen=True, slots=True)
+class CardRevision:
+    card_id: str
+    revision_id: str
+    revision_no: int
+    author: str
+    source: CardSource
+    question: str
+    conclusion: str | None       # scoped conclusion
+    state: EditorialState
+    evidence: tuple[Evidence, ...]
+    assumptions: tuple[Assumption, ...]
+    source_observation_id: str | None
+    supersedes: str | None       # revision_id
+    task_id: str | None
+    created_at: str
+
+class CardStore(Protocol):
+    def create(self, question: str, author: str, source: CardSource, task_id: str | None) -> CardRevision: ...
+    def revise(self, card_id: str, expected_revision_no: int, **changes: Any) -> CardRevision: ...
+    def revision(self, revision_id: str) -> CardRevision: ...
+    def latest(self, card_id: str) -> CardRevision: ...
+    def candidates(self, repo_id: str, anchor_paths: Sequence[str], terms: Sequence[str], limit: int) -> list[str]: ...
+```
+
+### 4.2 Hosted jobs (`parallax/contracts/jobs.py`, extended by P5)
+
+```python
+@dataclass(frozen=True, slots=True)
+class ConsentGeneration:
+    provider: str
+    generation: int
+    granted_at: str
+    withdrawn_at: str | None
+    payload_classes: frozenset[str]
+
+@dataclass(frozen=True, slots=True)
+class HostedJob:
+    job_id: str
+    provider: str
+    consent_generation: int
+    source_session_id: str
+    source_range: tuple[str | None, str | None]
+    payload: bytes               # ≤ 8 KiB UTF-8, minimised
+    byte_count: int
+    created_at: str
+    expires_at: str              # created_at + 24 h
+    source_deletion_generation: int
+```
+
+### 4.3 Sync (`parallax/contracts/sync.py`, extended by P6)
+
+```python
+@dataclass(frozen=True, slots=True)
+class SyncOperation:
+    operation_id: str
+    actor: str                   # filled from authenticated identity server-side
+    scope: str
+    object_type: str
+    object_id: str
+    action: str
+    expected_version: int | None
+    request_digest: str          # canonical digest of the request body
+    protocol_version: int
+    depends_on: tuple[str, ...]
+
+@dataclass(frozen=True, slots=True)
+class Receipt:
+    operation_id: str
+    request_digest: str
+    result: Literal["applied", "conflict", "rejected", "expired"]
+    object_version: int | None   # no private response body
+
+@dataclass(frozen=True, slots=True)
+class SyncState:
+    cursor: str                  # opaque
+    snapshot_watermark: str | None
+    access_generation: str       # opaque
+    rebuild: Literal["none", "required", "running"]
+```
+
+---
+
+## 5. Local schema v1 (`parallax/contracts/schema/local_v1.sql`)
+
+Wave-1 tables only. Wave-2 phases add `002_cards.sql` (P4), `003_jobs.sql` (P5), `004_sync.sql` (P6) as contracts PRs. Connection settings (`journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout`) are set by the store at connect time, not in the schema.
+
+```sql
+CREATE TABLE schema_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);  -- contract_version, store_id, created_at
+
+CREATE TABLE repo_registration (
+  repo_id        TEXT PRIMARY KEY,
+  store_id       TEXT NOT NULL,
+  git_common_dir TEXT NOT NULL UNIQUE,
+  display_name   TEXT NOT NULL,
+  team_repo_id   TEXT,
+  registered_at  TEXT NOT NULL
+);
+
+CREATE TABLE worktree (
+  worktree_id    TEXT PRIMARY KEY,
+  repo_id        TEXT NOT NULL REFERENCES repo_registration(repo_id),
+  last_seen_path TEXT NOT NULL,
+  shared_mode    INTEGER NOT NULL DEFAULT 0 CHECK (shared_mode IN (0, 1)),
+  registered_at  TEXT NOT NULL
+);
+
+CREATE TABLE task (
+  task_id               TEXT PRIMARY KEY,
+  repo_id               TEXT NOT NULL REFERENCES repo_registration(repo_id),
+  initial_goal          TEXT NOT NULL,
+  state                 TEXT NOT NULL CHECK (state IN ('active','interrupted','completed','abandoned')),
+  holder_generation     INTEGER NOT NULL DEFAULT 0,
+  holder_session_id     TEXT,
+  current_checkpoint_id TEXT,
+  parent_task_id        TEXT REFERENCES task(task_id),
+  created_at            TEXT NOT NULL
+);
+
+CREATE TABLE request_update (
+  task_id     TEXT NOT NULL REFERENCES task(task_id),
+  seq         INTEGER NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('initial','amendment','replacement','ambiguous')),
+  text        TEXT,
+  text_digest TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, seq)
+);
+
+CREATE TABLE attempt (
+  attempt_id TEXT PRIMARY KEY,
+  task_id    TEXT NOT NULL REFERENCES task(task_id),
+  seq        INTEGER NOT NULL,
+  reason     TEXT NOT NULL CHECK (reason IN ('initial','explicit_new','replacement')),
+  started_at TEXT NOT NULL,
+  UNIQUE (task_id, seq)
+);
+
+CREATE TABLE session (
+  session_id          TEXT PRIMARY KEY,
+  task_id             TEXT NOT NULL REFERENCES task(task_id),
+  attempt_id          TEXT NOT NULL REFERENCES attempt(attempt_id),
+  adapter             TEXT NOT NULL,
+  adapter_version     TEXT NOT NULL,
+  adapter_session_ref TEXT,
+  worktree_id         TEXT NOT NULL REFERENCES worktree(worktree_id),
+  observed_branch     TEXT,
+  observed_head       TEXT,
+  started_at          TEXT NOT NULL,
+  ended_at            TEXT
+);
+CREATE UNIQUE INDEX session_adapter_ref ON session(adapter, adapter_session_ref)
+  WHERE adapter_session_ref IS NOT NULL;
+
+CREATE TABLE captured_event (
+  session_id      TEXT NOT NULL REFERENCES session(session_id),
+  local_seq       INTEGER NOT NULL,
+  kind            TEXT NOT NULL,
+  source_event_id TEXT,
+  source_offset   INTEGER,
+  observed_at     TEXT NOT NULL,
+  fields_json     TEXT NOT NULL,
+  PRIMARY KEY (session_id, local_seq)
+);
+CREATE UNIQUE INDEX captured_event_src_id  ON captured_event(session_id, source_event_id) WHERE source_event_id IS NOT NULL;
+CREATE UNIQUE INDEX captured_event_src_off ON captured_event(session_id, source_offset)   WHERE source_offset IS NOT NULL;
+
+CREATE TABLE session_capture_state (
+  session_id         TEXT PRIMARY KEY REFERENCES session(session_id),
+  coverage           TEXT NOT NULL CHECK (coverage IN ('contiguous','known_loss','unknown')),
+  last_source_ref    TEXT,
+  last_event_at      TEXT,
+  last_checkpoint_at TEXT
+);
+
+CREATE TABLE capture_gap (
+  gap_id      TEXT PRIMARY KEY,
+  session_id  TEXT NOT NULL REFERENCES session(session_id),
+  from_ref    TEXT,
+  to_ref      TEXT,
+  reason      TEXT NOT NULL,
+  recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE worktree_observation (
+  observation_id      TEXT PRIMARY KEY,
+  worktree_id         TEXT NOT NULL REFERENCES worktree(worktree_id),
+  started_at          TEXT NOT NULL,
+  ended_at            TEXT NOT NULL,
+  head_start          TEXT,
+  head_end            TEXT,
+  index_fingerprint   TEXT,
+  working_fingerprint TEXT,
+  stability           TEXT NOT NULL CHECK (stability IN ('stable','unstable','partial','unavailable')),
+  omitted_count       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE observed_entry (
+  observation_id TEXT NOT NULL REFERENCES worktree_observation(observation_id),
+  entry_no       INTEGER NOT NULL,
+  path           TEXT,
+  path_token     TEXT,
+  area           TEXT NOT NULL CHECK (area IN ('staged','unstaged','untracked')),
+  status         TEXT NOT NULL CHECK (status IN ('included','excluded','unreadable','missing','oversized','unstable','unsupported')),
+  digest         TEXT,
+  size           INTEGER,
+  PRIMARY KEY (observation_id, entry_no),
+  CHECK (path IS NOT NULL OR path_token IS NOT NULL)
+);
+
+CREATE TABLE checkpoint (
+  checkpoint_id    TEXT PRIMARY KEY,
+  session_id       TEXT NOT NULL REFERENCES session(session_id),
+  seq              INTEGER NOT NULL,
+  source_first     TEXT,
+  source_last      TEXT,
+  request_seq      INTEGER NOT NULL,
+  plan_json        TEXT,
+  actions_json     TEXT NOT NULL,
+  coverage         TEXT NOT NULL CHECK (coverage IN ('contiguous','known_loss','unknown')),
+  observation_id   TEXT REFERENCES worktree_observation(observation_id),
+  committed_at     TEXT NOT NULL,
+  UNIQUE (session_id, seq)
+);
+CREATE TRIGGER checkpoint_immutable BEFORE UPDATE ON checkpoint
+BEGIN SELECT RAISE(ABORT, 'checkpoint is immutable'); END;
+CREATE TRIGGER observation_immutable BEFORE UPDATE ON worktree_observation
+BEGIN SELECT RAISE(ABORT, 'observation is immutable'); END;
+
+CREATE TABLE handoff (
+  handoff_id             TEXT PRIMARY KEY,
+  task_id                TEXT NOT NULL REFERENCES task(task_id),
+  source_session_id      TEXT NOT NULL REFERENCES session(session_id),
+  selected_checkpoint_id TEXT NOT NULL REFERENCES checkpoint(checkpoint_id),
+  expected_source_tip    TEXT NOT NULL,
+  expected_generation    INTEGER NOT NULL,
+  successor_session_id   TEXT NOT NULL REFERENCES session(session_id),
+  resulting_generation   INTEGER NOT NULL,
+  committed_at           TEXT NOT NULL,
+  UNIQUE (task_id, resulting_generation)
+);
+```
+
+`UNIQUE (task_id, resulting_generation)` is the backstop that makes a racing second takeover fail even if application logic is wrong.
+
+---
+
+## 6. Module interfaces between phases
+
+| Provider → consumer | Interface | Defined in |
+|---|---|---|
+| P1 → P2 | `LedgerStore` (SQLite), `observe.observe_worktree(worktree, policy) -> WorktreeObservation` | §3.1, P1 doc |
+| P1 → P4 | `LedgerStore` reads; `observe.observe_worktree` for applicability | §3.1 |
+| P2 → P4 | `handoff.delivery.deliver(destination, blocks, budget) -> DeliveryResult` (P4 adds card blocks to the same delivery path) | P2 doc |
+| P3 → P1 | `CapabilityManifest` files and recorded fixtures per pinned adapter | §3.2, P3 doc |
+| P3 → all | `tests/benchmarks/parallax/` harness and `scorecard.toml` | P3 doc |
+| P4 → P5 | `CardStore.create/revise` with `source=DISTILLED` | §4.1 |
+| P4 → P6 | `CardRevision` + publication preview (`cards.publish.preview(revision, audience)`) | P4 doc |
+| P5 → P4 | Draft revisions only; never concludes or approves | P5 doc |
+| P6 → P4 | `sync.projections.current(viewer)` for team candidates (Stage D only) | P6 doc |
+
+---
+
+## 7. P0 pull request checklist
+
+One PR, branch `contracts/p0-initial`, opened by Aashutosh, reviewed by all three.
+
+- [ ] `pyproject.toml`: add `parallax*` to `[tool.setuptools.packages.find] include`, `parallax` to `[tool.mypy] packages`, and the script `parallax = "parallax.cli:main"`
+- [ ] CI lint commands cover `parallax` (`ruff check prism parallax tests`, `ruff format --check prism parallax tests`)
+- [ ] `parallax/__init__.py`, `parallax/flags.py` (flag reading, 02-git-workflow §7), `parallax/cli.py` stub that prints "Parallax is disabled" unless enabled
+- [ ] `parallax/contracts/`: `clock.py`, `ids.py` (UUIDv7), `records.py`, `policy.py`, `store.py` (protocol + `InMemoryLedgerStore`), `adapters.py`, `cards.py`, `jobs.py`, `sync.py`, `schema/local_v1.sql`, `CONTRACT_VERSION = 1`
+- [ ] `tests/parallax/contract/test_store_contract.py`: parametrised over store factories; the in-memory store passes; P1 adds the SQLite factory
+- [ ] `tests/parallax/conftest.py`: fake clock, temp app-data dir, `PARALLAX_HOME` override
+- [ ] `decisions.md` D1 to D8 filled in
+- [ ] Tag `parallax-m0` after merge

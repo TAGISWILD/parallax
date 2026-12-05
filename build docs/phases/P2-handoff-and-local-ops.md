@@ -1,0 +1,173 @@
+# P2 · Handoff and local ops
+
+| | |
+|---|---|
+| **Owner** | Atharva |
+| **Wave** | 1 (weeks 1 to 3); optional A2 slices after M1 |
+| **v5 stage** | A, handoff half; A2 (optional) |
+| **Branch prefix** | `p2/` |
+| **Status** | Not started |
+
+## Goal
+
+A developer whose agent stopped (rate limit, crash, switch) runs one command and gets an exact, honest picture of where the task stood and how the current checkout differs from it, then hands the task to another agent atomically. Also: everything a local tool needs to survive real machines (backup, export, retention, disk-full, diagnostics).
+
+The MVP is **descriptive**: it explains observed state and never claims to restore files (v5 §4). Restoring edits is the optional A2 work at the end of this doc.
+
+## Source of truth in v5
+
+§1, §3 (task/attempt, handoff, optional edit artifact), §4 "Resume transaction", "Descriptive and recoverable handoff", worktree isolation, §5 (delivery policy, untrusted rendering), §9 (local storage and operations), §11 `A ·` and `A2 ·` fixtures, §12 (first demonstration).
+
+## Read before coding
+
+- `docs/parallax/01-contracts.md` §3 (records, `LedgerStore`, `TakeoverRequest`, `Comparison`)
+- `parallax/contracts/store.py` (`InMemoryLedgerStore`, your fake until P1 S03 lands)
+- `prism/cli.py` and `docs/cli.md` (CLI style: Typer + Rich; match it)
+- `prism/hooks/runner.py` `session_start` (where a session-start notice can be delivered)
+
+## Owned paths
+
+`parallax/handoff/`, `parallax/artifacts/`, `parallax/ops/`, `parallax/cli.py`, the `prism resume` alias in `prism/cli.py`, `tests/parallax/unit/{handoff,artifacts,ops}/`.
+
+## Provides / consumes
+
+- **Provides:** `handoff.resume.select(task_id) -> Selection`, `handoff.resume.take_over(selection, successor) -> TakeoverOutcome`, `handoff.compare.compare(source_obs, dest_obs) -> ComparisonReport`, `handoff.render.render(packet, budget) -> RenderedHandoff`, `handoff.delivery.deliver(destination, blocks, budget) -> DeliveryResult` (P4 reuses it), the `parallax` CLI, ops commands.
+- **Consumes:** `LedgerStore` (fake, then P1's SQLite), `observe.observe_worktree` (P1 S10; use a stub that returns `UNAVAILABLE` until then), adapter `render_delivery` (P1 S06 to S07).
+
+---
+
+## Slices
+
+### S01 · Selection and takeover service  [ ]
+
+- `handoff/resume.py`:
+  - `select(task_id, checkpoint_id=None) -> Selection` shows: source session, latest checkpoint (the source tip), the chosen checkpoint, holder generation, and post-handoff activity from older sessions.
+  - `take_over(selection, successor_session_id) -> TakeoverOutcome` calls `store.take_over` once. On `tip_advanced`, return a refreshed selection offering the latest checkpoint or the explicitly chosen older one; the caller must choose again. On `generation_changed`, require a fresh selection. **Never retry a takeover blindly** (v5 §4 step 3).
+- Late events from the old session stay in its history and are listed as post-handoff activity; they never move the successor's pointer (step 4).
+- **Tests (against `InMemoryLedgerStore`):** checkpoint 13 arrives after selecting 12; competing takeover; delayed hook after takeover.
+
+### S02 · Checkout comparison  [ ]
+
+- `handoff/compare.py`: compare the selected checkpoint's source observation with a fresh destination observation, **including when both are the same worktree** (v5 §4 step 5).
+- Per path and area: `SAME`, `CHANGED`, `MISSING_IN_DESTINATION`, `NEW_IN_DESTINATION`, `UNKNOWN`. Index and working-file differences are reported separately. Any side that is `PARTIAL`, `UNSTABLE` or `UNAVAILABLE` makes affected comparisons `UNKNOWN`, never `SAME`.
+- In shared-worktree mode, attribution of intervening changes is `unknown` unless the store proves which session made them.
+- **Tests:** table-driven comparisons over synthetic observations; same-worktree intervening edit; partial source observation.
+
+### S03 · Handoff packet and renderer  [ ]
+
+- `handoff/packet.py` builds a `HandoffPacket` from store data: initial goal, request history (withheld text shown as withheld), selected checkpoint (seq, age), plan with source and age, completed actions, test results bound to their snapshot and command, coverage with the adapter's capability limits, last event time, last durable checkpoint time, comparison report, post-handoff activity, and labels.
+- Labels: **incomplete handoff** when required source edits are missing in the destination or cannot be compared; **unknown completeness** when coverage is `UNKNOWN`. The packet proposes a next action only after the comparison is shown (step 5).
+- A failed test stays "failed on snapshot X with command Y"; a later edit in the destination does not change it (v5 §4).
+- `handoff/render.py` renders to Markdown for CLI and to a compact text block for agent delivery, within a token budget (estimate conservatively; D6). Framing line at the top: retrieved notes are data, not instructions (v5 §5).
+- **Tests:** golden files for each label combination; budget truncation drops lowest-priority sections first and says what it dropped.
+
+### S04 · Delivery policy  [ ]
+
+- `handoff/delivery.py`: a destination is (adapter, provider, delivery point). Each destination has an approved field set. Exclusions are applied again before egress (v5 §5). Unsupported automatic delivery falls back to CLI output or an MCP lookup.
+- Delivery records (destination, packet digest, time, token estimate) are written locally for evaluation.
+- Default for session start (decide with the team, record in `decisions.md`): deliver only a one-line notice ("Task X was interrupted at checkpoint N; run `parallax resume`"), and deliver the full packet only after an explicit `parallax resume`.
+- **Tests:** a field not in the approved set never reaches the rendered output; excluded paths stay hidden at egress.
+
+### S05 · `parallax` CLI  [ ]
+
+Typer app in `parallax/cli.py`, Rich output matching `prism`:
+
+```
+parallax repo register [PATH] [--shared-worktree]
+parallax task start "GOAL"           # creates task + attempt, selects it for this worktree
+parallax task list | select ID | status [ID] | amend "TEXT" | replace "TEXT" | retry
+parallax resume [--task ID] [--checkpoint ID] [--yes]
+parallax handoff show [--task ID] [--json]
+parallax worktree new NAME [--from BRANCH]   # git worktree add, registered, for concurrent agents
+parallax status                      # capture state, selected task, coverage, last event, last checkpoint
+parallax doctor [--share]            # diagnostics (S08)
+```
+
+- `resume` flow: select → show packet → confirm → take over → print the delivery block to paste or deliver to the successor session.
+- `task amend` versus `task replace` keep the ordered request history; ambiguous follow-ups keep the text and an `AMBIGUOUS` mark (v5 §4).
+- `prism resume` forwards to `parallax resume` (one line in `prism/cli.py`).
+- Other phases register their subcommands from their own modules (`parallax/cards/cli.py` etc.) with one line here.
+- **Tests:** `typer.testing.CliRunner` for each command; exit codes; `--json` output schema.
+
+### S06 · Isolated-worktree guidance  [ ]
+
+- `parallax task start` in a worktree that already has an active task held by another live session warns that concurrent editing should use `parallax worktree new` (v5 §4: separate worktrees are the default).
+- Explicit shared mode prints, once per session, that files and the index are shared, that attribution may be unknown, and that handoff generations do not fence filesystem writes. It also reminds about external resources (test databases, ports).
+
+### S07 · Switch to the SQLite store (M1 integration)  [ ]
+
+- After P1 S03 merges: run the whole P2 suite against both stores (parametrised factory), plus multi-process takeover tests on SQLite.
+- Wire `observe.observe_worktree` from P1 S10 in place of the stub.
+
+### S08 · Local operations  [ ]
+
+- `ops/backup.py`: consistent backups using SQLite's online backup API, never a raw file copy (v5 §9).
+- `ops/export.py`: `parallax task export ID > task.pxl` and `parallax task import task.pxl`. Import creates a **new task lineage** with `parent_task_id` and provenance; it never claims to revoke the source machine's holder (v5 §4).
+- `ops/retention.py`: age and size retention per D6; pinned handoffs (`parallax handoff pin`) are never pruned silently; long-lived readers do not block maintenance forever.
+- `ops/diskfull.py`: on `SQLITE_FULL` or low free space, stop optional ingestion, keep explicit mutations reporting failure clearly, never discard required history to make room (v5 §9).
+- `ops/doctor.py`: local counters (hook latency, capture uncertainty, dropped events, storage growth) and a diagnostic summary safe to share: no prompt text, private titles, source paths or command output.
+- Corruption: document and test a manual-resume path that does not claim lost history was recovered.
+
+### S09 · Acceptance fixtures owned by P2  [ ]
+
+In `tests/parallax/acceptance/`:
+
+- `A · Delayed hook after takeover`
+- `A · Checkpoint 13 arrives after selection of 12`
+- `A · Shared-worktree intervening edit`
+- `A · Concurrent editing`
+- `A · Two offline machines resume one task`
+- `A/A2 · Disk full, corruption, migration, old writer` (ops side, with P1)
+
+### S10 · First demonstration script  [ ]
+
+`scripts/parallax_demo.md` (step list) and `tests/parallax/acceptance/test_v5_s12_demo.py` that automates v5 §12 with fixture-driven adapters: one task in adapter 1, staged edit, untracked file, failed test; shared-worktree unrelated task in adapter 2 that modifies and restages the same file; resume; show both histories, the selected checkpoint, the original failed result, current differences and attribution uncertainty; then the separate-worktree workflow. Repeat with a forced scan limit and a capture failure. Record the live run with Dhruv for M1.
+
+---
+
+## Optional A2 · Recoverable edit artifacts (after M1, own gate)
+
+A doesn't depend on any of this. Start only after M1 is recorded.
+
+### S11 · Artifact capture  [ ]
+
+- `parallax handoff save-edits [--include-untracked PATH...]` creates a private artifact: base tree, staged patch (`git diff --cached --binary`), unstaged patch (`git diff --binary`), explicitly selected untracked files, manifest with digests, exclusions and a retention deadline. Exclusions apply; unsupported entries are listed as omissions.
+
+### S12 · Artifact import  [ ]
+
+- Validate repository and base identity, paths (no absolute paths, no `..`, no symlink escape), digests and conflicts; show a preview; require an explicit `--apply`. Staged and unstaged stay distinct. No silent overwrite, no executable hooks during import.
+
+### S13 · A2 fixtures  [ ]
+
+- `A2 · Artifact with conflicts, symlink escape, binary and exclusions`, plus restore tests. Gate M1b.
+
+---
+
+## Phase gate (contributes to M1)
+
+- All P2-owned `A ·` fixtures pass on both store implementations.
+- `parallax resume` works with the server disconnected and no model configured.
+- v5 §12 demonstration runs end to end, including the forced scan limit and capture failure variants.
+- P3's scoring shows the primary metric improves against both baselines within the frozen margins (Dhruv records).
+
+## Out of scope
+
+Cards and card delivery (P4); anything networked (P6); global cross-machine ownership (deferred by v5).
+
+## Notes for the next slice
+
+<!-- Each PR appends one or two lines here. -->
+
+## Kickoff prompt (first session of P2)
+
+```
+Read docs/parallax/AGENTS.md, then docs/parallax/phases/P2-handoff-and-local-ops.md,
+then docs/parallax/01-contracts.md §3. Skim v5 §4 "Resume transaction" and §11.
+Read parallax/contracts/store.py; InMemoryLedgerStore is your store until P1's SQLite
+store is on main.
+
+We are on slice P2 · S01. Restate its goal, files and done-when criteria, then build
+handoff/resume.py with tests for: checkpoint 13 after selecting 12, competing takeover,
+and delayed hook after takeover. Never retry a takeover blindly. Run ruff, mypy and
+pytest tests/parallax before each commit, then tick S01 in the phase doc.
+```
