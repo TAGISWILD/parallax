@@ -15,6 +15,7 @@ and say they were truncated.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -127,10 +128,43 @@ def _strip_prefixes(text: str, paths: PathPolicy) -> tuple[str, int]:
     return text, count
 
 
+_DRIVE = re.compile(r"[A-Za-z]:/")
+
+
+def _relative(token: str, paths: PathPolicy) -> str | None:
+    """Root-relative POSIX path for a path written in a note, or ``None`` when it is
+    outside the worktree.
+
+    Notes can mention paths in either separator style whatever OS captured them, so this
+    does not use ``os.path``: backslashes become ``/`` first, the comparison is plain
+    string work, and case follows the probed filesystem. A Windows drive path is never
+    inside a POSIX worktree (and the other way round).
+    """
+    t = token.replace("\\", "/")
+    if t.startswith("~") or t.startswith("//"):
+        return None  # home directory or network share
+    root = str(paths.root).replace("\\", "/").rstrip("/") or "/"
+    if t.startswith("/") or _DRIVE.match(t):
+        if bool(_DRIVE.match(t)) != bool(_DRIVE.match(root)):
+            return None
+        norm_t, norm_root = posixpath.normpath(t), posixpath.normpath(root)
+        key_t, key_root = (
+            (norm_t, norm_root) if paths.case_sensitive else (norm_t.lower(), norm_root.lower())
+        )
+        if key_t == key_root:
+            return "."
+        prefix = key_root.rstrip("/") + "/"
+        return norm_t[len(prefix) :] if key_t.startswith(prefix) else None
+    rel = posixpath.normpath(t)
+    if rel == ".." or rel.startswith("../"):
+        return None  # climbs out of the worktree
+    return rel
+
+
 def _replacement(token: str, paths: PathPolicy) -> tuple[str, bool] | None:
     """(new text, counts as a redaction) for a path token, or ``None`` to keep it."""
     looks_absolute = bool(_ABSOLUTE.match(token))
-    rel = None if token.startswith("~") else paths.relativise(token)
+    rel = _relative(token, paths)
     if rel is None:
         return ("<outside path>", True) if looks_absolute else None
     if rel != "." and paths.is_excluded(rel):
@@ -155,7 +189,7 @@ def _excluded_with_spaces(rel: str, paths: PathPolicy) -> bool:
 def _confirmed(candidate: str, paths: PathPolicy) -> bool:
     """A span with spaces is a path when it names something that exists, or matches an
     exclusion glob that contains a space."""
-    rel = None if candidate.startswith("~") else paths.relativise(candidate)
+    rel = _relative(candidate, paths)
     if rel is not None and rel != "." and _excluded_with_spaces(rel, paths):
         return True
     try:
@@ -204,7 +238,7 @@ def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
     design; text on the following lines is kept. Excluded *files* (``.env``) are a
     single word and never widen.
     """
-    rel = paths.relativise(text[start:end].rstrip(_TRAILING))
+    rel = _relative(text[start:end].rstrip(_TRAILING), paths)
     if rel is None or rel == "." or not paths.is_excluded(rel):
         return end
     if not paths.is_excluded(rel + "/parallax-probe"):
@@ -404,10 +438,18 @@ class NotesStore:
             return [_row(r) for r in conn.execute(sql, args).fetchall()]
 
 
-def path_policy_for(root: Path, ledger: SqliteLedgerStore) -> PathPolicy:
-    """The capture policy's path handling for one worktree root."""
+def path_policy_for(
+    root: Path, ledger: SqliteLedgerStore, config_dir: Path | None = None
+) -> PathPolicy:
+    """Path handling for one worktree root. Configuration (exclusions) is resolved from
+    ``config_dir``, the caller's working directory, exactly as hook capture resolves it
+    from the hook's ``cwd``, so a nested project's settings apply; paths stay relative
+    to ``root``."""
     return PathPolicy(
-        root, load_policy(root), probe_case_sensitive(root), load_token_key(ledger.root)
+        root,
+        load_policy(config_dir or root),
+        probe_case_sensitive(root),
+        load_token_key(ledger.root),
     )
 
 
@@ -418,12 +460,15 @@ def add_explicit(
     text: str,
     author: str,
     session_id: str | None = None,
+    *,
+    config_dir: Path | None = None,
 ) -> WorkingNote | None:
-    """A note written on purpose (CLI or MCP). Always allowed when Parallax is on."""
+    """A note written on purpose (CLI or MCP). Always allowed when Parallax is on.
+    ``config_dir`` is the caller's working directory (defaults to ``root``)."""
     return NotesStore(ledger).add(
         task_id,
         text,
-        path_policy_for(root, ledger),
+        path_policy_for(root, ledger, config_dir),
         source=NoteSource.EXPLICIT,
         author=author,
         session_id=session_id,

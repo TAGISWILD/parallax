@@ -236,7 +236,13 @@ def note_add(
     with _context(ctx) as c:
         reg = c.registration()
         note = add_explicit(
-            c.store, reg.dirs.toplevel, c.task(task_id).task_id, text, author, session_id
+            c.store,
+            reg.dirs.toplevel,
+            c.task(task_id).task_id,
+            text,
+            author,
+            session_id,
+            config_dir=c.cwd,
         )
         if note is None:
             raise ValueError("nothing left to record after redaction")

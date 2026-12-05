@@ -100,7 +100,9 @@ def _handoff_note(text: str, cwd: Path, agent: str) -> dict[str, Any]:
         task_id = identity.selected_task(reg.dirs, ledger) if reg else None
         if reg is None or task_id is None:
             raise ValueError("no Parallax task is selected in this worktree")
-        note = add_explicit(ledger, reg.dirs.toplevel, task_id, text, f"agent:{agent}")
+        note = add_explicit(
+            ledger, reg.dirs.toplevel, task_id, text, f"agent:{agent}", config_dir=cwd
+        )
     if note is None:
         raise ValueError("nothing left to record after redaction")
     return {"note": note.note_id, "redactions": note.redactions, "truncated": note.truncated}

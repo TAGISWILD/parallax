@@ -48,7 +48,7 @@ from parallax.capture.policy import (
 from parallax.contracts.notes import NoteSource
 from parallax.contracts.policy import CapturePolicy
 from parallax.contracts.records import OPEN_TASK_STATES, EventKind, RequestKind, Session
-from parallax.contracts.store import ConflictError, InvalidRecordError, StoreError
+from parallax.contracts.store import ConflictError, StoreError
 from parallax.flags import FlagError, load_flags
 from parallax.store.limits import HOOK_SCAN_BUDGET_MS
 from parallax.store.paths import store_root
@@ -227,6 +227,19 @@ def _ingest(
         if should_checkpoint(event, store.coverage(sid)[2]):
             trigger = event
 
+    checkpoint_id = None
+    queued = False
+    if trigger is not None:
+        observation_id = observe_for_checkpoint(store, session, policy, key, scan_budget_ms)
+        checkpoint = store.commit_checkpoint(build_draft(store, session, observation_id))
+        checkpoint_id = checkpoint.checkpoint_id
+        if observation_id is None:
+            queued = queue_observation(store.root, sid)
+            if queued and background:
+                spawn_background_observer(store.root)
+
+    # The working note is optional: it is written after the checkpoint, and none of its
+    # failures (including a busy or full store) may affect capture.
     note_text = notes.agent_note_text(hook_name, payload) if notes_enabled else None
     if note_text is not None:
         try:
@@ -239,17 +252,6 @@ def _ingest(
                 session_id=sid,
                 hook=hook_name,
             )
-        except (InvalidRecordError, ValueError) as exc:
+        except (StoreError, ValueError) as exc:
             log_failure(store.root, f"{hook_name}:note", exc)  # never the note text
-
-    checkpoint_id = None
-    queued = False
-    if trigger is not None:
-        observation_id = observe_for_checkpoint(store, session, policy, key, scan_budget_ms)
-        checkpoint = store.commit_checkpoint(build_draft(store, session, observation_id))
-        checkpoint_id = checkpoint.checkpoint_id
-        if observation_id is None:
-            queued = queue_observation(store.root, sid)
-            if queued and background:
-                spawn_background_observer(store.root)
     return IngestResult("captured", name, sid, stored, duplicates, checkpoint_id, queued)
