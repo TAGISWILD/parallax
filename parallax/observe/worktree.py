@@ -296,7 +296,8 @@ def observe_worktree(
             )
             scan = _scan(observer, _parse_status(status), clock_)
             if scan.partial:
-                stability = FsStability.PARTIAL
+                # A retry means an earlier attempt already saw the worktree move.
+                stability = FsStability.PARTIAL if attempt == 1 else FsStability.UNSTABLE
                 break
             head_end = _head(clock_, path)
             index_end = _index_fingerprint(clock_, path)

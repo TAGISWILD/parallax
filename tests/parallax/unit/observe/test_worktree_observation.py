@@ -260,3 +260,33 @@ def test_paths_with_spaces_and_unicode(git_repo: GitRepo) -> None:
     git_repo.write("dir with space/naïve file.txt", "x")
     [entry] = observe(git_repo).entries
     assert entry.path == "dir with space/naïve file.txt"
+
+
+def test_budget_out_on_a_retry_is_unstable_not_partial(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(4):
+        git_repo.write(f"r{n}.txt", str(n))
+    state = {"attempt": 0, "scanned": 0}
+    real_working = wt_mod._Observer.working
+
+    def counting(self: Any, *args: Any, **kwargs: Any) -> Any:
+        state["scanned"] += 1
+        return real_working(self, *args, **kwargs)
+
+    def move_index(attempt: int) -> None:
+        state["attempt"] = attempt
+        state["scanned"] = 0
+        if attempt == 1:
+            git_repo.write("moved.txt", "x")
+            git_repo.git("add", "moved.txt")
+
+    monkeypatch.setattr(wt_mod._Observer, "working", counting)
+    monkeypatch.setattr(
+        wt_mod._Clock,
+        "remaining",
+        lambda self: -1.0 if state["attempt"] >= 2 and state["scanned"] >= 1 else 10.0,
+    )
+    obs = observe(git_repo, on_scan=move_index)
+    assert obs.stability is FsStability.UNSTABLE
+    assert obs.omitted_count > 0 and obs.working_fingerprint is None
