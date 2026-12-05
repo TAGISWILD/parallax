@@ -14,7 +14,7 @@ What it does, per detected app (each change is listed in the plan first):
 * The repository: registration in the store, a managed instruction block in
   ``AGENTS.md`` (read by Codex and Antigravity) and in ``CLAUDE.md`` (Claude Code).
 * Sharing consent: lets the configured apps read each other's saved understanding.
-* PRISM: ``prism init --agent <detected-apps> --yes --scan`` when installed.
+* Repository context: bounded native Python/JS/TS structure in the private store.
 
 Every file is backed up under ``<store>/backups/<time>/`` before it is changed, every
 write is atomic, and running setup again is a no-op when nothing changed. The server
@@ -89,7 +89,8 @@ class Options:
     apps: frozenset[str] | None = None  # None: every detected app
     share: bool = True
     instructions: bool = True
-    prism: bool = True
+    prism: bool = False  # deprecated compatibility field; never invokes PRISM
+    context: bool = True
     replace_existing: bool = False
 
 
@@ -515,41 +516,29 @@ def load_capture_consent(store: Path) -> set[str]:
     return _read_consent(store).get("transcript_capture", set())
 
 
-def _prism_step(env: Env, repo: Path, apps: frozenset[str]) -> Step:
-    prism = env.which("prism")
-    if prism is None:
-        return Step(
-            "prism",
-            "PRISM",
-            str(repo),
-            "skip",
-            "PRISM is not installed; codebase indexing skipped "
-            '(pip install "git+https://github.com/Aashutosh-Mahajan/prism", then rerun setup)',
-        )
-    names = {
-        "claude": "claude-code",
-        "codex": "codex",
-        "antigravity": "antigravity",
-        "antigravity-ide": "antigravity",
-    }
-    agents = ",".join(sorted({names[a] for a in apps if a in names})) or "none"
-    # An existing index does not prove that every newly selected app is installed.
-    # init itself is idempotent; avoid a needless rescan when an index exists.
-    scan = "--no-scan" if (repo / ".aicontext").exists() else "--scan"
-    command = [prism, "init", "--agent", agents, "--yes", scan]
-
+def _context_step(repo: Path, store: Path) -> Step:
     def apply(_backup_dir: Path) -> str:
-        result = env.run(command, repo)
-        if result.returncode != 0:
-            raise RuntimeError(f"prism init failed: {result.stderr.strip()[:300]}")
-        return "prism init done (index built, agent integrations installed)"
+        from parallax.capture import identity
+        from parallax.capture.policy import load_policy
+        from parallax.context.repository import build, index_path
+        from parallax.store.sqlite import SqliteLedgerStore
+
+        with SqliteLedgerStore(root=store) as ledger:
+            reg = identity.resolve(repo, ledger, refresh=False)
+            if reg is None:
+                raise RuntimeError("register the repository before indexing")
+            path = index_path(ledger.root, reg.worktree.worktree_id)
+        result = build(repo, path, load_policy(repo).exclude_globs)
+        return (
+            f"indexed {result['files']} files; {result['skipped']} unmapped/skipped; advisory graph"
+        )
 
     return Step(
-        "prism",
-        "PRISM",
-        str(repo),
+        "context",
+        "Repository context",
+        str(store / "repository-context"),
         "run",
-        f"run `prism init --agent {agents} --yes {scan}` (index and selected app integrations)",
+        "build bounded Python/JS/TS symbols and static calls privately; no code execution",
         apply,
     )
 
@@ -595,15 +584,8 @@ def build_plan(env: Env, options: Options) -> Plan:
         plan.steps.append(_register_step(repo, options.store))
         if options.instructions:
             plan.steps.extend(_instruction_steps(repo))
-        if options.prism:
-            plan.steps.append(_prism_step(env, repo, frozenset(wanted)))
-            prism = env.which("prism")
-            if prism:
-                plan.warnings.append(
-                    f"PRISM integrations invoke bare `prism`; the apps' PATH must include "
-                    f"{Path(prism).parent}. Setup can find it, but cannot verify each app's "
-                    "inherited PATH. Restart apps after fixing PATH if hooks cannot find prism."
-                )
+        if options.context:
+            plan.steps.append(_context_step(repo, options.store))
     if options.share and wanted:
         plan.steps.append(
             _consent_step(options.store, [ADAPTERS[a] for a in wanted if a in ADAPTERS])

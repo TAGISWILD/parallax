@@ -95,7 +95,9 @@ def test_plan_lists_every_change_and_changes_nothing(
     assert keys["claude"] == "add" and keys["codex"] == "add"
     assert keys["antigravity"] == "add" and keys["antigravity-ide"] == "add"
     assert keys["register"] == "run" and keys["consent"] == "add"
-    assert keys["instructions:AGENTS.md"] == "add" and keys["prism"] == "skip"
+    assert (
+        keys["instructions:AGENTS.md"] == "add" and keys["context"] == "run" and "prism" not in keys
+    )
     assert snapshot(home) == before
     assert not (tmp_path / "store").exists()
     assert not (git_repo.path / "AGENTS.md").exists()
@@ -144,7 +146,10 @@ def test_apply_configures_everything_and_is_idempotent(
     assert result.self_test["registered"] is True
 
     again = build_plan(env, opts)
-    assert [s.key for s in again.changes] == ["register"]  # registration is idempotent itself
+    assert [s.key for s in again.changes] == [
+        "register",
+        "context",
+    ]  # both safely refresh local metadata
     assert all(s.action in {"unchanged", "skip", "run"} for s in again.steps)
 
 
@@ -199,17 +204,16 @@ def test_claude_cli_is_used_when_present(home: Path, git_repo: GitRepo, tmp_path
     ]
 
 
-def test_prism_init_runs_when_prism_is_installed(
+def test_native_context_never_invokes_installed_prism(
     home: Path, git_repo: GitRepo, tmp_path: Path
 ) -> None:
     runner = Runner()
     env = env_for(home, runner, {"prism": "/bin/prism"})
     opts = options(git_repo.path, tmp_path / "store", apps=frozenset())
-    apply_plan(build_plan(env, opts), env, opts, "t")
-    assert (
-        ["/bin/prism", "init", "--agent", "none", "--yes", "--scan"],
-        git_repo.path,
-    ) in runner.calls
+    result = apply_plan(build_plan(env, opts), env, opts, "t")
+    assert not result.failed
+    assert not runner.calls
+    assert list((opts.store / "repository-context").glob("*.json"))
 
 
 def test_warnings_for_temporary_python_and_old_capture_hooks(
@@ -259,34 +263,20 @@ def test_cli_setup_without_yes_only_prints_the_plan(
     assert os.environ.get("PARALLAX") is None
 
 
-def test_prism_gets_explicit_apps_even_with_an_existing_index(
+def test_native_context_preserves_existing_prism_index(
     home: Path, git_repo: GitRepo, tmp_path: Path
 ) -> None:
     runner = Runner()
     env = env_for(home, runner, {"prism": "/private/venv/bin/prism"})
-    (git_repo.path / ".aicontext").mkdir()
-    opts = options(
-        git_repo.path,
-        tmp_path / "store",
-        apps=frozenset({"claude", "codex", "antigravity", "antigravity-ide"}),
-    )
+    path = git_repo.write(".aicontext/manifest.json", '{"existing": true}')
+    before = path.read_bytes()
+    opts = options(git_repo.path, tmp_path / "store", apps=frozenset())
     plan = build_plan(env, opts)
-    assert any(
-        "PATH" in warning and str(Path("/private/venv/bin/prism").parent) in warning
-        for warning in plan.warnings
-    )
-    apply_plan(plan, env, opts, "prism-apps")
-    assert (
-        [
-            "/private/venv/bin/prism",
-            "init",
-            "--agent",
-            "antigravity,claude-code,codex",
-            "--yes",
-            "--no-scan",
-        ],
-        git_repo.path,
-    ) in runner.calls
+    result = apply_plan(plan, env, opts, "native-context")
+    assert not result.failed
+    assert not runner.calls
+    assert path.read_bytes() == before
+    assert not any("PRISM integrations" in w for w in plan.warnings)
 
 
 def test_installer_preserves_a_supported_shared_config_symlink(

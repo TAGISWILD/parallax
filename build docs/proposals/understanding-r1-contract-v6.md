@@ -260,6 +260,37 @@ save preconditions, rather than an ambiguous internal error. These checks descri
 state at the final snapshot; subsequent writes remain guarded by atomic save
 preconditions. No schema migration is added.
 
+## Native repository context (follow-up, no PRISM changes)
+
+Parallax setup builds a bounded local Python AST / JS/TS Tree-sitter symbol index
+under `PARALLAX_HOME/repository-context/<worktree-id>.json`, outside the checkout.
+It stores names, locations, digests and static call targets, never source bodies
+or literals. Current path exclusions apply before reads and serialization,
+including references into excluded modules, and again when loading older metadata
+and delivering impact. `--no-context` skips it; the old `--no-prism` option is a
+compatibility no-op. Setup never invokes or changes PRISM. Existing PRISM anchor
+versions become `stale_parser`; native anchors carry the installed grammar version.
+
+`parallax context refresh` explicitly rebuilds it; `context status` shows coverage.
+Continuation compares the predecessor's full saved local commit with tracked and
+untracked current files and reports changed definitions, bounded callers and
+suggested tests. It never fetches or rescans the whole repository during resume.
+Missing objects, syntax errors, unsupported files, unavailable policies and byte /
+file / time limits produce unavailable or unmapped results. Suggested tests are
+not test results. Edges come from the last explicit index and may be stale.
+
+Coverage: Python definitions, classes, methods and ordinary imports; JS/TS
+functions, arrow-function declarations, classes, methods and relative named /
+namespace imports. Dynamic dispatch, assigned aliases, default exports, runtime
+loading, package-manager resolution and other languages are not inferred. The
+index is advisory, not the architecture's ground truth. Scanning is not an atomic
+filesystem snapshot. POSIX traversal rejects symlinks, hardlinks and special files;
+Windows reparse-point checks still have an unqualified directory-swap race. The
+index uses existing worktree identity and introduces no ledger migration.
+
+Pinned upstream dependencies: tree-sitter 0.25.2, tree-sitter-typescript 0.23.2,
+tree-sitter-javascript 0.25.0 (MIT). No PRISM code, package or modified API is needed.
+
 ## Independent review: tool-payload privacy
 
 Transcript ingestion now narrows tool capture to activity metadata. Raw tool
@@ -297,3 +328,9 @@ The local forget command enables SQLite secure-delete and attempts a truncating
 WAL checkpoint after logical deletion. It reports a busy checkpoint separately.
 This reduces ordinary database residue but is not forensic erasure: existing
 backups, snapshots, storage remapping and original app logs remain outside scope.
+
+Graph exclusions deliberately reuse the conservative delivery matcher. It can
+withhold ordinary names that contain sensitive path fragments (for example
+`secrets_util.py`); absence from the graph never proves absence of code or tests.
+Python imports with a leading `src.` resolve against uniquely indexed symbols;
+ambiguous duplicate module identities are omitted rather than guessed.
