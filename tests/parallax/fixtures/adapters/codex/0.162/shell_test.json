@@ -1,0 +1,37 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "22222222-aaaa-4bbb-8ccc-000000000002",
+        "command_digest": "sha256:73a0017cd54b3f452db959257faade0830641be38f6a4df4ea5e522ca52150a2",
+        "exit_code": 0,
+        "outcome": "ok",
+        "program": "pytest",
+        "test_scope": "tests/test_app.py",
+        "tool": "shell"
+      },
+      "kind": "command_finished"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "session_id": "22222222-aaaa-4bbb-8ccc-000000000002",
+    "tool_input": {
+      "command": [
+        "bash",
+        "-lc",
+        "pytest tests/test_app.py"
+      ]
+    },
+    "tool_name": "shell",
+    "tool_response": {
+      "exit_code": 0
+    },
+    "transcript_path": "/home/dev/.codex/sessions/rollout.jsonl",
+    "turn_id": "turn-1"
+  },
+  "provisional": true
+}

@@ -1,0 +1,33 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "22222222-aaaa-4bbb-8ccc-000000000002",
+        "command_digest": "sha256:1bb497e3e13a1105cf24e3359fa3ef75de08b66ff8a2839cd7f9ea97824d9eb3",
+        "exit_code": 2,
+        "outcome": "failed",
+        "program": "go",
+        "test_scope": "./...",
+        "tool": "exec_command"
+      },
+      "kind": "command_finished"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "session_id": "22222222-aaaa-4bbb-8ccc-000000000002",
+    "tool_input": {
+      "cmd": "go test ./..."
+    },
+    "tool_name": "exec_command",
+    "tool_response": {
+      "exit_code": 2
+    },
+    "transcript_path": "/home/dev/.codex/sessions/rollout.jsonl",
+    "turn_id": "turn-1"
+  },
+  "provisional": true
+}

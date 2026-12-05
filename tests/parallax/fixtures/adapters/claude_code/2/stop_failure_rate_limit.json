@@ -1,0 +1,24 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "11111111-aaaa-4bbb-8ccc-000000000001",
+        "rate_limited": true
+      },
+      "kind": "turn_failed"
+    }
+  ],
+  "hook": "StopFailure",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "error": {
+      "type": "rate_limit_error"
+    },
+    "hook_event_name": "StopFailure",
+    "permission_mode": "default",
+    "session_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "transcript_path": "/home/dev/.claude/projects/demo/session.jsonl"
+  },
+  "provisional": true
+}
