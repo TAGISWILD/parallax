@@ -182,3 +182,14 @@ Config backups now use a relative SHA-256 filename derived from the absolute sou
 path, avoiding Windows drive-qualified paths overriding the backup directory and
 avoiding collisions between apps with the same config basename. Runtime Windows
 validation still requires a Windows reviewer/runner.
+
+## Third review: withhold unverified legacy captures on reads
+
+Migration 9 preserves v8 transcript rows for explicit recovery but does not
+authenticate their origin. The central transcript read query therefore requires a
+source with all three integrity anchors before returning any of its rows. This
+applies to both continuation digests and reasoning search, including unfiltered
+search. Refusing only new syncs was insufficient: v8 may already have imported
+unrelated content through a replacement file. The upgrade regression now seeds
+such a row in the v8 layout and verifies it remains in SQLite while both delivery
+paths withhold it after migration. This changes no schema or existing data.

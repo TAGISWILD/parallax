@@ -271,7 +271,10 @@ def test_prism_gets_explicit_apps_even_with_an_existing_index(
         apps=frozenset({"claude", "codex", "antigravity", "antigravity-ide"}),
     )
     plan = build_plan(env, opts)
-    assert any("PATH" in warning and "/private/venv/bin" in warning for warning in plan.warnings)
+    assert any(
+        "PATH" in warning and str(Path("/private/venv/bin/prism").parent) in warning
+        for warning in plan.warnings
+    )
     apply_plan(plan, env, opts, "prism-apps")
     assert (
         [

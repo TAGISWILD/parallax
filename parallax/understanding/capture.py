@@ -228,8 +228,14 @@ class TranscriptCapture:
         ids = list(session_ids)
         if not ids:
             return []
+        # Legacy writers may have imported unrelated text. Preserve those rows
+        # for recovery, but never deliver them without a verified source anchor.
         sql = (
-            f"SELECT {_COLS} FROM transcript_entry WHERE session_id IN ({','.join('?' * len(ids))})"
+            f"SELECT {_COLS} FROM transcript_entry WHERE session_id IN ({','.join('?' * len(ids))}) "
+            "AND EXISTS (SELECT 1 FROM transcript_source AS source "
+            "WHERE source.session_id=transcript_entry.session_id "
+            "AND source.file_identity IS NOT NULL AND source.prefix_bytes IS NOT NULL "
+            "AND source.prefix_sha256 IS NOT NULL)"
         )
         args: list[object] = list(ids)
         wanted = list(kinds or [])

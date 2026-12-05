@@ -553,3 +553,46 @@ def test_changed_transcript_boundary_never_imports_or_delivers_unrelated_text(
         assert not ledger.conn.execute(
             "SELECT 1 FROM transcript_entry WHERE text LIKE '%unrelated_replacement_secret%'"
         ).fetchall()
+
+
+def test_v8_imported_rows_are_preserved_but_not_delivered_after_upgrade(
+    setup_env: tuple[Path, Path],
+) -> None:
+    repo, home = setup_env
+    log = home / ".claude/projects/-repo" / f"{CLAUDE_SESSION}.jsonl"
+    write_lines(log, [claude_line("user", "earlier conversation")])
+    claude = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
+    started = claude.call("parallax_task_start", goal="legacy upgrade isolation")
+    write_lines(log, [claude_line("user", "legitimate progress")], mode="a")
+    claude.call("parallax_task_select", task_id=started["task_id"])
+    secret = "unrelated_text_imported_by_v8"
+    with SqliteLedgerStore() as ledger:
+        # Model an actual v8 source and a row already imported by the old writer.
+        for column in ("file_identity", "prefix_bytes", "prefix_sha256"):
+            ledger.conn.execute(f"ALTER TABLE transcript_source DROP COLUMN {column}")
+        ledger.conn.execute("UPDATE schema_meta SET value='8' WHERE key='contract_version'")
+        ledger.conn.execute(
+            "INSERT INTO transcript_entry "
+            "(session_id,line,part,at,kind,tool,text,truncated,withheld,captured_at) "
+            "SELECT session_id,2,0,'2026-12-05T10:00:01.000Z','user',NULL,?,0,0,'now' "
+            "FROM transcript_source",
+            (secret,),
+        )
+    codex = App(repo, "codex", "0.163.0")
+    preview = codex.call("parallax_continue_preview")
+    assert not preview["_is_error"], preview
+    assert preview["captured_reasoning"] is None
+    assert secret not in json.dumps(preview)
+    assert codex.call("parallax_reasoning_search", query=secret)["entries"] == []
+    assert secret not in json.dumps(codex.call("parallax_reasoning_search"))
+    with SqliteLedgerStore() as ledger:
+        # Preserve originals for explicit recovery, without allowing normal reads.
+        assert (
+            ledger.conn.execute(
+                "SELECT text FROM transcript_entry WHERE text=?", (secret,)
+            ).fetchone()[0]
+            == secret
+        )
+        assert (
+            ledger.conn.execute("SELECT file_identity FROM transcript_source").fetchone()[0] is None
+        )
