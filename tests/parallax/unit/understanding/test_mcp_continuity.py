@@ -490,3 +490,76 @@ def test_receipt_failure_reports_committed_takeover_and_retry_recovers(
     with SqliteLedgerStore() as ledger:
         assert len(ledger.handoffs(preview["task_id"])) == 1
     assert codex.save(CHANGED, recovered["next_save"])["saved"]
+
+
+def test_source_save_during_approval_rolls_back_successor_binding(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    codex = App(repo, "codex", "26.1013", elicitation=True)
+    preview = codex.call("parallax_continue_preview")
+
+    def approve_after_source_save(*args: Any, **kwargs: Any) -> dict[str, bool]:
+        assert claude.save(CHANGED, first["next_save"])["saved"]
+        return {"share": True}
+
+    monkeypatch.setattr(codex.server, "ask", approve_after_source_save)
+    rejected = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert rejected["code"] == "takeover_tip_advanced", rejected
+    with SqliteLedgerStore() as ledger:
+        assert not [s for s in ledger.sessions(preview["task_id"]) if s.adapter == "codex"]
+        assert ledger.handoffs(preview["task_id"]) == []
+        assert ledger.task(preview["task_id"]).holder_generation == 0
+    other = App(repo, "antigravity", "1.0")
+    task_b = other.call("parallax_task_start", goal="another task")
+    assert not codex.call("parallax_task_select", task_id=task_b["task_id"])["_is_error"]
+
+
+@pytest.mark.parametrize("phase", ["before_response", "during_delivery"])
+@pytest.mark.parametrize("regain", [False, True])
+def test_takeover_response_keeps_committed_generation_if_ownership_moves(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, phase: str, regain: bool
+) -> None:
+    from parallax.understanding.service import UnderstandingService
+
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    codex = App(repo, "codex", "26.1013")
+    third = App(repo, "antigravity", "1.0")
+    _approve_codex()
+    with SqliteLedgerStore() as ledger:
+        grant_approval(
+            ledger.root.resolve(),
+            Destination("antigravity", "google", "mcp", "1.0"),
+            frozenset({Field.UNDERSTANDING}),
+        )
+    preview = codex.call("parallax_continue_preview")
+    method = "_continue_response" if phase == "before_response" else "_render"
+    original = getattr(UnderstandingService, method)
+    moved = False
+
+    def move_before_response(service: UnderstandingService, *args: Any, **kwargs: Any) -> Any:
+        nonlocal moved
+        if service.host.adapter == "codex" and not moved:
+            moved = True
+            next_preview = third.call("parallax_continue_preview")
+            next_result = third.call(
+                "parallax_continue_accept", selection_token=next_preview["selection_token"]
+            )
+            assert next_result["took_over"] and next_result["holder_generation"] == 2
+            if regain:
+                back_preview = codex.call("parallax_continue_preview")
+                back = codex.call(
+                    "parallax_continue_accept", selection_token=back_preview["selection_token"]
+                )
+                assert back["holder_generation"] == 3, back
+        return original(service, *args, **kwargs)
+
+    monkeypatch.setattr(UnderstandingService, method, move_before_response)
+    response = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert not response["_is_error"], response
+    assert response["took_over"] and response["holder_generation"] == 1
+    assert response["ownership_current"] is False
+    assert response["current_holder_generation"] == (3 if regain else 2)
+    assert response["next_save"] is None

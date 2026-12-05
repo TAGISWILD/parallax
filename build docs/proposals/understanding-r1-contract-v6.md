@@ -216,3 +216,24 @@ withdrawal and returns current next-save preconditions. Reconnecting requires th
 same host-provided session identity; connection-only identity cannot identify a
 restarted app conversation. This does not resolve the existing live-app binding
 qualification gap. There is no schema migration in this follow-up.
+
+## Fifth review and integration with merged working notes
+
+Main's working-notes implementation (#21, `b74fbf6`) is merged into this branch.
+The combined contract retains notes at migration 6 and understanding/transcripts/
+integrity at 7–9, and exposes all three independently approved delivery fields:
+notes, understanding and reasoning. The combined client remains contract v9.
+
+After user approval, successor session creation and the authoritative takeover
+checks now run in one write transaction. A rejected takeover raises before that
+transaction commits, rolling back a newly created binding and capture state.
+An existing session is preserved. Approval and filesystem capture remain outside
+the write transaction; no takeover checks are weakened or silently refreshed.
+
+Continuation responses keep `holder_generation` equal to the generation committed
+by that handoff. After delivery, a fresh ownership check sets `ownership_current`
+and `current_holder_generation`. `next_save` is null if the successor no longer
+holds that exact generation, including if ownership left and returned to the
+same session at a newer generation. The response then tells the successor to
+preview again. These are observations at the final check; subsequent races still
+fail the existing atomic generation/parent checks when saving.

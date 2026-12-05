@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sqlite3
 import stat
 import sys
 from collections.abc import Callable
@@ -30,7 +31,7 @@ from typing import Any
 from parallax.capture import identity
 from parallax.capture.policy import load_policy
 from parallax.contracts import clock
-from parallax.contracts.records import OPEN_TASK_STATES, Session, Task
+from parallax.contracts.records import OPEN_TASK_STATES, Session, TakeoverRequest, Task
 from parallax.contracts.store import InvalidRecordError
 from parallax.contracts.understanding import (
     Approach,
@@ -180,7 +181,9 @@ class UnderstandingService:
             )
         return task
 
-    def session(self, task: Task, reg: identity.Registration) -> Session:
+    def session(
+        self, task: Task, reg: identity.Registration, *, conn: sqlite3.Connection | None = None
+    ) -> Session:
         """This connection's session on the task (opened on first use, then reused)."""
         if task.state not in OPEN_TASK_STATES:
             raise UnderstandingError("task_closed", f"task {task.task_id} is {task.state.value}")
@@ -190,6 +193,17 @@ class UnderstandingService:
                 "session_bound_elsewhere",
                 "this app session is already bound to another task; start a new app session",
                 bound_task=existing.task_id,
+            )
+        if conn is not None:
+            return self.ledger.open_session_in(
+                conn,
+                task.task_id,
+                self.host.adapter,
+                self.host.adapter_version,
+                self.host.session_ref,
+                reg.worktree.worktree_id,
+                reg.branch,
+                reg.head,
             )
         return self.ledger.open_session(
             task.task_id,
@@ -811,7 +825,15 @@ class UnderstandingService:
             if not needed <= approval.fields:
                 approval = self._approved(self._ask_approval(record, "recover continuation"))
             return self._continue_response(
-                task, reg, existing, record, found, approval, budget=budget, recovered=True
+                task,
+                reg,
+                existing,
+                record,
+                found,
+                approval,
+                committed_generation=handoff.resulting_generation,
+                budget=budget,
+                recovered=True,
             )
         # Catch up logs before the snapshot, since capture can move the pointer.
         found = self._predecessor_digest(task, existing)
@@ -833,19 +855,40 @@ class UnderstandingService:
                     "the person did not approve sharing the understanding; nothing was taken over",
                     approval=_approval_hint(self.host),
                 )
-        # Validation and approval happen before creating a persistent binding.
-        successor = self.session(task, reg)
-        outcome = ResumeService(self.ledger).take_over(selection, successor.session_id)
-        result = outcome.result
-        if not result.ok:
-            raise UnderstandingError(
-                "takeover_" + result.reason,
-                "takeover failed; nothing changed. Preview again.",
-                current_generation=result.current_generation,
+        # Binding and ownership must commit together. A failed atomic takeover
+        # raises inside this transaction so even a new session row is rolled back.
+        with self.ledger.write_transaction() as conn:
+            successor = self.session(task, reg, conn=conn)
+            result = self.ledger.take_over_in(
+                conn,
+                TakeoverRequest(
+                    task_id=selection.task_id,
+                    source_session_id=selection.source_session.session_id,
+                    selected_checkpoint_id=selection.selected_checkpoint.checkpoint_id,
+                    expected_source_tip=selection.expected_source_tip,
+                    expected_generation=selection.holder_generation,
+                    successor_session_id=successor.session_id,
+                    expected_current_checkpoint_id=selection.expected_current_checkpoint_id,
+                ),
             )
+            if not result.ok:
+                raise UnderstandingError(
+                    "takeover_" + result.reason,
+                    "takeover failed; nothing changed. Preview again.",
+                    current_generation=result.current_generation,
+                )
         self._sync([successor])
         task = self.ledger.task(task.task_id)
-        return self._continue_response(task, reg, successor, record, found, approval, budget=budget)
+        return self._continue_response(
+            task,
+            reg,
+            successor,
+            record,
+            found,
+            approval,
+            committed_generation=result.current_generation,
+            budget=budget,
+        )
 
     def _continue_response(
         self,
@@ -856,6 +899,7 @@ class UnderstandingService:
         found: tuple[Session, Digest] | None,
         approval: Approval,
         *,
+        committed_generation: int,
         budget: int = DEFAULT_BUDGET,
         recovered: bool = False,
     ) -> dict[str, Any]:
@@ -869,12 +913,12 @@ class UnderstandingService:
             "task_id": task.task_id,
             "took_over": True,
             "already_holder": recovered,
-            "holder_generation": task.holder_generation,
+            "holder_generation": committed_generation,
             "understanding": None if record is None else self._meta(record, task, reg),
             "binding": self._binding(successor),
             "next_save": {
                 "expected_parent_id": None if latest is None else latest.understanding_id,
-                "expected_generation": task.holder_generation,
+                "expected_generation": committed_generation,
                 "request_seq": len(self.ledger.requests(task.task_id)),
             },
             "content": None,
@@ -902,6 +946,23 @@ class UnderstandingService:
         except Exception:
             response["delivery_error"] = (
                 "ownership committed; delivery failed. Retry this continuation token to retrieve the payload."
+            )
+        # Delivery can itself take time. Recheck after it, preserving the result
+        # of this committed handoff even if another tenure has already begun.
+        current = self.ledger.task(task.task_id)
+        still_holder = (
+            current.holder_session_id == successor.session_id
+            and current.holder_generation == committed_generation
+            and current.state in OPEN_TASK_STATES
+        )
+        response["ownership_current"] = still_holder
+        response["current_holder_generation"] = current.holder_generation
+        response["already_holder"] = recovered and still_holder
+        if not still_holder:
+            response["next_save"] = None
+            response["instructions"] = (
+                "This takeover committed, but this session no longer holds that tenure. "
+                "Preview again before editing or saving."
             )
         return response
 
