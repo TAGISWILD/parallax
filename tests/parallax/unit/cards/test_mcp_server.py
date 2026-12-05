@@ -43,7 +43,7 @@ def test_initialize_and_list(enabled: Server) -> None:
     assert init["result"]["capabilities"] == {"tools": {"listChanged": False}}
     assert enabled.agent == "codex"
     names = [t["name"] for t in rpc(enabled, "tools/list")["result"]["tools"]]
-    assert names == ["parallax_card_lookup", "parallax_card_propose"]
+    assert names == ["parallax_card_lookup", "parallax_card_propose", "parallax_handoff_note"]
     assert rpc(enabled, "ping")["result"] == {}
     assert rpc(enabled, "nope")["error"]["code"] == -32601
     assert enabled.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None

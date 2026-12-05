@@ -34,6 +34,7 @@ class Field(str, Enum):
     COMPARISON = "comparison"  # aggregates can reveal hidden-content changes
     LABELS = "labels"  # derived state, separately approved from underlying text
     ACTIVITY = "activity"
+    NOTES = "notes"  # D19: agents' stated working notes; free text, approve deliberately
 
 
 @dataclass(frozen=True, slots=True)

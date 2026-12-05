@@ -8,6 +8,7 @@ Configure an agent to start it in the project directory. Tools:
   delivery: each result is logged as a ``deliberate`` delivery against the selected
   task's current attempt, which never spends the automatic budget.
 * ``parallax_card_propose``: propose a **draft** card. Agents cannot conclude cards.
+* ``parallax_handoff_note``: leave a working note for the next agent (D19).
 
 Nothing is served while Parallax is disabled; tool calls then return an error result
 explaining how to enable it. Results are framed as untrusted data (v5 §5).
@@ -61,6 +62,19 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["question"],
         },
     },
+    {
+        "name": "parallax_handoff_note",
+        "description": (
+            "Leave a working note for the next agent on this task: what you were doing, what "
+            "you found, what failed and what to do next. Write it before you stop. Secrets "
+            "and private paths are redacted; the note is shared only where approved."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "Your working note"}},
+            "required": ["text"],
+        },
+    },
 ]
 
 
@@ -74,6 +88,24 @@ def _attempt_for(cwd: Path) -> str | None:
         if task_id is None:
             return None
         return ledger.attempts(task_id)[-1].attempt_id
+
+
+def _handoff_note(text: str, cwd: Path, agent: str) -> dict[str, Any]:
+    from parallax.capture import identity
+    from parallax.capture.notes import add_explicit
+    from parallax.store.sqlite import SqliteLedgerStore
+
+    with SqliteLedgerStore(mode="cli") as ledger:
+        reg = identity.resolve(cwd, ledger)
+        task_id = identity.selected_task(reg.dirs, ledger) if reg else None
+        if reg is None or task_id is None:
+            raise ValueError("no Parallax task is selected in this worktree")
+        note = add_explicit(
+            ledger, reg.dirs.toplevel, task_id, text, f"agent:{agent}", config_dir=cwd
+        )
+    if note is None:
+        raise ValueError("nothing left to record after redaction")
+    return {"note": note.note_id, "redactions": note.redactions, "truncated": note.truncated}
 
 
 def call_tool(name: str, arguments: dict[str, Any], cwd: Path, agent: str) -> dict[str, Any]:
@@ -99,6 +131,11 @@ def call_tool(name: str, arguments: dict[str, Any], cwd: Path, agent: str) -> di
             if conclusion is not None and not isinstance(conclusion, str):
                 return _error("conclusion must be a string")
             result = mcp.card_propose(question, conclusion, cwd=cwd, agent=agent)
+        elif name == "parallax_handoff_note":
+            text = arguments.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return _error("text must be a non-empty string")
+            result = _handoff_note(text, cwd, agent)
         else:
             return _error(f"unknown tool {name}")
     except Exception as exc:  # report, never crash the server

@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 from parallax.capture.checkpoints import covered_until
+from parallax.capture.notes import notes_for
 from parallax.contracts import clock
 from parallax.contracts.adapters import CapabilityManifest
+from parallax.contracts.notes import WorkingNote
 from parallax.contracts.records import (
     CLOSED_TASK_STATES,
     ActionOutcome,
@@ -67,7 +69,12 @@ class HandoffPacket:
     checkpoint_age_seconds: int | None
     plan_age_seconds: int | None
     labels: tuple[str, ...]
+    # D19: the agents' own stated working notes, newest first. Delivered only with
+    # the separately approved NOTES field.
+    notes: tuple[WorkingNote, ...] = ()
 
+
+MAX_HANDOFF_NOTES = 3
 
 PlanProvenance = Literal["established", "uncertain"]
 
@@ -346,4 +353,5 @@ class PacketBuilder:
             _age(checkpoint.committed_at, generated),
             _age(plan.captured_at, generated) if plan else None,
             tuple(labels),
+            tuple(notes_for(self.store, task.task_id, MAX_HANDOFF_NOTES)),
         )
