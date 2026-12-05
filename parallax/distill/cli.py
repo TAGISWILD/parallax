@@ -49,12 +49,12 @@ def jobs() -> Iterator[JobStore]:
         yield JobStore(ledger)
 
 
-def policy(ctx: typer.Context) -> CapturePolicy:
-    from parallax.capture.policy import load_policy
+def policy(ctx: typer.Context, store: JobStore, session_id: str) -> CapturePolicy:
+    from parallax.distill.policy import source_policy
 
     if not load_flags(cwd(ctx)).distill:
         raise ValueError("distillation was disabled during processing")
-    return load_policy(cwd(ctx))
+    return source_policy(store.ledger, session_id)
 
 
 def emit(value: object) -> None:
@@ -114,7 +114,7 @@ def enqueue(
     if not load_flags(cwd(ctx)).distill:
         raise typer.BadParameter("enable PARALLAX_DISTILL=1 for optional queue work")
     with jobs() as store:
-        result = store.admit(provider, session, checkpoint, policy(ctx))
+        result = store.admit(provider, session, checkpoint, policy(ctx, store, session))
         emit({"schema_version": 1, "result": result})
 
 
@@ -136,7 +136,9 @@ def run(
         emit(
             {
                 "schema_version": 1,
-                "result": Worker(store, transport, lambda: policy(ctx)).run_once(),
+                "result": Worker(
+                    store, transport, lambda session_id: policy(ctx, store, session_id)
+                ).run_once(),
             }
         )
 

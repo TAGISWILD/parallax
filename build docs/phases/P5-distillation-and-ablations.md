@@ -226,3 +226,12 @@ P5 only. Review the contract proposal before using these commands on a real stor
   [PR #13](https://github.com/TAGISWILD/parallax/pull/13), stacked on #12. GitHub CI
   runs the Linux/macOS/Windows matrix; inspect its current head checks before merge.
   M2 and scorecard gate results remain pending.
+
+- PR #13 review fixes: opaque P1 path tokens in edit targets or test scopes now
+  withhold the complete action, including category/count/result. End-to-end tests
+  use `apply_policy` and `build_draft` for excluded and out-of-root dependencies.
+  Admission and every worker policy reload resolve the job's registered source
+  worktree, never the invocation checkout. Tests invoke both CLI steps from a linked
+  worktree and change source exclusions before admission, while queued, at request
+  initiation, during response waiting and immediately before final staging. Missing
+  or replaced source worktrees and malformed policy files refuse processing.

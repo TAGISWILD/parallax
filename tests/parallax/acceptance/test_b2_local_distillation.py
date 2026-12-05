@@ -40,7 +40,7 @@ class Crashing(RecordingTransport):
         super().begin(payload,authorize)
         os._exit(9)
 with SqliteLedgerStore(Path(sys.argv[1])) as ledger:
-    Worker(JobStore(ledger),Crashing('fixture',b''),CapturePolicy).run_once()
+    Worker(JobStore(ledger),Crashing('fixture',b''),lambda _session: CapturePolicy()).run_once()
 """
 
 
@@ -87,12 +87,15 @@ def test_b2_withdrawal_during_initiated_request_from_another_process(capture: Ca
             assert result.returncode == 0, result.stderr
 
         transport = RecordingTransport("fixture", response, during=withdraw)
-        assert Worker(store, transport, CapturePolicy).run_once() == "suppressed_after_start"
+        assert (
+            Worker(store, transport, lambda _session: CapturePolicy()).run_once()
+            == "suppressed_after_start"
+        )
         assert len(transport.started) == 1
         assert not store.drafts()
         assert store.status()["queued_bytes"] == 0
         assert store.grant("fixture", CLASSES) == 2
-        assert Worker(store, transport, CapturePolicy).run_once() == "idle"
+        assert Worker(store, transport, lambda _session: CapturePolicy()).run_once() == "idle"
     finally:
         ledger.close()
 
@@ -103,7 +106,9 @@ def test_b2_timeout_after_external_commit_and_restart_is_ambiguous(capture: Capt
         result = child(CRASH_AFTER_START, ledger.root)
         assert result.returncode == 9, result.stderr
         transport = RecordingTransport("fixture", response)
-        assert Worker(store, transport, CapturePolicy).run_once() == "draft_staged"
+        assert (
+            Worker(store, transport, lambda _session: CapturePolicy()).run_once() == "draft_staged"
+        )
         assert len(transport.started) == 1
         assert store.status()["attempts"] == 2
         assert store.status()["possible_duplicate_attempts"] == 1

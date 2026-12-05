@@ -41,6 +41,12 @@ def minimise(cp: Checkpoint, classes: frozenset[str], policy: CapturePolicy) -> 
             EventKind.TURN_FAILED,
         }:
             continue
+        # P1 replaces excluded/out-of-root dependencies with opaque tokens.
+        # Their original paths cannot be rechecked: withhold the whole action,
+        # including its category, count and result, rather than infer permission.
+        dependencies = (action.target, action.test.scope if action.test else None)
+        if any("tok:" in value for value in dependencies if value is not None):
+            continue
         # Apply policy to the original block before projecting enums. Merely
         # removing a secret path would still expose its associated outcome/count.
         try:

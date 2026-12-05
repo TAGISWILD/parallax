@@ -23,7 +23,11 @@ results and outcome-category summaries, capture coverage and the admitted checkp
 ID. No prompt text, plans, file paths, command strings, transcript excerpts or
 transcript pointers are copied. Exclusion/secret checks run again before requests
 and before output storage; secret detection never grants authority. Excluded or
-secret-bearing actions lose their associated counts/results as whole blocks. The
+secret-bearing actions lose their associated counts/results as whole blocks. Opaque
+path tokens in edit targets or test scopes also withhold the entire action. Policy
+is loaded from each job's registered source worktree, regardless of where commands
+are invoked; missing/replaced worktrees and unreadable/malformed settings refuse
+processing. The
 worker re-derives the projection from immutable checkpoints at initiation and output
 storage; changed exclusion policy suppresses an old projection. It never reopens
 transcripts. Request and

@@ -16,7 +16,7 @@ from parallax.store.lock import FileLock
 
 class Worker:
     def __init__(
-        self, store: JobStore, transport: Transport, policy: Callable[[], CapturePolicy]
+        self, store: JobStore, transport: Transport, policy: Callable[[str], CapturePolicy]
     ) -> None:
         self.store, self.transport, self.policy = store, transport, policy
 
@@ -46,7 +46,7 @@ class Worker:
                 return "idle"
         store.require_capacity()
         try:
-            current_policy = self.policy()
+            current_policy = self.policy(str(job[3]))
             check_text(bytes(job[6]).decode(), current_policy)
             if not store.projection_matches(job, current_policy):
                 raise ValueError("source projection changed under current exclusions")
@@ -90,7 +90,7 @@ class Worker:
                 # Transport invokes immediately before first request bytes, after
                 # connecting. No SQL transaction is left open across the send.
                 try:
-                    current_policy = self.policy()
+                    current_policy = self.policy(str(job[3]))
                     check_text(bytes(job[6]).decode(), current_policy)
                     if not store.projection_matches(job, current_policy):
                         return False
@@ -112,7 +112,7 @@ class Worker:
         # Model response/body wait holds neither a transaction nor the boundary lock.
         try:
             raw = pending.finish()
-            clean = response(raw, {job[4]}, self.policy())
+            clean = response(raw, {job[4]}, self.policy(str(job[3])))
         except TransportError as exc:
             with store.boundary():
                 self._failure(job[0], attempt, exc.initiated)
@@ -123,7 +123,7 @@ class Worker:
             return "invalid_response"
         with store.boundary():
             try:
-                final_policy = self.policy()
+                final_policy = self.policy(str(job[3]))
                 clean = response(raw, {job[4]}, final_policy)
                 unchanged = store.projection_matches(job, final_policy)
             except (ValueError, OSError):

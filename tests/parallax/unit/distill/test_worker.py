@@ -103,7 +103,7 @@ def test_success_stays_quarantined_and_never_creates_approved_cards(world: Any) 
     w, s = world
     assert admit(w, s) == "queued"
     t = RecordingTransport("fixture", good(w))
-    assert Worker(s, t, CapturePolicy).run_once() == "draft_staged"
+    assert Worker(s, t, lambda _session: CapturePolicy()).run_once() == "draft_staged"
     assert len(t.started) == 1 and len(s.drafts()) == 1
     assert s.status()["queued_bytes"] == 0
     with s.ledger.read_connection() as c:
@@ -111,7 +111,7 @@ def test_success_stays_quarantined_and_never_creates_approved_cards(world: Any) 
     s.withdraw("fixture")
     assert s.drafts() == []
     assert s.grant("fixture", CLASSES) == 2
-    assert Worker(s, t, CapturePolicy).run_once() == "idle"
+    assert Worker(s, t, lambda _session: CapturePolicy()).run_once() == "idle"
     assert admit(w, s) == "already_processed"
 
 
@@ -133,7 +133,7 @@ def test_generation_fence_at_initiation_and_output(world: Any, change: str, when
         before=mutate if when == "before" else None,
         during=mutate if when == "during" else None,
     )
-    result = Worker(s, t, CapturePolicy).run_once()
+    result = Worker(s, t, lambda _session: CapturePolicy()).run_once()
     assert result == ("suppressed_before_start" if when == "before" else "suppressed_after_start")
     assert len(t.started) == (0 if when == "before" else 1)
     assert not s.drafts()
@@ -162,7 +162,7 @@ def test_expiry_after_downtime_is_purged_before_dispatch(
     assert admit(w, s) == "queued"
     fake_clock.advance(timedelta(hours=25))
     t = RecordingTransport("fixture", good(w))
-    assert Worker(s, t, CapturePolicy).run_once() == "idle"
+    assert Worker(s, t, lambda _session: CapturePolicy()).run_once() == "idle"
     assert not t.started and s.status()["queued_bytes"] == 0
 
 
@@ -170,7 +170,7 @@ def test_timeout_after_possible_external_commit_has_bounded_costed_retries(world
     w, s = world
     admit(w, s)
     t = RecordingTransport("fixture", b"", fail=True)
-    worker = Worker(s, t, CapturePolicy)
+    worker = Worker(s, t, lambda _session: CapturePolicy())
     assert worker.run_once() == "ambiguous"
     assert worker.run_once() == "ambiguous"
     assert worker.run_once() == "idle"
@@ -192,7 +192,7 @@ def test_restart_recovers_ambiguous_attempt_without_reviving_withdrawn_generatio
             (job_id, clock.now()),
         )
     t = RecordingTransport("fixture", good(w))
-    assert Worker(s, t, CapturePolicy).run_once() == "draft_staged"
+    assert Worker(s, t, lambda _session: CapturePolicy()).run_once() == "draft_staged"
     assert s.status()["possible_duplicate_attempts"] == 1
     s.withdraw("fixture")
     assert not s.drafts()
@@ -216,7 +216,7 @@ def test_invalid_model_output_never_becomes_a_draft(world: Any, kind: str) -> No
         data["proposed_conclusion"] = "password=private"
         raw = encode(data)
     t = RecordingTransport("fixture", raw)
-    assert Worker(s, t, CapturePolicy).run_once() == "invalid_response"
+    assert Worker(s, t, lambda _session: CapturePolicy()).run_once() == "invalid_response"
     assert not s.drafts()
 
 
@@ -241,7 +241,7 @@ def test_current_policy_is_reapplied_to_response_and_dispatch(world: Any) -> Non
     admit(w, s)
     policy = CapturePolicy(exclude_globs=("Investigate",))
     t = RecordingTransport("fixture", good(w))
-    assert Worker(s, t, lambda: policy).run_once() == "invalid_response"
+    assert Worker(s, t, lambda _session: policy).run_once() == "invalid_response"
     assert not s.drafts()
 
 
@@ -305,7 +305,7 @@ def test_real_loopback_http_no_proxy_and_no_transaction_across_body_wait(
             == "queued"
         )
         monkeypatch.setenv("HTTP_PROXY", "http://remote.invalid:9999")
-        assert Worker(s, transport, CapturePolicy).run_once() == "draft_staged"
+        assert Worker(s, transport, lambda _session: CapturePolicy()).run_once() == "draft_staged"
         assert requests[0]["stream"] is False
         assert len(s.drafts()) == 1
     finally:
@@ -341,7 +341,7 @@ def test_worker_lease_prevents_a_second_worker_stealing_an_initiated_job(world: 
     admit(w, s)
     transport = RecordingTransport("fixture", good(w))
     with FileLock(s.ledger.root / "distill-worker.lock", 100), pytest.raises(MigrationLockedError):
-        Worker(s, transport, CapturePolicy).run_once()
+        Worker(s, transport, lambda _session: CapturePolicy()).run_once()
     assert not transport.started
 
 
@@ -418,7 +418,7 @@ def test_exclusions_changed_after_admission_suppress_associated_source_metadata(
         before=change if when == "before" else None,
         during=change if when == "during" else None,
     )
-    result = Worker(s, transport, lambda: current[0]).run_once()
+    result = Worker(s, transport, lambda _session: current[0]).run_once()
     assert result in {"failed_before_start", "suppressed_after_start"}
     assert len(transport.started) == (0 if when == "before" else 1)
     assert not s.drafts()
@@ -456,7 +456,9 @@ def test_busy_authorization_does_not_send_or_count_an_ambiguous_retry(
 
     monkeypatch.setattr(s, "projection_matches", check)
     transport = RecordingTransport("fixture", good(w))
-    assert Worker(s, transport, CapturePolicy).run_once() == "failed_before_start"
+    assert (
+        Worker(s, transport, lambda _session: CapturePolicy()).run_once() == "failed_before_start"
+    )
     assert not transport.started and s.status()["possible_duplicate_attempts"] == 0
 
 
