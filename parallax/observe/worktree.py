@@ -277,6 +277,10 @@ def observe_worktree(
     head_end: str | None = None
     index_end: str | None = None
     scan = _Scan()
+    # The last attempt that scanned every entry (and its HEAD reads). When a retry
+    # runs out of budget we report that scan, labelled UNSTABLE, rather than a
+    # fragment of the interrupted retry.
+    complete: tuple[_Scan, str | None, str | None, str | None, str | None] | None = None
     stability = FsStability.UNSTABLE
     attempt = 0
     try:
@@ -301,6 +305,7 @@ def observe_worktree(
                 break
             head_end = _head(clock_, path)
             index_end = _index_fingerprint(clock_, path)
+            complete = (scan, head_start, head_end, index_start, index_end)
             if head_end == head_start and index_end == index_start and not scan.unstable:
                 stability = FsStability.STABLE
                 break
@@ -314,6 +319,8 @@ def observe_worktree(
         stability = FsStability.PARTIAL if attempt == 1 else FsStability.UNSTABLE
     except GitError:
         return _unavailable(worktree.worktree_id, started_at)
+    if stability is FsStability.UNSTABLE and complete is not None and complete[0] is not scan:
+        scan, head_start, head_end, index_start, index_end = complete
 
     index_fp = index_end if stability is FsStability.STABLE else None
     return WorktreeObservation(

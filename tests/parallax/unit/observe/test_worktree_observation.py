@@ -262,31 +262,31 @@ def test_paths_with_spaces_and_unicode(git_repo: GitRepo) -> None:
     assert entry.path == "dir with space/naïve file.txt"
 
 
-def test_budget_out_on_a_retry_is_unstable_not_partial(
+def test_retry_out_of_budget_mid_scan_keeps_last_complete_scan(
     git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for n in range(4):
+    """CI regression: a retry that runs out of budget before scanning any entry must
+    report the previous complete scan as UNSTABLE, not an empty fragment."""
+    for n in range(3):
         git_repo.write(f"r{n}.txt", str(n))
-    state = {"attempt": 0, "scanned": 0}
-    real_working = wt_mod._Observer.working
+    state = {"scanning": 0}
+    real_parse = wt_mod._parse_status
 
-    def counting(self: Any, *args: Any, **kwargs: Any) -> Any:
-        state["scanned"] += 1
-        return real_working(self, *args, **kwargs)
+    def parse(raw: bytes) -> Any:
+        state["scanning"] += 1  # the entry scan of attempt N starts right after this
+        return real_parse(raw)
 
     def move_index(attempt: int) -> None:
-        state["attempt"] = attempt
-        state["scanned"] = 0
         if attempt == 1:
             git_repo.write("moved.txt", "x")
             git_repo.git("add", "moved.txt")
 
-    monkeypatch.setattr(wt_mod._Observer, "working", counting)
+    monkeypatch.setattr(wt_mod, "_parse_status", parse)
     monkeypatch.setattr(
-        wt_mod._Clock,
-        "remaining",
-        lambda self: -1.0 if state["attempt"] >= 2 and state["scanned"] >= 1 else 10.0,
+        wt_mod._Clock, "remaining", lambda self: -1.0 if state["scanning"] >= 2 else 10.0
     )
     obs = observe(git_repo, on_scan=move_index)
     assert obs.stability is FsStability.UNSTABLE
-    assert obs.omitted_count > 0 and obs.working_fingerprint is None
+    assert {"r0.txt", "r1.txt", "r2.txt"} <= {e.path for e in obs.entries}
+    assert obs.omitted_count == 0  # the reported scan itself was complete
+    assert obs.working_fingerprint is None
