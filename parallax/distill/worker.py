@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from typing import Any
 
@@ -149,6 +150,11 @@ class Worker:
             ]
             if valid and total + len(clean) <= QUEUE_BYTES:
                 c.execute("INSERT INTO distill_draft VALUES (?,?,?)", (job[0], clean, clock.now()))
+                if store.ledger.contract_version >= 5:
+                    c.execute(
+                        "INSERT INTO distill_draft_projection VALUES (?,?)",
+                        (job[0], hashlib.sha256(bytes(job[6])).hexdigest()),
+                    )
                 state, outcome = "done", "accepted"
             else:
                 state, outcome = "discarded", "suppressed"

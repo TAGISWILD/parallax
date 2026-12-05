@@ -158,6 +158,32 @@ def drafts() -> None:
         emit({"schema_version": 1, "drafts": store.drafts()})
 
 
+@app.command("materialize")
+@safe
+def materialize(
+    ctx: typer.Context,
+    job: Annotated[str, typer.Option()],
+    author: Annotated[str, typer.Option()],
+) -> None:
+    """Create one quarantined CardStore draft; does not approve or release it."""
+    with jobs() as store:
+        with store.ledger.read_connection() as c:
+            source = c.execute(
+                "SELECT source_session_id FROM hosted_job WHERE job_id=?", (job,)
+            ).fetchone()
+        if source is None:
+            raise ValueError("unknown distillation job")
+        revision = store.materialize(job, author, policy(ctx, store, source[0]))
+        emit(
+            {
+                "schema_version": 1,
+                "card_id": revision.card_id,
+                "revision_id": revision.revision_id,
+                "state": "quarantined_draft",
+            }
+        )
+
+
 @app.command("suppress-source")
 @safe
 def suppress(session: Annotated[str, typer.Option()]) -> None:

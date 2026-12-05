@@ -33,7 +33,7 @@ from parallax.contracts.cards import (
     RevisionConflictError,
 )
 from parallax.contracts.records import Outcome
-from parallax.contracts.store import InvalidRecordError, NotFoundError
+from parallax.contracts.store import ConflictError, InvalidRecordError, NotFoundError
 from parallax.store.sqlite import SqliteLedgerStore
 
 REVISABLE = frozenset(
@@ -157,6 +157,117 @@ class SqliteCardStore:
             self._insert_revision(conn, revision, repo_id)
             return revision
 
+    def materialize_distilled(
+        self, job_id: str, author: str, expected_body: bytes, expected_projection_sha256: str
+    ) -> CardRevision:
+        if self.ledger.contract_version < 5:
+            raise InvalidRecordError("distilled materialization requires contract v5")
+        if not author.strip() or len(author) > 160 or any(ord(c) < 32 for c in author):
+            raise InvalidRecordError("materialization needs a bounded author identity")
+        with self.ledger.write_transaction() as conn:
+            row = conn.execute(
+                "SELECT j.*,d.body,p.sha256 FROM hosted_job j "
+                "JOIN distill_draft d USING(job_id) JOIN distill_draft_projection p USING(job_id) "
+                "WHERE j.job_id=?",
+                (job_id,),
+            ).fetchone()
+            if row is None or row[9] != "done":
+                raise InvalidRecordError("no verifiable staged proposal for this job")
+            if bytes(row[11]) != expected_body or row[12] != expected_projection_sha256:
+                raise ConflictError("the checked proposal or projection changed")
+            live = conn.execute(
+                "SELECT 1 FROM consent_generation g JOIN distill_source_generation s "
+                "ON s.session_id=? WHERE g.provider=? AND g.generation=? "
+                "AND g.withdrawn_at IS NULL AND s.suppressed=0 AND s.generation=?",
+                (row[3], row[1], row[2], row[5]),
+            ).fetchone()
+            if not live or row[8] <= clock.now():
+                raise InvalidRecordError("the proposal authority expired or was revoked")
+            prior = conn.execute(
+                "SELECT revision_id FROM distill_card_origin WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            if prior:
+                return self._revision(conn, prior[0])
+            if len(expected_body) > 8192:
+                raise InvalidRecordError("proposal exceeds the bounded response size")
+            data = json.loads(expected_body)
+            if (
+                not isinstance(data, dict)
+                or set(data)
+                != {"question", "proposed_conclusion", "rejected_options", "evidence_refs"}
+                or any(
+                    not isinstance(data[k], str) or not data[k].strip()
+                    for k in ("question", "proposed_conclusion")
+                )
+                or any(
+                    not isinstance(data[k], list) or not all(isinstance(v, str) for v in data[k])
+                    for k in ("rejected_options", "evidence_refs")
+                )
+                or not set(data["evidence_refs"]) <= {row[4]}
+            ):
+                raise InvalidRecordError("invalid staged proposal")
+            task_id, repo_id = conn.execute(
+                "SELECT s.task_id,t.repo_id FROM session s JOIN task t USING(task_id) WHERE s.session_id=?",
+                (row[3],),
+            ).fetchone()
+            now = clock.now()
+            revision = CardRevision(
+                ids.new_id(),
+                ids.new_id(),
+                1,
+                author,
+                CardSource.DISTILLED,
+                data["question"],
+                data["proposed_conclusion"],
+                EditorialState.DRAFT,
+                (),
+                (),
+                None,
+                None,
+                task_id,
+                now,
+            )
+            _validate(revision)
+            conn.execute("INSERT INTO card VALUES (?,?,?)", (revision.card_id, repo_id, now))
+            self._insert_revision(conn, revision, repo_id)
+            conn.execute(
+                "INSERT INTO card_quarantine VALUES (?,?,NULL,'distilled proposal: review required',?,NULL)",
+                (ids.new_id(), revision.card_id, now),
+            )
+            conn.execute(
+                "INSERT INTO distill_card_origin VALUES (?,?,?,?)",
+                (job_id, revision.card_id, revision.revision_id, now),
+            )
+            return revision
+
+    def _origin_filter(self) -> tuple[str, tuple[str, ...]]:
+        if self.ledger.contract_version < 5:
+            return "1", ()
+        return (
+            "NOT EXISTS (SELECT 1 FROM distill_card_origin o JOIN hosted_job j USING(job_id) "
+            "LEFT JOIN consent_generation g ON g.provider=j.provider AND g.generation=j.consent_generation "
+            "LEFT JOIN distill_source_generation s ON s.session_id=j.source_session_id "
+            "WHERE o.card_id=c.card_id AND (j.state!='done' OR j.expires_at<=? "
+            "OR g.provider IS NULL OR g.withdrawn_at IS NOT NULL OR s.session_id IS NULL "
+            "OR s.suppressed!=0 OR s.generation!=j.source_deletion_generation))",
+            (clock.now(),),
+        )
+
+    def _visible(self, conn: sqlite3.Connection, card_id: str) -> bool:
+        predicate, params = self._origin_filter()
+        return (
+            conn.execute(
+                f"SELECT 1 FROM card c WHERE c.card_id=? AND {predicate}",
+                (card_id, *params),
+            ).fetchone()
+            is not None
+        )
+
+    def _require_visible(self, conn: sqlite3.Connection, card_id: str) -> None:
+        if not self._visible(conn, card_id):
+            raise NotFoundError("card is unavailable or its source authority expired")
+
     def revise(self, card_id: str, expected_revision_no: int, **changes: Any) -> CardRevision:
         unknown = set(changes) - REVISABLE
         if unknown:
@@ -272,6 +383,7 @@ class SqliteCardStore:
 
     def revisions(self, card_id: str) -> list[CardRevision]:
         with self.ledger.read_connection() as conn:
+            self._require_visible(conn, card_id)
             rows = conn.execute(
                 f"SELECT {_REV_COLS} FROM card_revision WHERE card_id = ? ORDER BY revision_no",
                 (card_id,),
@@ -286,26 +398,29 @@ class SqliteCardStore:
 
     def cards(self, repo_id: str) -> list[str]:
         with self.ledger.read_connection() as conn:
+            predicate, params = self._origin_filter()
             rows = conn.execute(
-                "SELECT card_id FROM card WHERE repo_id = ? ORDER BY created_at, card_id",
-                (repo_id,),
+                f"SELECT c.card_id FROM card c WHERE c.repo_id = ? AND {predicate} ORDER BY c.created_at, c.card_id",
+                (repo_id, *params),
             ).fetchall()
         return [str(r[0]) for r in rows]
 
     def latest_revisions(self, repo_id: str) -> list[CardRevision]:
         with self.ledger.read_connection() as conn:
+            predicate, params = self._origin_filter()
             rows = conn.execute(
                 f"SELECT {', '.join('r.' + c.strip() for c in _REV_COLS.split(','))} "
                 "FROM card_revision r JOIN card c ON c.card_id = r.card_id "
-                "WHERE c.repo_id = ? AND r.revision_no = "
+                f"WHERE c.repo_id = ? AND {predicate} AND r.revision_no = "
                 "(SELECT MAX(revision_no) FROM card_revision WHERE card_id = r.card_id) "
                 "ORDER BY c.created_at, c.card_id",
-                (repo_id,),
+                (repo_id, *params),
             ).fetchall()
             return [self._hydrate(conn, row) for row in rows]
 
     def approvals(self, revision_id: str) -> list[str]:
         with self.ledger.read_connection() as conn:
+            self._revision(conn, revision_id)
             rows = conn.execute(
                 "SELECT approver FROM card_approval WHERE revision_id = ? ORDER BY approved_at",
                 (revision_id,),
@@ -315,6 +430,7 @@ class SqliteCardStore:
     def applicability(self, revision_id: str) -> ApplicabilityRecord | None:
         """The latest check of this exact revision, or ``None`` if never checked."""
         with self.ledger.read_connection() as conn:
+            self._revision(conn, revision_id)
             row = conn.execute(
                 "SELECT check_id, revision_id, observation_id, result, details_json, checked_at "
                 "FROM applicability_check WHERE revision_id = ? "
@@ -329,6 +445,7 @@ class SqliteCardStore:
 
     def active_quarantines(self, card_id: str) -> list[Quarantine]:
         with self.ledger.read_connection() as conn:
+            self._require_visible(conn, card_id)
             rows = conn.execute(
                 "SELECT quarantine_id, card_id, revision_id, reason, placed_at, lifted_at "
                 "FROM card_quarantine WHERE card_id = ? AND lifted_at IS NULL ORDER BY placed_at",
@@ -337,6 +454,9 @@ class SqliteCardStore:
         return [Quarantine(*r) for r in rows]
 
     def is_quarantined(self, revision: CardRevision) -> bool:
+        with self.ledger.read_connection() as conn:
+            if not self._visible(conn, revision.card_id):
+                return True
         return any(
             q.revision_id in (None, revision.revision_id)
             for q in self.active_quarantines(revision.card_id)
@@ -350,26 +470,29 @@ class SqliteCardStore:
         if not query:
             return []
         with self.ledger.read_connection() as conn:
+            predicate, params = self._origin_filter()
             rows = conn.execute(
                 "SELECT t.revision_id, bm25(card_text) FROM card_text t "
                 "JOIN card_revision r ON r.revision_id = t.revision_id "
                 "JOIN card c ON c.card_id = r.card_id "
-                "WHERE card_text MATCH ? AND c.repo_id = ? AND r.revision_no = "
+                f"WHERE card_text MATCH ? AND c.repo_id = ? AND {predicate} AND r.revision_no = "
                 "(SELECT MAX(revision_no) FROM card_revision WHERE card_id = r.card_id) "
                 "ORDER BY bm25(card_text), c.card_id LIMIT ? OFFSET ?",
-                (query, repo_id, limit, offset),
+                (query, repo_id, *params, limit, offset),
             ).fetchall()
         return [(str(r[0]), float(r[1])) for r in rows]
 
     def anchor_paths(self, repo_id: str) -> dict[str, set[str]]:
         """path -> card_ids whose latest revision anchors it (for overlap and frequency)."""
         with self.ledger.read_connection() as conn:
+            predicate, params = self._origin_filter()
             rows = conn.execute(
                 "SELECT a.path, r.card_id FROM anchor a "
                 "JOIN card_revision r ON r.revision_id = a.revision_id "
-                "WHERE a.repo_id = ? AND r.revision_no = "
+                "JOIN card c ON c.card_id=r.card_id "
+                f"WHERE a.repo_id = ? AND {predicate} AND r.revision_no = "
                 "(SELECT MAX(revision_no) FROM card_revision WHERE card_id = r.card_id)",
-                (repo_id,),
+                (repo_id, *params),
             ).fetchall()
         out: dict[str, set[str]] = {}
         for path, card_id in rows:
@@ -391,14 +514,15 @@ class SqliteCardStore:
 
     # ----------------------------------------------------------------- helpers
 
-    @staticmethod
-    def _repo_of(conn: sqlite3.Connection, card_id: str) -> str:
+    def _repo_of(self, conn: sqlite3.Connection, card_id: str) -> str:
+        self._require_visible(conn, card_id)
         row = conn.execute("SELECT repo_id FROM card WHERE card_id = ?", (card_id,)).fetchone()
         if row is None:
             raise NotFoundError(f"unknown card {card_id}")
         return str(row[0])
 
     def _latest(self, conn: sqlite3.Connection, card_id: str) -> CardRevision:
+        self._require_visible(conn, card_id)
         row = conn.execute(
             f"SELECT {_REV_COLS} FROM card_revision WHERE card_id = ? "
             "ORDER BY revision_no DESC LIMIT 1",
@@ -414,6 +538,7 @@ class SqliteCardStore:
         ).fetchone()
         if row is None:
             raise NotFoundError(f"unknown revision {revision_id}")
+        self._require_visible(conn, str(row[1]))
         return self._hydrate(conn, row)
 
     def _hydrate(self, conn: sqlite3.Connection, row: tuple[Any, ...]) -> CardRevision:

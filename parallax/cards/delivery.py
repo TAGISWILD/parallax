@@ -28,6 +28,7 @@ from parallax.cards.store import SqliteCardStore
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.cards import Applicability, CardRevision
 from parallax.contracts.records import WorktreeObservation
+from parallax.contracts.store import NotFoundError
 
 DELIVERY_POINTS = {"UserPromptSubmit": "prompt", "SessionStart": "session_start"}
 
@@ -94,11 +95,16 @@ def deliver(
     already = budget.delivered(ledger, attempt_id, destination)
     told = budget.noticed(ledger, attempt_id, destination)
     for revision_id in sorted(already - told):
-        delivered = store.revision(revision_id)
-        reason = _notice_reason(store, delivered, root, observation)
-        if reason is None:
-            continue
-        text = render_notice(delivered, reason)
+        try:
+            delivered = store.revision(revision_id)
+            reason = _notice_reason(store, delivered, root, observation)
+            if reason is None:
+                continue
+            text = render_notice(delivered, reason)
+        except NotFoundError:
+            # The historical receipt still spends its budget, but purged source
+            # text must not be rehydrated even to explain its withdrawal.
+            text = f"- correction: revision {revision_id[:8]} delivered earlier is no longer available; do not rely on it."
         tokens, name = budget.estimate_tokens(text, tokenizer)
         try:
             budget.record(

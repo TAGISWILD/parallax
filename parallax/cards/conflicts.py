@@ -143,7 +143,7 @@ def resolve(
         raise InvalidRecordError("this conflict is already resolved; a new one reopens it")
     if chosen_revision_id is not None and chosen_revision_id not in conflict.members:
         raise InvalidRecordError("the chosen revision is not a member of the conflict")
-    if scope_of(scope) != conflict.scope:
+    if scope != conflict.scope and scope_of(scope) != conflict.scope:
         raise InvalidRecordError("a resolution must name the conflict's scope")
     with store.ledger.write_transaction() as conn:
         conn.execute(
@@ -154,8 +154,21 @@ def resolve(
 
 def blocking_reason(store: SqliteCardStore, revision: CardRevision, repo_id: str) -> str | None:
     """Why conflicts suppress automatic reuse of ``revision`` (``None`` if they do not)."""
+    marked: set[str] = set()
+    if store.ledger.contract_version >= 5:
+        with store.ledger.read_connection() as conn:
+            rows = conn.execute(
+                "SELECT p.conflict_id,p.state FROM card_conflict_purge p "
+                "JOIN card_conflict_member m USING(conflict_id) "
+                "JOIN card_revision r ON r.revision_id=m.revision_id "
+                "WHERE p.state!='dissolved' AND r.card_id=?",
+                (revision.card_id,),
+            ).fetchall()
+        if any(state == "needs_review" for _, state in rows):
+            return "conflict requires review after source suppression"
+        marked = {str(conflict_id) for conflict_id, _ in rows}
     scope = scope_of(revision.question)
-    mine = [c for c in _load(store, repo_id) if c.scope == scope]
+    mine = [c for c in _load(store, repo_id) if c.scope == scope or c.conflict_id in marked]
     if not mine:
         return None
     last = mine[-1]

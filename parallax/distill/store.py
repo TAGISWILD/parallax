@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -11,6 +12,7 @@ from datetime import timedelta
 from typing import Any
 
 from parallax.contracts import clock, ids
+from parallax.contracts.cards import CardRevision
 from parallax.contracts.policy import CapturePolicy
 from parallax.distill.minimise import CLASSES, minimise
 from parallax.ops.doctor import MIN_FREE_BYTES
@@ -277,6 +279,40 @@ class JobStore:
                 for r in rows
                 if self.valid(c, r)
             ]
+
+    def materialize(self, job_id: str, author: str, policy: CapturePolicy) -> CardRevision:
+        """Explicit promotion to a quarantined CardStore draft; never auto-reuse."""
+        from parallax.cards.store import SqliteCardStore
+        from parallax.distill.minimise import response
+
+        self.require_capacity()
+        if self.ledger.contract_version < 5:
+            raise ValueError("materialization requires the reviewed contract v5")
+        with self.boundary():
+            with self.ledger.read_connection() as c:
+                row = c.execute(
+                    "SELECT j.source_session_id,j.checkpoint_id,g.payload_classes,d.body,p.sha256 "
+                    "FROM hosted_job j JOIN consent_generation g ON g.provider=j.provider "
+                    "AND g.generation=j.consent_generation JOIN distill_draft d USING(job_id) "
+                    "JOIN distill_draft_projection p USING(job_id) WHERE j.job_id=?",
+                    (job_id,),
+                ).fetchone()
+            if row is None:
+                raise ValueError("no verifiable staged proposal for this job")
+            checkpoint = next(
+                (cp for cp in self.ledger.checkpoints(row[0]) if cp.checkpoint_id == row[1]), None
+            )
+            if checkpoint is None:
+                raise ValueError("the source checkpoint is unavailable")
+            digest = hashlib.sha256(
+                minimise(checkpoint, frozenset(json.loads(row[2])), policy)
+            ).hexdigest()
+            if digest != row[4]:
+                raise ValueError("source exclusion policy changed the admitted projection")
+            body = bytes(row[3])
+            if response(body, {row[1]}, policy) != body:
+                raise ValueError("the checked staged proposal is not canonical")
+            return SqliteCardStore(self.ledger).materialize_distilled(job_id, author, body, digest)
 
     def status(self) -> dict[str, Any]:
         with self.ledger.read_connection() as c:
