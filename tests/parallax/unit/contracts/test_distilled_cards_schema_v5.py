@@ -351,3 +351,55 @@ def test_delivery_label_survives_content_purge(linked: Any) -> None:
         ledger, attempt, revision.revision_id, "fixture:prompt", "control", "notice", 5, "bound"
     )
     assert ledger.conn.execute("SELECT COUNT(*) FROM card_delivery_reference").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("offset_ms", [0, 1])
+def test_origin_insert_at_or_after_expiry_rolls_back_card_content(
+    tmp_path: Path, offset_ms: int
+) -> None:
+    with SqliteLedgerStore(tmp_path / "store") as ledger:
+        w = make_world(ledger)
+        cp = w.selection.selected_checkpoint
+        session = ledger.session(cp.session_id)
+        repo = ledger.task(session.task_id).repo_id
+        expires = clock.format_time(clock.parse_time(clock.now()) + timedelta(hours=1))
+        receipt = clock.format_time(clock.parse_time(expires) + timedelta(milliseconds=offset_ms))
+        with ledger.write_transaction() as c:
+            c.execute(
+                "INSERT INTO consent_generation VALUES ('fixture',1,?,NULL,'[]')", (clock.now(),)
+            )
+            c.execute("INSERT INTO distill_source_generation VALUES (?,0,0)", (cp.session_id,))
+            c.execute(
+                "INSERT INTO hosted_job VALUES ('late-job','fixture',1,?,?,0,?,?,?,'done',1)",
+                (cp.session_id, cp.checkpoint_id, b"", clock.now(), expires),
+            )
+            c.execute(
+                "INSERT INTO dispatch_attempt VALUES ('late-attempt','late-job',?,?,'accepted',2,2,0)",
+                (clock.now(), clock.now()),
+            )
+            c.execute("INSERT INTO distill_draft VALUES ('late-job',?,?)", (b"{}", clock.now()))
+            c.execute("INSERT INTO distill_draft_projection VALUES ('late-job',?)", ("a" * 64,))
+        with pytest.raises(ConflictError), ledger.write_transaction() as c:
+            c.execute("INSERT INTO card VALUES ('late-card',?,?)", (repo, clock.now()))
+            c.execute(
+                "INSERT INTO card_revision VALUES ('late-revision','late-card',1,'author','distilled','late canary',NULL,'draft',NULL,NULL,?,?)",
+                (session.task_id, clock.now()),
+            )
+            c.execute("INSERT INTO card_text VALUES ('late-revision','late canary','','')")
+            c.execute(
+                "INSERT INTO card_quarantine VALUES ('q','late-card',NULL,'review',?,NULL)",
+                (clock.now(),),
+            )
+            c.execute(
+                "INSERT INTO distill_card_origin VALUES ('late-job','late-card','late-revision',?)",
+                (receipt,),
+            )
+        for table in (
+            "card",
+            "card_revision",
+            "card_text",
+            "card_quarantine",
+            "distill_card_origin",
+        ):
+            assert ledger.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+        assert ledger.conn.execute("PRAGMA foreign_key_check").fetchall() == []
