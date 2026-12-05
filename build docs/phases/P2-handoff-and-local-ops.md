@@ -6,7 +6,7 @@
 | **Wave** | 1 (weeks 1 to 3); optional A2 slices after M1 |
 | **v5 stage** | A, handoff half; A2 (optional) |
 | **Branch prefix** | `p2/` |
-| **Status** | Not started |
+| **Status** | In progress — S01 integration uses proposed contract v2; contract and feature reviews pending |
 
 ## Goal
 
@@ -38,7 +38,7 @@ The MVP is **descriptive**: it explains observed state and never claims to resto
 
 ## Slices
 
-### S01 · Selection and takeover service  [ ]
+### S01 · Selection and takeover service  [x]
 
 - `handoff/resume.py`:
   - `select(task_id, checkpoint_id=None) -> Selection` shows: source session, latest checkpoint (the source tip), the chosen checkpoint, holder generation, and post-handoff activity from older sessions.
@@ -157,6 +157,20 @@ Cards and card delivery (P4); anything networked (P6); global cross-machine owne
 ## Notes for the next slice
 
 <!-- Each PR appends one or two lines here. -->
+
+- S01 (5 Dec 2026): `ResumeService` is implemented against the proposed contract v2 in `contracts/atomic-checkpoint-ownership`. The merged v1 baseline is not sufficient to close the different-holder checkpoint race. Do not merge this feature before the separately reviewed contract dependency.
+- S02 must distinguish commit-time ownership from filesystem authorship. New attributed checkpoints can be classified without wall clocks; legacy rows with NULL ownership remain uncertain. SQLite implementation and multi-process qualification remain S07; no milestone gate is claimed by these in-memory tests.
+
+### S01 review corrections and consumer requirements
+
+- Every selection records the observed task pointer, holder identity, holder-session tip and generation separately from the chosen source. `take_over` submits `expected_current_checkpoint_id` in addition to source-tip and generation expectations. The proposed store checks all three under its atomic lock, including explicit historical selections. Re-reading the pointer before mutation would not be an adequate substitute.
+- A pointer mismatch returns `current_checkpoint_changed`, changes no state and sets `fresh_selection_required=True`. The caller must start selection again. The earlier `requires_checkpoint_choice` workaround has been removed: reselecting an explicit historical ID could not close the subsequent race.
+- Selecting the holder's observed current checkpoint pins its source-tip expectation to that checkpoint, even when the ID was explicit. Source advancement during the read cannot silently turn a current selection into a historical one.
+- A tip-advanced refresh never adopts a new holder generation. It also cannot silently adopt a different holder's advanced pointer. A source-holder advance can offer an explicitly reviewed older/latest choice. No store mutation is retried automatically.
+- Consumers must honor `fresh_selection_required`, show `holder_tip` (the holder's latest checkpoint in its current tenure only; `None` until it commits after reacquiring) beside source provenance, and check `source_tip_is_late` / `source_tip_is_uncertain` before labeling the source tip. `source_tip_is_late` means post-handoff non-holder capture; it does not prove when an action ran or who authored a file edit.
+- Proposed v2 checkpoints record `holder_generation_at_commit` and `holder_session_id_at_commit` from the task inside the append transaction. A non-holder checkpoint is post-handoff activity only if its session held an earlier generation. Capture by a session that never held (for example a successor before its takeover) goes to `other_non_holder_activity`, not late. If no checkpoint names the generation-0 holder (legacy history), such captures stay uncertain. Normal holder work remains normal across reacquisition, clock steps, and the A→B→C chain. Legacy/imported records without attribution stay uncertain; never reconstruct ownership from timestamps or session sort order.
+- A refresh read failure preserves the original failed store result and returns `refresh_error`, with fresh selection required. Missing active/explicit checkpoints produce `NotFoundError`. Classification no longer depends on retained handoff-tip records, so pruning an irrelevant old tip does not prevent an otherwise valid current selection.
+- Contract proposal: `/Users/mrtag08/Projects/parallax-contracts-v2`, branch `contracts/atomic-checkpoint-ownership`. This S01 worktree includes matching dependency files for integration testing only. Keep the contract changes in their own review, obtain all three owners' approval, merge them first, then base the S01 feature change on that result. No approval or merge is implied by local green checks.
 
 ## Kickoff prompt (first session of P2)
 
