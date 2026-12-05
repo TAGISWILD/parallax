@@ -700,11 +700,17 @@ class UnderstandingService:
     ) -> dict[str, Any]:
         from parallax.understanding.change_impact import continuation_impact
 
+        globs = load_policy(self.cwd).exclude_globs
+        if record is not None:
+            try:
+                globs = (*self._source_globs(self.ledger.session(record.session_id)), *globs)
+            except Exception:
+                return {"status": "unavailable", "reason": "source_policy_unavailable"}
         return continuation_impact(
             self.cwd,
             None if record is None else record.observed_head,
             approval,
-            load_policy(self.cwd).exclude_globs,
+            globs,
             self.ledger.root.resolve() / "delivery" / "receipts.jsonl",
             budget=min(4000, max(0, budget // 4)),
         )

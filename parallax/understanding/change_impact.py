@@ -1,4 +1,4 @@
-"""Optional PRISM comparison against the predecessor's saved commit.
+"""Parallax-owned comparison against the predecessor's saved commit.
 
 Never refreshes the index or fetches Git objects. Results are advisory and pass
 through the same approval, exclusion, framing and output budget as understanding.
@@ -28,31 +28,25 @@ def continuation_impact(
     if Field.UNDERSTANDING not in approval.fields:
         return {"status": "withheld", "reason": "not_approved_for_destination"}
     try:
-        from prism.navigator.changed_impact import changed_impact
-        from prism.navigator.store import IndexStore
-    except ImportError:
-        return {"status": "unavailable", "reason": "prism_not_installed"}
-    try:
-        store = IndexStore.open(workspace)
-        try:
-            result = changed_impact(store, 600, base_commit=base_commit)
-        finally:
-            store.close()
-    except TypeError:
-        return {"status": "unavailable", "reason": "prism_saved_base_api_required"}
+        from parallax.capture import identity
+        from parallax.context.impact import compare
+        from parallax.context.repository import index_path
+        from parallax.store.sqlite import SqliteLedgerStore
+
+        with SqliteLedgerStore() as ledger:
+            reg = identity.resolve(workspace, ledger, refresh=False)
+            if reg is None:
+                return {"status": "unavailable", "reason": "workspace_not_registered"}
+            path = index_path(ledger.root, reg.worktree.worktree_id)
+        result = compare(workspace, base_commit, path, exclude_globs)
     except Exception:
-        # Do not leak exception text containing excluded paths or local secrets.
-        return {
-            "status": "unavailable",
-            "reason": "index_or_saved_commit_unavailable",
-            "next": "Check PRISM index and local saved commit availability; no scan was run.",
-        }
+        return {"status": "unavailable", "reason": "repository_or_saved_commit_unavailable"}
     blocks = [
         DeliveryBlock(
             Field.UNDERSTANDING,
-            "PRISM advisory change impact since saved commit "
+            "Parallax advisory change impact since saved commit "
             + result["base_commit"]
-            + ". Tracked files only; callers and tests come from the existing index and may be stale. "
+            + ". Tracked and untracked files; callers and tests come from the local Python/JS/TS index and may be stale. "
             "Suggested tests have not been run. No fresh scan or Git fetch was performed.",
         )
     ]
@@ -78,6 +72,7 @@ def continuation_impact(
         return {"status": "unavailable", "reason": "impact_delivery_unavailable"}
     return {
         "status": "available" if delivered.payload else "withheld",
+        "limited": result["limited"],
         "text": delivered.output or None,
         "notice": "Policy and budget may omit items; this is not a complete change inventory.",
     }

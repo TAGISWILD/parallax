@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 
 from parallax import __version__
+from parallax.context.cli import app as context_app
 from parallax.contracts.store import StoreError
 from parallax.distill.cli import app as distill_app
 from parallax.flags import FlagError, load_flags
@@ -47,6 +48,7 @@ app.add_typer(note_app, name="note")
 
 app.add_typer(distill_app, name="distill")
 app.add_typer(understanding_app, name="understanding")
+app.add_typer(context_app, name="context")
 out = Console(markup=False, highlight=False)
 err = Console(stderr=True, markup=False, highlight=False)
 P = ParamSpec("P")
@@ -547,7 +549,13 @@ def setup_command(
     no_instructions: Annotated[
         bool, typer.Option("--no-instructions", help="Leave AGENTS.md / CLAUDE.md alone.")
     ] = False,
-    no_prism: Annotated[bool, typer.Option("--no-prism", help="Skip PRISM indexing.")] = False,
+    no_context: Annotated[
+        bool, typer.Option("--no-context", help="Skip native repository indexing.")
+    ] = False,
+    no_prism: Annotated[
+        bool,
+        typer.Option("--no-prism", help="Deprecated compatibility flag; PRISM is never invoked."),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
 ) -> None:
     """Connect Parallax to every coding app on this computer, in one step.
@@ -568,7 +576,7 @@ def setup_command(
         apps=wanted,
         share=not no_share,
         instructions=not no_instructions,
-        prism=not no_prism,
+        context=not no_context,
         replace_existing=replace_existing,
     )
     env = Env(home=Path.home(), python=sys.executable)

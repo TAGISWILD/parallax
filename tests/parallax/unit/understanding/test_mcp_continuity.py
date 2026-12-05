@@ -336,11 +336,10 @@ def test_setup_consent_lets_a_new_app_version_continue(repo: Path) -> None:
     ]
 
 
-def test_real_prism_impact_follows_the_saved_commit(
+def test_native_impact_follows_the_saved_commit(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    pytest.importorskip("prism.lifecycle")
-    from prism.lifecycle import apply_init, plan_init, scan
+    from parallax.context.repository import build, index_path
 
     monkeypatch.setenv("PRISM_CONFIG_HOME", str(tmp_path / "prism-config"))
     source = GitRepo(repo)
@@ -356,9 +355,11 @@ def test_real_prism_impact_follows_the_saved_commit(
     source.git("add", ".")
     source.git("commit", "--no-gpg-sign", "-qm", "baseline for continuation impact")
     base = source.git("rev-parse", "HEAD")
-    apply_init(plan_init(repo))
-    scan(repo)
-    manifest = repo / ".aicontext/manifest.json"
+    with SqliteLedgerStore() as ledger:
+        reg = identity.resolve(repo, ledger, refresh=False)
+        assert reg is not None
+        manifest = index_path(ledger.root, reg.worktree.worktree_id)
+        build(repo, manifest, ())
     before = manifest.read_bytes()
     claude = App(repo, "claude-code", "2.1.330")
     _first_save(claude)
