@@ -34,6 +34,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(4, "004_jobs.sql"),
     Migration(5, "005_distilled_cards.sql"),
     Migration(6, "006_working_notes.sql"),
+    Migration(7, "007_understanding.sql"),
+    Migration(8, "008_transcripts.sql"),
+    Migration(9, "009_transcript_integrity.sql"),
 )
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
@@ -101,6 +104,29 @@ def check_writable(store_version: int, code_version: int) -> None:
         )
 
 
+def _check_lineage(conn: sqlite3.Connection, version: int, migrations: Sequence[Migration]) -> None:
+    """The two experimental v6 layouts are not interchangeable just by number."""
+    if not any(m.name == "006_working_notes.sql" for m in migrations):
+        return
+    required = {6: "working_note", 7: "understanding_revision", 8: "transcript_source"}
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for at, table in required.items():
+        if version >= at and table not in tables:
+            raise IncompatibleStoreError(
+                "incompatible experimental migration lineage; preserve this store and "
+                "use its original client until an explicit conversion is reviewed"
+            )
+    if version >= 8:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(transcript_source)")}
+        if "start_line" not in columns:
+            raise IncompatibleStoreError("transcript store has no task capture boundary")
+
+    if version >= 9:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(transcript_source)")}
+        if not {"file_identity", "prefix_bytes", "prefix_sha256"} <= columns:
+            raise IncompatibleStoreError("transcript store has no source integrity fields")
+
+
 def migrate(
     conn: sqlite3.Connection,
     lock_path: Path,
@@ -113,6 +139,7 @@ def migrate(
     target = _check_sequence(migrations)
     current = read_version(conn)
     check_writable(current, target)
+    _check_lineage(conn, current, migrations)
     if current == target:
         return MigrationResult(read_store_id(conn), current, current)
 
@@ -121,10 +148,12 @@ def migrate(
         try:
             start = read_version(conn)  # another process may have migrated meanwhile
             check_writable(start, target)
+            _check_lineage(conn, start, migrations)
             for migration in migrations:
                 if start < migration.version <= target:
                     for statement in split_statements(loader(migration.name)):
                         conn.execute(statement)
+            _check_lineage(conn, target, migrations)
             now = clock.now()
             conn.execute(
                 "INSERT INTO schema_meta(key, value) VALUES ('contract_version', ?) "

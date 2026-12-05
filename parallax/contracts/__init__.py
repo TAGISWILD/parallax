@@ -3,6 +3,6 @@ three owners and a ``CONTRACT_VERSION`` bump with a migration (01-contracts §1)
 
 from __future__ import annotations
 
-CONTRACT_VERSION = 6
+CONTRACT_VERSION = 9
 
 __all__ = ["CONTRACT_VERSION"]

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from parallax import cli
+from parallax.contracts import CONTRACT_VERSION
 from parallax.flags import FlagError, is_enabled, load_flags
 
 
@@ -96,7 +97,7 @@ def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main(["--version"])
     assert exc.value.code == 0
-    assert "contract v6" in capsys.readouterr().out
+    assert f"contract v{CONTRACT_VERSION}" in capsys.readouterr().out
 
 
 def test_flags_import_stays_light() -> None:

@@ -1,0 +1,19 @@
+{
+ "goal": "Fix intermittent 500s from /api/orders after the pagination change",
+ "summary": "The 500s come from a None cursor reaching decode_cursor() when the client omits ?cursor on page 1. Pagination itself is fine.",
+ "claims": [
+  {"text": "decode_cursor() raises TypeError when cursor is None", "status": "finding",
+   "evidence": [{"kind": "path", "ref": "src/orders/pagination.py"},
+                {"kind": "test", "ref": "tests/test_pagination.py::test_first_page_without_cursor failed"}]},
+  {"text": "Only first-page requests are affected", "status": "hypothesis",
+   "evidence": [{"kind": "note", "ref": "all 12 failing log lines have no cursor parameter"}]}
+ ],
+ "approach": {"text": "Treat a missing cursor as the first page inside decode_cursor()",
+              "rationale": "Keeps the public API unchanged and fixes every caller at once"},
+ "rejected": [{"text": "Make cursor a required query parameter", "reason": "Breaks existing mobile clients that never send it"}],
+ "uncertainties": ["Whether the admin export endpoint also calls decode_cursor() with None"],
+ "failed_attempts": [],
+ "next_action": "Add the None guard in decode_cursor() and a regression test",
+ "next_verification": "Run tests/test_pagination.py and grep for other decode_cursor() callers",
+ "declared_coverage": "whole_task"
+}

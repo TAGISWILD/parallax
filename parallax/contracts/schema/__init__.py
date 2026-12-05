@@ -11,6 +11,9 @@ SCHEMA_FILES: tuple[str, ...] = (
     "004_jobs.sql",
     "005_distilled_cards.sql",
     "006_working_notes.sql",
+    "007_understanding.sql",
+    "008_transcripts.sql",
+    "009_transcript_integrity.sql",
 )
 
 
