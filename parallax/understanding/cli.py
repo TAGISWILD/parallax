@@ -10,7 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
@@ -30,11 +30,16 @@ def _emit(data: object) -> None:
 
 @app.command("approve")
 def approve(
-    adapter: Annotated[str, typer.Option(help="claude_code, codex or antigravity")],
-    provider: Annotated[str, typer.Option(help="anthropic, openai or google")],
-    version: Annotated[str, typer.Option(help="The app's MCP client version")],
+    adapter: Annotated[
+        str, typer.Option(help="Destination adapter, e.g. codex, claude_code or tandem")
+    ],
+    provider: Annotated[
+        str, typer.Option(help="Destination provider, e.g. openai, anthropic or local")
+    ],
+    version: Annotated[str, typer.Option(help="The app's client version")],
+    point: Annotated[Literal["mcp", "http"], typer.Option(help="Exact delivery boundary")] = "mcp",
 ) -> None:
-    """Approve sharing understanding with one app version over MCP (private config)."""
+    """Approve understanding for one exact app, version and delivery boundary."""
     from parallax.handoff.delivery import Destination, Field
     from parallax.store.paths import ensure_store_root
     from parallax.understanding.service import grant_approval
@@ -42,7 +47,7 @@ def approve(
     root = ensure_store_root(None)
     path = grant_approval(
         root.resolve(),
-        Destination(adapter, provider, "mcp", version),
+        Destination(adapter, provider, point, version),
         frozenset({Field.UNDERSTANDING}),
     )
     _emit({"approved": True, "file": str(path), "adapter": adapter, "version": version})

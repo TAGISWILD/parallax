@@ -664,5 +664,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+@app.command("serve-control")
+def serve_control(
+    ctx: typer.Context, port: Annotated[int, typer.Option(min=1, max=65535)] = 8765
+) -> None:
+    """Serve a fixed worktree on loopback using PARALLAX_CONTROL_TOKEN (private backend)."""
+    from parallax.control.server import serve
+    from parallax.store.paths import store_root
+
+    serve(Path(ctx.find_root().obj), store_root(), port)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
