@@ -133,8 +133,8 @@ def compare(
     }
 
     def precision(ps: Sequence[Pair]) -> float:
-        total = sum(a["delivered"] for a, _ in ps)
-        return sum(a["relevant"] for a, _ in ps) / total if total else 0.0
+        total = sum(int(a["delivered"]) for a, _ in ps)
+        return sum(int(a["relevant"]) for a, _ in ps) / total if total else 0.0
 
     gates["precision"] = lower("precision", pairs, precision) >= CARD["relevance_precision"]
     exposed = [a for a, _ in pairs if a["delivered"]]

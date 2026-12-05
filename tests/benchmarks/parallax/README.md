@@ -20,6 +20,8 @@ python tests/benchmarks/parallax/run.py review plan.json measurements.json > bli
 python tests/benchmarks/parallax/run.py score plan.json measurements.json reviews.json > report.json
 ```
 
+For Stage B, add `--workload workload.json` to the plan command. Supply a separate JSON record with `overlap` as a number from 0 to 1 and `source` identifying the target workload, measurement window, and sampling method. Freeze that estimate before running held-out attempts. The plan and report retain the measured weight, its source, and the input SHA-256 digest. Task-level overlap flags still define the comparison groups.
+
 `arm` verifies the task-inventory digest and the actual checkout commit, then emits the successor input. For the human template, product handoff, documentation and retrieval arms, pass the prepared text file with `--artifact`. The prompt-plus-diff arm reads the index and working tree separately. The operator runs the selected agent in the prepared environment and captures usage and verification evidence.
 
 Execute attempts in plan order. Each measurement is a JSON object in an array, keyed by the attempt's opaque `id`, with the observed starting `commit`, `status` (`ok`, `failed`, or `timeout`), `uncached_input`, `cached_input`, `output`, `distillation`, `first_correct_tokens`, `manual_correction_s`, `publication_review_s`, `local_cpu_s`, `wall_s` and `turns`. Keep token categories disjoint; record added distillation separately. Supply arm-neutral `review_evidence` containing timed actions, verification output and opaque decision references. Remove arm and product names from evidence before export.

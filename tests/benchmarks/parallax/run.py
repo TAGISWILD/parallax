@@ -164,6 +164,22 @@ def finite_number(value: Any) -> bool:
     return type(value) in (float, int) and math.isfinite(value) and value >= 0
 
 
+def workload_overlap(workload: Any) -> float:
+    if not isinstance(workload, dict):
+        raise ValueError("Stage B requires a separate workload estimate")
+    overlap = workload.get("overlap")
+    source = workload.get("source")
+    if (
+        not isinstance(overlap, (float, int))
+        or isinstance(overlap, bool)
+        or not 0 <= overlap <= 1
+        or not isinstance(source, str)
+        or not source.strip()
+    ):
+        raise ValueError("workload estimate requires overlap in [0, 1] and a measurement source")
+    return float(overlap)
+
+
 def collect(plan: Row, measurements: list[Row]) -> dict[str, Row]:
     runs = plan["runs"]
     by_id = indexed(measurements, {r["id"] for r in runs})
@@ -183,6 +199,8 @@ def collect(plan: Row, measurements: list[Row]) -> dict[str, Row]:
 
 
 def evaluate(plan: Row, measurements: list[Row], reviews: list[Row]) -> Row:
+    workload = plan.get("workload")
+    overlap = workload_overlap(workload) if plan["stage"] == "B" else 0.0
     results = collect(plan, measurements)
     labels = indexed(reviews, set(results))
     rows = []
@@ -226,14 +244,12 @@ def evaluate(plan: Row, measurements: list[Row], reviews: list[Row]) -> Row:
             ]
             key = f"{cache}/{baseline}"
             evidence[key] = {}
-            gates[key] = compare(
-                pairs, plan["stage"], plan["natural_overlap"], evidence=evidence[key]
-            )
+            gates[key] = compare(pairs, plan["stage"], overlap, evidence=evidence[key])
     return {
         "scorecard": plan["scorecard"],
         "checks": gates,
         "estimates": evidence,
-        "natural_overlap": plan["natural_overlap"],
+        "workload": workload,
         "tasks_digest": plan.get("tasks_digest"),
         "passes_statistical_checks": all(all(check.values()) for check in gates.values()),
         "attempts": len(rows),
@@ -248,6 +264,7 @@ def main() -> None:
     p.add_argument("tasks", type=Path)
     p.add_argument("stage", choices=ARMS)
     p.add_argument("split", choices=["development", "heldout"])
+    p.add_argument("--workload", type=Path, help="frozen overlap estimate required for Stage B")
     p = subs.add_parser("usage", help="convert the JSON output of PRISM agent_measure")
     p.add_argument("summary", type=Path)
     p = subs.add_parser("arm", help="render a planned arm in its paired checkout")
@@ -265,6 +282,19 @@ def main() -> None:
     args = parser.parse_args()
     card_digest = digest(Path(__file__).with_name("scorecard.toml"))
     if args.command == "plan":
+        workload = None
+        if args.stage == "B":
+            if args.workload is None:
+                parser.error("Stage B requires --workload")
+            raw_workload = args.workload.read_bytes()
+            estimate = json.loads(raw_workload.decode("utf-8-sig"))
+            workload = {
+                "overlap": workload_overlap(estimate),
+                "source": estimate["source"].strip(),
+                "sha256": hashlib.sha256(raw_workload).hexdigest(),
+            }
+        elif args.workload is not None:
+            parser.error("--workload is only used for Stage B")
         tasks = json.loads(args.tasks.read_text(encoding="utf-8-sig"))
         runs = schedule(tasks, args.stage, args.split)
         output: Any = {
@@ -272,7 +302,7 @@ def main() -> None:
             "split": args.split,
             "tasks_digest": digest(args.tasks),
             "scorecard": card_digest,
-            "natural_overlap": sum(t["overlap"] for t in tasks) / len(tasks),
+            "workload": workload,
             "runs": runs,
         }
     elif args.command == "usage":

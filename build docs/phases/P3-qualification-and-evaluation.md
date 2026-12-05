@@ -97,6 +97,7 @@ Extend the existing campaign tooling in `tests/benchmarks/parallax/`:
 - `tests/parallax/acceptance/registry.toml`: every v5 §11 scenario → owning phase → test file → milestone.
 - A pytest plugin or CI step that fails a milestone job when a required scenario has no test, is skipped or is `xfail`.
 - CI jobs: `parallax-unit` (every PR), `parallax-acceptance-m1` / `-m2` / `-m3` (run on PRs touching those phases and nightly).
+- M1 is active in CI. Enable each later job when its required suite is present. The registry and command retain strict checks for every milestone.
 
 ### S08 · Run M1  [ ]
 

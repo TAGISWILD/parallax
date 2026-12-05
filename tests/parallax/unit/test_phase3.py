@@ -10,7 +10,15 @@ import pytest
 from parallax.adapters import registry
 from tests.benchmarks.parallax.gate import ROOT
 from tests.benchmarks.parallax.gate import registry as scenarios_from_registry
-from tests.benchmarks.parallax.run import METRICS, collect, evaluate, prepare_arm, schedule, usage
+from tests.benchmarks.parallax.run import (
+    METRICS,
+    collect,
+    evaluate,
+    prepare_arm,
+    schedule,
+    usage,
+    workload_overlap,
+)
 from tests.benchmarks.parallax.scoring import Row
 from tests.parallax.fixtures import replay
 from tests.parallax.gitrepo import GitRepo
@@ -112,7 +120,7 @@ def test_paired_campaign_validation() -> None:
     runs = schedule(tasks, "A", "heldout")
     assert len(runs) == 8 * 3 * 3 * 2
     assert len({r["id"] for r in runs}) == len(runs)
-    plan: Row = dict(runs=runs, stage="A", scorecard="test", natural_overlap=0.5)
+    plan: Row = dict(runs=runs, stage="A", scorecard="test")
     metrics = [
         dict.fromkeys(METRICS, 1)
         | dict(
@@ -127,7 +135,47 @@ def test_paired_campaign_validation() -> None:
         for r in runs
     ]
     result = evaluate(plan, metrics, reviews)
+    assert result["workload"] is None
+    with pytest.raises(ValueError, match="separate workload estimate"):
+        evaluate({**plan, "stage": "B", "natural_overlap": 0.5}, metrics, reviews)
+
+    retrieval_runs = schedule(tasks, "B", "heldout")
+    workload = {"overlap": 0.1, "source": "workload survey", "sha256": "a" * 64}
+    retrieval_plan = {**plan, "stage": "B", "runs": retrieval_runs, "workload": workload}
+    retrieval_metrics = []
+    for run, measurement in zip(retrieval_runs, metrics, strict=True):
+        cost = 100
+        if run["arm"] == "retrieval":
+            cost = 80 if run["overlap"] else 109
+        retrieval_metrics.append(
+            dict(
+                measurement,
+                id=run["id"],
+                uncached_input=cost,
+                cached_input=0,
+                output=0,
+                distillation=0,
+            )
+        )
+    retrieval_reviews = [
+        {**review, "id": r["id"]} for r, review in zip(retrieval_runs, reviews, strict=True)
+    ]
+    report = evaluate(retrieval_plan, retrieval_metrics, retrieval_reviews)
+    assert report["workload"] == workload
+    assert report["estimates"]["cold/no_retrieval"]["weighted"]["estimate"] == pytest.approx(-0.061)
     assert len(result["checks"]) == 4 and not result["passes_statistical_checks"]
     tasks[0]["family"] = tasks[1]["family"]
     with pytest.raises(ValueError, match="family"):
         schedule(tasks, "A", "heldout")
+
+
+@pytest.mark.parametrize("overlap", [True, -0.1, 1.1, "0.1", float("nan")])
+def test_rejects_invalid_workload_overlap(overlap: object) -> None:
+    with pytest.raises(ValueError, match="measurement source"):
+        workload_overlap({"overlap": overlap, "source": "workload survey"})
+
+
+def test_workload_requires_measured_source() -> None:
+    assert workload_overlap({"overlap": 0.1, "source": "workload survey"}) == 0.1
+    with pytest.raises(ValueError, match="measurement source"):
+        workload_overlap({"overlap": 0.1, "source": " "})
