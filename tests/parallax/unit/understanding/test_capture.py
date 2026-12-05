@@ -247,7 +247,7 @@ def test_successor_continues_from_captured_thinking_after_a_crash(
     found = codex.call("parallax_reasoning_search", query="TypeError")
     texts = [e["text"] for e in found["entries"]]
     assert (
-        any("1 failed: TypeError" in t for t in texts)
+        any("int(None) raises TypeError" in t for t in texts)
         and found["entries"][0]["adapter"] == "claude_code"
     )
 
@@ -596,3 +596,95 @@ def test_v8_imported_rows_are_preserved_but_not_delivered_after_upgrade(
         assert (
             ledger.conn.execute("SELECT file_identity FROM transcript_source").fetchone()[0] is None
         )
+
+
+@pytest.mark.parametrize("adapter", ["claude", "codex"])
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("excluded", [False, True])
+def test_raw_tool_payloads_never_enter_storage_or_delivery(
+    setup_env: tuple[Path, Path], adapter: str, split: bool, excluded: bool
+) -> None:
+    repo, home = setup_env
+    secret = "synthetic_secret_never_store"
+    command = "cat " + (".env" if excluded else "public.txt") + "; echo " + secret
+    if adapter == "claude":
+        log = home / ".claude/projects/-repo" / f"{CLAUDE_SESSION}.jsonl"
+        write_lines(log, [claude_line("user", "earlier conversation")])
+        source = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
+        source.call("parallax_task_start", goal="test tool privacy")
+        successor = App(repo, "codex", "0.163.0")
+        call = claude_line(
+            "assistant",
+            [
+                {
+                    "type": "tool_use",
+                    "id": "secret-call",
+                    "name": "Bash",
+                    "input": {"command": command},
+                }
+            ],
+        )
+        result = claude_line(
+            "user", [{"type": "tool_result", "tool_use_id": "secret-call", "content": secret}]
+        )
+    else:
+        source = App(repo, "codex", "0.163.0")
+        started = source.call("parallax_task_start", goal="test tool privacy")
+        log = home / ".codex/sessions/2026/12/05/rollout-privacy.jsonl"
+        write_lines(
+            log,
+            [
+                codex_line(
+                    {
+                        "type": "function_call_output",
+                        "call_id": "start",
+                        "output": started["binding"]["session_id"],
+                    }
+                )
+            ],
+        )
+        successor = App(repo, "claude-code", "2.1.330")
+        call = codex_line(
+            {
+                "type": "function_call",
+                "name": "exec_command",
+                "call_id": "secret-call",
+                "arguments": command,
+            }
+        )
+        result = codex_line(
+            {"type": "function_call_output", "call_id": "secret-call", "output": secret}
+        )
+    write_lines(log, [call], mode="a")
+    if split:
+        successor.call("parallax_continue_preview")
+    write_lines(log, [result], mode="a")
+    preview = successor.call("parallax_continue_preview")
+    search = successor.call("parallax_reasoning_search", query=secret)
+    assert secret not in json.dumps(preview)
+    assert search["entries"] == []
+    with SqliteLedgerStore() as ledger:
+        assert not ledger.conn.execute(
+            "SELECT 1 FROM transcript_entry WHERE text LIKE ?", ("%" + secret + "%",)
+        ).fetchall()
+
+
+def test_legacy_tool_payloads_are_not_returned(setup_env: tuple[Path, Path]) -> None:
+    from parallax.understanding.capture import TOOL_ACTIVITY
+
+    repo, home = setup_env
+    log = home / ".claude/projects/-repo" / f"{CLAUDE_SESSION}.jsonl"
+    log.write_text("")
+    source = App(repo, "claude-code", "2.1.330", {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
+    source.call("parallax_task_start", goal="legacy tool privacy")
+    with SqliteLedgerStore() as ledger:
+        for line, kind in enumerate(("tool_call", "tool_result"), 10):
+            ledger.conn.execute(
+                "INSERT INTO transcript_entry SELECT session_id,?,0,'now',?,'Bash','legacy_secret_payload',0,0,'now' FROM transcript_source",
+                (line, kind),
+            )
+    successor = App(repo, "codex", "0.163.0")
+    entries = successor.call("parallax_reasoning_search")["entries"]
+    assert all(e["text"] == TOOL_ACTIVITY for e in entries)
+    assert not any(e["kind"] == "tool_result" for e in entries)
+    assert not successor.call("parallax_reasoning_search", query="legacy_secret_payload")["entries"]

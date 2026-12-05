@@ -259,3 +259,19 @@ check itself fails, report committed ownership with unknown current state and no
 save preconditions, rather than an ambiguous internal error. These checks describe
 state at the final snapshot; subsequent writes remain guarded by atomic save
 preconditions. No schema migration is added.
+
+## Independent review: tool-payload privacy
+
+Transcript ingestion now narrows tool capture to activity metadata. Raw tool
+arguments are replaced before persistence, and all raw tool results are withheld
+by default, regardless of exclusion matching, call/result correlation, or sync
+boundaries. Tool names are bounded and sanitized. Existing raw tool results are
+excluded from normal reads; existing raw tool calls are rendered as activity
+markers. Text search does not query legacy tool-call payloads, preventing a
+secret-membership oracle even when only a metadata marker would be returned.
+
+This avoids guessing that output is safe merely because it omits a file path.
+The original legacy rows remain private recovery data; they are not silently
+purged. Agent-authored user/assistant/reasoning text still follows explicit capture
+consent and path exclusions; this is not universal secret detection. No schema
+migration or expansion of capture consent is included.
