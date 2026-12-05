@@ -68,7 +68,7 @@ root, go, task, source, cp, successor = sys.argv[1:7]
 store = SqliteLedgerStore(Path(root))
 while not Path(go).exists():
     time.sleep(0.001)
-result = store.take_over(TakeoverRequest(task, source, cp, cp, 0, successor))
+result = store.take_over(TakeoverRequest(task, source, cp, cp, 0, successor, cp))
 print(json.dumps({"ok": result.ok, "reason": result.reason}))
 """
 
@@ -134,6 +134,7 @@ def test_records_survive_reopen(seeded: tuple[Path, dict[str, str]]) -> None:
                 info["checkpoint"],
                 0,
                 json.loads(info["racers"])[0],
+                info["checkpoint"],
             )
         )
         assert result.ok

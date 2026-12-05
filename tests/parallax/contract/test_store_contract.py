@@ -142,6 +142,7 @@ def takeover(w: World, source: Session, successor: Session, **overrides: object)
         expected_source_tip=tip,
         expected_generation=task.holder_generation,
         successor_session_id=successor.session_id,
+        expected_current_checkpoint_id=task.current_checkpoint_id,
     )
     return dataclasses.replace(req, **overrides)  # type: ignore[arg-type]
 
@@ -612,3 +613,98 @@ def _race_append_and_take(s: LedgerStore, world: World, req: TakeoverRequest) ->
     for t in threads:
         t.join()
     return outcome[0]
+
+
+@pytest.mark.parametrize("holder_has_checkpoint", [False, True])
+def test_different_holder_advance_invalidates_historical_selection(
+    world: World, holder_has_checkpoint: bool
+) -> None:
+    s = world.store
+    s.commit_checkpoint(draft(world.a.session_id))
+    assert s.take_over(takeover(world, world.a, world.b)).ok
+    if holder_has_checkpoint:
+        s.commit_checkpoint(draft(world.b.session_id))
+    c = open_session(s, world.task.task_id, world.worktree_id, "c")
+    selected = takeover(world, world.a, c)
+    s.commit_checkpoint(draft(world.b.session_id))
+    before = s.task(world.task.task_id)
+    result = s.take_over(selected)
+    assert result.reason == "current_checkpoint_changed"
+    assert not result.ok
+    assert s.task(world.task.task_id) == before
+    assert len(s.handoffs(world.task.task_id)) == 1
+
+
+def test_null_current_pointer_is_checked_not_a_bypass(world: World) -> None:
+    s = world.store
+    s.commit_checkpoint(draft(world.b.session_id))  # non-holder; pointer remains None
+    request = takeover(world, world.b, world.a)
+    assert request.expected_current_checkpoint_id is None
+    s.commit_checkpoint(draft(world.a.session_id))
+    assert s.take_over(request).reason == "current_checkpoint_changed"
+    assert s.handoffs(world.task.task_id) == []
+
+
+def test_checkpoint_ownership_is_authoritative_at_commit(world: World) -> None:
+    s = world.store
+    forged = dataclasses.replace(
+        draft(world.a.session_id),
+        holder_generation_at_commit=999,
+        holder_session_id_at_commit=world.b.session_id,
+    )
+    initial = s.commit_checkpoint(forged)
+    assert (initial.holder_generation_at_commit, initial.holder_session_id_at_commit) == (
+        0,
+        world.a.session_id,
+    )
+    assert s.take_over(takeover(world, world.a, world.b)).ok
+    late = s.commit_checkpoint(draft(world.a.session_id))
+    normal = s.commit_checkpoint(draft(world.b.session_id))
+    assert (late.holder_generation_at_commit, late.holder_session_id_at_commit) == (
+        1,
+        world.b.session_id,
+    )
+    assert normal.holder_session_id_at_commit == world.b.session_id
+    assert s.take_over(takeover(world, world.b, world.a)).ok
+    reacquired = s.commit_checkpoint(draft(world.a.session_id))
+    assert (reacquired.holder_generation_at_commit, reacquired.holder_session_id_at_commit) == (
+        2,
+        world.a.session_id,
+    )
+    assert s.checkpoints(world.a.session_id)[0] == initial
+
+
+def test_different_holder_append_races_historical_takeover_atomically(world: World) -> None:
+    s = world.store
+    original = s.commit_checkpoint(draft(world.a.session_id))
+    assert s.take_over(takeover(world, world.a, world.b)).ok
+    c = open_session(s, world.task.task_id, world.worktree_id, "c-race")
+    request = takeover(world, world.a, c)
+    barrier = threading.Barrier(2)
+    checkpoints: list[Checkpoint] = []
+    outcomes: list[TakeoverResult] = []
+
+    def append() -> None:
+        barrier.wait(timeout=5)
+        checkpoints.append(s.commit_checkpoint(draft(world.b.session_id)))
+
+    def take() -> None:
+        barrier.wait(timeout=5)
+        outcomes.append(s.take_over(request))
+
+    workers = [threading.Thread(target=append), threading.Thread(target=take)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+    assert len(checkpoints) == len(outcomes) == 1
+    checkpoint, outcome = checkpoints[0], outcomes[0]
+    task = s.task(world.task.task_id)
+    if outcome.ok:
+        assert checkpoint.holder_session_id_at_commit == c.session_id
+        assert task.current_checkpoint_id == original.checkpoint_id
+    else:
+        assert outcome.reason == "current_checkpoint_changed"
+        assert checkpoint.holder_session_id_at_commit == world.b.session_id
+        assert task.current_checkpoint_id == checkpoint.checkpoint_id

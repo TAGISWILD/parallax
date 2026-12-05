@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from importlib import resources
 
-SCHEMA_FILES: tuple[str, ...] = ("local_v1.sql",)
+SCHEMA_FILES: tuple[str, ...] = ("local_v1.sql", "002_checkpoint_ownership.sql")
 
 
 def load_schema(name: str = "local_v1.sql") -> str:
