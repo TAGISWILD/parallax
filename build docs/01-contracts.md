@@ -285,6 +285,22 @@ Semantics the contract tests pin down (from v5 §4 resume transaction and §11 `
 - After a takeover, `commit_checkpoint` from the old session still succeeds (history survives) but never changes `task.current_checkpoint_id` or the holder.
 - `ingest` deduplicates by `(session_id, source_event_id)` or `(session_id, source_offset)`; with neither, it stores duplicates and the session's coverage cannot be `CONTIGUOUS`.
 
+#### Added in the P0 implementation (review these)
+
+Building `InMemoryLedgerStore` and the contract suite forced decisions the sketch above left open. They are implemented and tested; change them in P0 review if you disagree.
+
+- **Extra reads and one write on the protocol:** `repo`, `worktree`, `session`, `find_session(adapter, ref)`, `requests(task_id)`, `attempts(task_id)`, `events(session_id)`, `gaps(session_id)`, and `set_task_state(task_id, state)`. P1 needs `find_session` to reuse sessions from hooks; P2 needs the request history, attempts and gaps to render a handoff.
+- **Errors:** `NotFoundError`, `ConflictError`, `InvalidRecordError`, `TaskClosedError`, `IncompatibleStoreError` (for P1's old-writer refusal), all under `StoreError`.
+- **`register_repo`** is idempotent per `git_common_dir` (the schema's `UNIQUE`). `register_worktree` always creates a new worktree; P1 S04 owns identity files.
+- **`start_task`** also records request 1 (`INITIAL`, the goal). `append_request` refuses `INITIAL` and never creates an attempt (D4); callers call `new_attempt` explicitly. Withheld text (`None`) gets `text_digest = "withheld"`, not a hash of nothing.
+- **Holder:** the first session opened on a task with no holder becomes the holder at generation 0. Later sessions hold only through `take_over`.
+- **`open_session`** reuses the session with the same `(adapter, adapter_session_ref)` on the same task and raises `ConflictError` if that ref belongs to another task. It binds to the task's latest attempt and requires a worktree of the task's repo.
+- **Task states:** `ACTIVE` and `INTERRUPTED` switch freely; `COMPLETED` and `ABANDONED` are final and refuse requests, attempts, sessions and takeovers (`task_closed`). A successful takeover sets an `INTERRUPTED` task back to `ACTIVE`. `tasks()` defaults to open tasks.
+- **Coverage:** no events → `UNKNOWN`; any event without id or offset → `UNKNOWN` (sticky); any gap → `KNOWN_LOSS` (takes precedence); otherwise `CONTIGUOUS`. Detecting offset discontinuities and writing gaps is P1 S09's job, not the store's.
+- **`commit_checkpoint`** assigns `seq` (from 1), `committed_at`, and an ID when the draft's is empty; lowers `coverage` to the session's (`weakest_coverage`); requires `1 ≤ request_seq ≤ latest request`; requires the observation to exist and to be of the session's worktree.
+- **`take_over`** checks, in order: task closed → membership (source, successor and selected checkpoint all belong; successor ≠ source) → generation → tip. Any session of the task can be the source, not only the holder.
+- **Schema note:** the `task` table has no `store_id` column; the SQLite store fills `Task.store_id` from `schema_meta`.
+
 ### 3.2 `Adapter` protocol (`parallax/contracts/adapters.py`)
 
 ```python
@@ -647,11 +663,13 @@ CREATE TABLE handoff (
 
 One PR, branch `contracts/p0-initial`, opened by Aashutosh, reviewed by all three.
 
-- [ ] `pyproject.toml`: add `parallax*` to `[tool.setuptools.packages.find] include`, `parallax` to `[tool.mypy] packages`, and the script `parallax = "parallax.cli:main"`
-- [ ] CI lint commands cover `parallax` (`ruff check prism parallax tests`, `ruff format --check prism parallax tests`)
-- [ ] `parallax/__init__.py`, `parallax/flags.py` (flag reading, 02-git-workflow §7), `parallax/cli.py` stub that prints "Parallax is disabled" unless enabled
-- [ ] `parallax/contracts/`: `clock.py`, `ids.py` (UUIDv7), `records.py`, `policy.py`, `store.py` (protocol + `InMemoryLedgerStore`), `adapters.py`, `cards.py`, `jobs.py`, `sync.py`, `schema/local_v1.sql`, `CONTRACT_VERSION = 1`
-- [ ] `tests/parallax/contract/test_store_contract.py`: parametrised over store factories; the in-memory store passes; P1 adds the SQLite factory
-- [ ] `tests/parallax/conftest.py`: fake clock, temp app-data dir, `PARALLAX_HOME` override
+- [x] `pyproject.toml`: add `parallax*` to `[tool.setuptools.packages.find] include`, `parallax` to `[tool.mypy] packages`, and the script `parallax = "parallax.cli:main"` (standalone `parallax-ctx` package in this repo, D7)
+- [x] CI lint commands cover `parallax` (`ruff check prism parallax tests`, `ruff format --check prism parallax tests`)
+- [x] `parallax/__init__.py`, `parallax/flags.py` (flag reading, 02-git-workflow §7), `parallax/cli.py` stub that prints "Parallax is disabled" unless enabled
+- [x] `parallax/contracts/`: `clock.py`, `ids.py` (UUIDv7), `records.py`, `policy.py`, `store.py` (protocol + `InMemoryLedgerStore`), `adapters.py`, `cards.py`, `jobs.py`, `sync.py`, `schema/local_v1.sql`, `CONTRACT_VERSION = 1`
+- [x] `tests/parallax/contract/test_store_contract.py`: parametrised over store factories; the in-memory store passes; P1 adds the SQLite factory
+- [x] `tests/parallax/conftest.py`: fake clock, temp app-data dir, `PARALLAX_HOME` override
 - [ ] `decisions.md` D1 to D8 filled in
 - [ ] Tag `parallax-m0` after merge
+
+**P0 status (5 Dec 2026):** code items above are done on branch `contracts/p0-initial` in the standalone `parallax` repo: 85 tests pass (46 in the shared store contract suite), `ruff` and `mypy --strict` are clean, and the wheel ships `local_v1.sql`. Still open: D1 to D6 and D8 need all three owners, then review, merge and the `parallax-m0` tag.
