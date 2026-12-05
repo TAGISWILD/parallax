@@ -767,3 +767,12 @@ human-adoption policy would require a separate reviewed contract.
 Purge is logical removal from managed serving tables, not physical erasure of
 SQLite/FTS pages, WAL, backups, exports or text already delivered. No minimum SQLite
 upgrade or unverified secure-erasure claim is introduced by this migration.
+
+V5 review hardening: `hosted_job.created_at` and `expires_at` are immutable admission
+identity. Content-bearing delivery receipts and conflict resolutions check live
+origin authority against their writer-supplied final `delivered_at`/`resolved_at`
+clock value inside the accepting transaction. A content-free backed correction
+notice remains allowed after expiry/purge. `card_delivery_reference` preserves
+card UUID and revision number (including migrated v4 deliveries) without retaining
+card content or requiring live card foreign keys. Display this together with the
+full revision UUID so a later correction refers to the entry already shown.

@@ -24,7 +24,7 @@ WHEN NOT EXISTS (SELECT 1 FROM card_revision WHERE revision_id=NEW.revision_id)
  AND NOT (NEW.mode='control' AND NEW.kind='notice' AND EXISTS
   (SELECT 1 FROM card_delivery WHERE attempt_id=NEW.attempt_id AND revision_id=NEW.revision_id
    AND destination=NEW.destination AND mode='automatic' AND kind='entry'))
-BEGIN SELECT RAISE(ABORT,'delivery needs a live revision or a prior delivery receipt'); END;
+BEGIN SELECT RAISE(ABORT,'delivery authority unavailable'); END;
 CREATE TABLE card_conflict_purge (
  conflict_id TEXT PRIMARY KEY REFERENCES card_conflict(conflict_id),
  state TEXT NOT NULL CHECK(state IN ('needs_review','dissolved','reviewed'))
@@ -158,3 +158,55 @@ CREATE TRIGGER distill_revision_no_reuse BEFORE INSERT ON card_revision
 WHEN EXISTS (SELECT 1 FROM card_delivery WHERE revision_id=NEW.revision_id)
  OR EXISTS (SELECT 1 FROM distill_card_origin WHERE revision_id=NEW.revision_id)
 BEGIN SELECT RAISE(ABORT,'historical revision identity cannot be reused'); END;
+
+-- The capture instant and its original expiry are admission identity, not a lease.
+CREATE TRIGGER distill_deadline_immutable BEFORE UPDATE OF created_at,expires_at ON hosted_job
+WHEN NEW.created_at IS NOT OLD.created_at OR NEW.expires_at IS NOT OLD.expires_at
+BEGIN SELECT RAISE(ABORT,'original capture deadline is immutable'); END;
+-- Receipt time is supplied by the owning writer's clock at the final write.
+-- Backed notices contain no card content and remain valid after expiry/purge.
+CREATE TRIGGER card_delivery_live_origin BEFORE INSERT ON card_delivery
+WHEN NOT (NEW.mode='control' AND NEW.kind='notice') AND EXISTS (
+ SELECT 1 FROM card_revision r JOIN distill_card_origin o ON o.card_id=r.card_id
+ JOIN hosted_job j USING(job_id)
+ LEFT JOIN consent_generation g ON g.provider=j.provider AND g.generation=j.consent_generation
+ LEFT JOIN distill_source_generation s ON s.session_id=j.source_session_id
+ WHERE r.revision_id=NEW.revision_id AND (j.state!='done' OR j.expires_at<=NEW.delivered_at
+ OR g.provider IS NULL OR g.withdrawn_at IS NOT NULL OR s.session_id IS NULL
+ OR s.suppressed!=0 OR s.generation!=j.source_deletion_generation)
+)
+BEGIN SELECT RAISE(ABORT,'delivery authority unavailable'); END;
+-- Preserve the exact card/revision label shown before purge, including migrated
+-- v4 receipts. UUIDs/numbers only, no model text or live card FK.
+CREATE TABLE card_delivery_reference (
+ delivery_id TEXT PRIMARY KEY REFERENCES card_delivery(delivery_id),
+ card_id TEXT NOT NULL, revision_no INTEGER NOT NULL CHECK(revision_no>=1)
+);
+INSERT INTO card_delivery_reference SELECT d.delivery_id,r.card_id,r.revision_no
+ FROM card_delivery d JOIN card_revision r ON r.revision_id=d.revision_id;
+CREATE TRIGGER card_delivery_capture_reference AFTER INSERT ON card_delivery
+BEGIN
+ INSERT INTO card_delivery_reference
+ SELECT NEW.delivery_id,r.card_id,r.revision_no FROM card_revision r WHERE r.revision_id=NEW.revision_id;
+ INSERT OR IGNORE INTO card_delivery_reference
+ SELECT NEW.delivery_id,ref.card_id,ref.revision_no FROM card_delivery d
+ JOIN card_delivery_reference ref USING(delivery_id)
+ WHERE d.revision_id=NEW.revision_id AND d.attempt_id=NEW.attempt_id
+ AND d.destination=NEW.destination AND d.mode='automatic' AND d.kind='entry' LIMIT 1;
+END;
+CREATE TRIGGER card_delivery_reference_immutable BEFORE UPDATE ON card_delivery_reference
+BEGIN SELECT RAISE(ABORT,'delivery reference is immutable'); END;
+CREATE TRIGGER card_delivery_reference_retained BEFORE DELETE ON card_delivery_reference
+BEGIN SELECT RAISE(ABORT,'delivery reference must be retained'); END;
+
+CREATE TRIGGER card_resolution_live_members BEFORE INSERT ON card_conflict_resolution
+WHEN EXISTS (
+ SELECT 1 FROM card_conflict_member m JOIN card_revision r USING(revision_id)
+ JOIN distill_card_origin o ON o.card_id=r.card_id JOIN hosted_job j USING(job_id)
+ LEFT JOIN consent_generation g ON g.provider=j.provider AND g.generation=j.consent_generation
+ LEFT JOIN distill_source_generation s ON s.session_id=j.source_session_id
+ WHERE m.conflict_id=NEW.conflict_id AND (j.state!='done' OR j.expires_at<=NEW.resolved_at
+ OR g.provider IS NULL OR g.withdrawn_at IS NOT NULL OR s.session_id IS NULL
+ OR s.suppressed!=0 OR s.generation!=j.source_deletion_generation)
+)
+BEGIN SELECT RAISE(ABORT,'conflict member authority unavailable'); END;
