@@ -358,3 +358,37 @@ def test_case_variant_exclusion_hides_both_spellings_without_merging_content_pat
     assert all(row.path is None and row.result is Comparison.UNKNOWN for row in report.paths)
     assert "Secrets/prod.env" not in repr(report)
     assert "secrets/prod.env" not in repr(report)
+
+
+@pytest.mark.parametrize("token_on_source", [True, False])
+def test_opaque_exclusion_withholds_names_seen_only_on_other_side(token_on_source: bool) -> None:
+    # One side hides an excluded path behind a token; the other side (e.g. after a
+    # policy change) lists the same file in plaintext. The name must not escape.
+    token_side = observation(
+        entry(None, status=EntryStatus.EXCLUDED), entry("shared.py"), entry("secret.env")
+    )
+    token_side = replace(token_side, entries=token_side.entries[:2])
+    plain_side = replace(
+        observation(entry("shared.py"), entry("secret.env", digest=sha256_hex("key"))),
+        observation_id="other",
+    )
+    report = compare(token_side, plain_side) if token_on_source else compare(plain_side, token_side)
+    assert "secret.env" not in repr(report)
+    assert "hidden_paths_unresolved" in report.limitations
+    assert any(r.path is None and r.reason == "exclusion_unresolved" for r in report.paths)
+    # A name both sides disclosed is not withheld.
+    shared = [r for r in report.paths if r.path == "shared.py"]
+    assert len(shared) == 1 and shared[0].result is Comparison.SAME
+    assert report.has_unknowns
+
+
+@pytest.mark.parametrize("missing_on_source", [True, False])
+@pytest.mark.parametrize("digest", [None, "withheld", "md5:" + "a" * 32, "0" * 40])
+def test_one_sided_absence_needs_a_valid_present_digest(
+    missing_on_source: bool, digest: str | None
+) -> None:
+    missing = observation(entry(status=EntryStatus.MISSING))
+    present = replace(observation(entry(digest=digest)), observation_id="other")
+    report = compare(missing, present) if missing_on_source else compare(present, missing)
+    assert report.paths[0].result is Comparison.UNKNOWN
+    assert report.paths[0].reason == "digest_unavailable"

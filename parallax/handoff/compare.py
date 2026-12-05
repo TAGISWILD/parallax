@@ -110,6 +110,12 @@ def _entry(
     available = {EntryStatus.INCLUDED, EntryStatus.MISSING}
     if source.status not in available or destination.status not in available:
         return Comparison.UNKNOWN, "entry_unreliable"
+    # Validate every present operand before any one-sided absence decision:
+    # an INCLUDED entry without a usable digest is not evidence for NEW/MISSING.
+    if any(
+        e.status is EntryStatus.INCLUDED and not _digest(e.digest) for e in (source, destination)
+    ):
+        return Comparison.UNKNOWN, "digest_unavailable"
     if source.status is EntryStatus.MISSING:
         return (
             (Comparison.SAME, "both_explicitly_missing")
@@ -163,6 +169,11 @@ def compare(
     rows: list[PathComparison] = []
     hidden: list[PathComparison] = []
     excluded_paths: set[str] = set()
+    # Plaintext paths each side disclosed, and whether it withheld any path behind
+    # an opaque token. A token cannot be matched to a name, so a name seen only
+    # on the other side might be the withheld one and must not be revealed.
+    disclosed: list[set[str]] = [set(), set()]
+    withheld = [False, False]
     for index, (side, obs) in enumerate((("source", source), ("destination", destination))):
         if obs is None:
             limitations.append(f"{side}_observation_missing")
@@ -179,18 +190,25 @@ def compare(
                 # retains native path case, including on case-sensitive systems.
                 excluded_paths.add(entry.path.casefold())
             if entry.path is None:
+                withheld[index] = True
                 hidden.append(PathComparison(None, entry.area, Comparison.UNKNOWN, "path_hidden"))
             else:
+                disclosed[index].add(entry.path)
                 groups[index].setdefault((entry.path, entry.area), []).append(entry)
+    if any(withheld):
+        limitations.append("hidden_paths_unresolved")
     reliable = (
         _reliable(source) and _reliable(destination) and "same_observation" not in limitations
     )
     left, right = groups
     for path, area in sorted(left.keys() | right.keys(), key=lambda key: (key[0], key[1].value)):
         a, b = left.get((path, area), []), right.get((path, area), [])
-        excluded = path.casefold() in excluded_paths
+        unresolved = any(withheld[i] and path not in disclosed[i] for i in (0, 1))
+        excluded = path.casefold() in excluded_paths or unresolved
         if not reliable:
             result, reason = Comparison.UNKNOWN, "observation_unreliable"
+        elif unresolved:
+            result, reason = Comparison.UNKNOWN, "exclusion_unresolved"
         elif excluded:
             result, reason = Comparison.UNKNOWN, "entry_excluded"
         elif len(a) > 1 or len(b) > 1:
