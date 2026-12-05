@@ -625,3 +625,53 @@ def test_holder_tip_ignores_previous_tenure_after_reacquisition(world: World) ->
     assert selection.holder_tip is None
     current = world.checkpoint()
     assert world.service.select(world.task_id).holder_tip == current
+
+
+def _strip_ownership(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate an upgraded v1 store: every checkpoint has NULL attribution."""
+    read = world.store.checkpoints
+
+    def legacy(session_id: str, after_seq: int = 0) -> list[Checkpoint]:
+        return [
+            replace(c, holder_generation_at_commit=None, holder_session_id_at_commit=None)
+            for c in read(session_id, after_seq)
+        ]
+
+    monkeypatch.setattr(world.store, "checkpoints", legacy)
+
+
+def test_legacy_holder_pointer_is_shown_for_explicit_historical_selection(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    historical = world.checkpoint(world.successor)  # B: non-holder history
+    current = world.checkpoint()  # A: the holder's current checkpoint
+    _strip_ownership(world, monkeypatch)
+    selection = world.service.select(world.task_id, historical.checkpoint_id)
+    assert selection.holder_session_id == world.source.session_id
+    assert selection.holder_tip is not None
+    assert selection.holder_tip.checkpoint_id == current.checkpoint_id
+    # Classification stays uncertain: the fallback proves tenure, not lateness.
+    assert {c.checkpoint_id for c in selection.uncertain_activity} == {
+        historical.checkpoint_id,
+        current.checkpoint_id,
+    }
+    assert selection.post_handoff_activity == ()
+    # The atomic pointer check still guards the superseded holder work.
+    world.checkpoint()
+    outcome = world.service.take_over(selection, world.competitor.session_id)
+    assert outcome.result.reason == "current_checkpoint_changed"
+    assert world.store.handoffs(world.task_id) == []
+
+
+def test_legacy_inherited_pointer_does_not_become_new_holder_tip(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.checkpoint()
+    assert world.service.take_over(
+        world.service.select(world.task_id), world.successor.session_id
+    ).result.ok
+    _strip_ownership(world, monkeypatch)
+    # The pointer names A's checkpoint, but B holds: it is not B's work.
+    selection = world.service.select(world.task_id)
+    assert selection.holder_session_id == world.successor.session_id
+    assert selection.holder_tip is None
