@@ -55,6 +55,7 @@ MANIFEST_0_162 = CapabilityManifest(
 )
 
 MANIFEST_0_141 = recorded_manifest("codex")
+MANIFEST_0_161 = recorded_manifest("codex", "0.161.0")
 
 
 def _patch_text(tool_input: Mapping[str, Any]) -> str | None:
@@ -87,7 +88,9 @@ def _plan(tool_input: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 class CodexAdapter(BaseAdapter):
     name = "codex"
-    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {MANIFEST_0_141.version: MANIFEST_0_141}
+    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {
+        m.version: m for m in (MANIFEST_0_141, MANIFEST_0_161)
+    }
     version_keys = ("codex_version", "cli_version", "version")
 
     def normalise(self, hook_name: str, payload: Mapping[str, Any]) -> list[CapturedEvent]:

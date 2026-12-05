@@ -1,0 +1,22 @@
+adapter = "claude_code"
+version = "2.1.317"
+session_identity = "stable"
+event_ids = "unknown"
+ordering = "unknown"
+known_omissions = ["Observed on macOS using Claude Code print mode with a disposable repository.", "Successful Bash response omitted an explicit exit code; outcome remains UNKNOWN. Failed Bash emitted PostToolUseFailure.", "StopFailure was authentication_failed, not rate_limit. Plan capture, compaction, forced shutdown and delivery are unverified.", "No durable host sequence or payload ceiling established; edits outside observed tools can be missed."]
+shutdown = "Not qualified beyond the recorded ordinary completion and authentication failure."
+fixtures = ["claude_code/2.1.317/normal-and-auth-failure.jsonl"]
+
+[events]
+session_started = "yes"
+prompt_submitted = "yes"
+file_edited = "yes"
+command_finished = "yes"
+turn_stopped = "yes"
+turn_failed = "yes"
+session_ended = "yes"
+
+[delivery]
+session_start = "unknown"
+prompt = "unknown"
+post_tool = "unknown"

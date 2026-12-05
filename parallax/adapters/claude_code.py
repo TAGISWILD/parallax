@@ -27,6 +27,7 @@ COMMAND_TOOLS = frozenset({"Bash"})
 PLAN_TOOLS = frozenset({"TodoWrite"})
 
 MANIFEST_V2 = recorded_manifest("claude_code")
+MANIFEST_2_1_317 = recorded_manifest("claude_code", "2.1.317")
 
 
 def _todos(tool_input: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -48,7 +49,9 @@ def _rate_limited(payload: Mapping[str, Any]) -> bool:
 
 class ClaudeCodeAdapter(BaseAdapter):
     name = "claude_code"
-    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {MANIFEST_V2.version: MANIFEST_V2}
+    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {
+        m.version: m for m in (MANIFEST_V2, MANIFEST_2_1_317)
+    }
     version_keys = ("claude_code_version", "version")
 
     def normalise(self, hook_name: str, payload: Mapping[str, Any]) -> list[CapturedEvent]:

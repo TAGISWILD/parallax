@@ -1,0 +1,20 @@
+adapter = "codex"
+version = "0.161.0"
+session_identity = "stable"
+event_ids = "unknown"
+ordering = "unknown"
+known_omissions = ["Observed on macOS using Codex CLI exec with a disposable repository.", "Shell response was plain text with no structured exit code; command outcome remains UNKNOWN.", "update_plan was unavailable in this run; plan capture, shutdown, compaction, failure and delivery are unverified.", "No durable host sequence or payload ceiling established; edits outside observed tools can be missed."]
+shutdown = "Not qualified beyond the recorded ordinary completion and authentication failure."
+fixtures = ["codex/0.161.0/normal.jsonl"]
+
+[events]
+session_started = "yes"
+prompt_submitted = "yes"
+file_edited = "yes"
+command_finished = "yes"
+turn_stopped = "yes"
+
+[delivery]
+session_start = "unknown"
+prompt = "unknown"
+post_tool = "unknown"
