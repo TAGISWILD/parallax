@@ -8,6 +8,7 @@ SCHEMA_FILES: tuple[str, ...] = (
     "local_v1.sql",
     "002_checkpoint_ownership.sql",
     "003_cards.sql",
+    "004_jobs.sql",
 )
 
 
