@@ -1,11 +1,4 @@
-"""Claude Code adapter (P1 S06).
-
-Payload shapes follow the hook payloads PRISM handles in production
-(``prism/hooks/runner.py``): ``session_id``, ``transcript_path``, ``cwd``,
-``hook_event_name``, ``permission_mode``, ``tool_name``, ``tool_input``,
-``tool_response``. The manifest is PROVISIONAL until P3 S01/S02 pin versions and
-record fixtures; replace it, do not extend it by guesswork.
-"""
+"""claude_code adapter. The runtime manifest reflects the recorded 2.1.247 scenarios."""
 
 from __future__ import annotations
 
@@ -13,7 +6,14 @@ import json
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
-from parallax.adapters.base import BaseAdapter, command_fields, mapping, plan_json, string
+from parallax.adapters.base import (
+    BaseAdapter,
+    command_fields,
+    mapping,
+    plan_json,
+    recorded_manifest,
+    string,
+)
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.records import CapturedEvent, EventKind, Outcome
 
@@ -26,35 +26,7 @@ EDIT_TOOLS = {
 COMMAND_TOOLS = frozenset({"Bash"})
 PLAN_TOOLS = frozenset({"TodoWrite"})
 
-MANIFEST_V2 = CapabilityManifest(
-    adapter="claude_code",
-    version="2",
-    events={
-        EventKind.SESSION_STARTED: "yes",
-        EventKind.PROMPT_SUBMITTED: "yes",
-        EventKind.TOOL_COMPLETED: "yes",
-        EventKind.FILE_EDITED: "yes",
-        EventKind.PLAN_UPDATED: "yes",
-        EventKind.COMMAND_FINISHED: "yes",
-        EventKind.TURN_STOPPED: "yes",
-        EventKind.TURN_FAILED: "unknown",
-        EventKind.COMPACTING: "yes",
-        EventKind.SESSION_ENDED: "yes",
-    },
-    session_identity="stable",
-    event_ids="none",
-    ordering="unknown",
-    known_omissions=(
-        "edits made outside tool calls (shell redirection, external editors)",
-        "hook runs that time out or are killed leave no record",
-        "subagent-internal activity",
-        "Bash exit codes are absent from some payloads",
-    ),
-    delivery={"session_start": "yes", "prompt": "yes", "post_tool": "unknown"},
-    payload_limit=None,
-    shutdown="kill: no hook fires; rate limit: StopFailure only where the version emits it (unverified)",
-    fixtures=("tests/parallax/fixtures/adapters/claude_code/2",),
-)
+MANIFEST_V2 = recorded_manifest("claude_code")
 
 
 def _todos(tool_input: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -68,13 +40,15 @@ def _todos(tool_input: Mapping[str, Any]) -> list[tuple[str, str]]:
 def _rate_limited(payload: Mapping[str, Any]) -> bool:
     """Only an explicit, structured signal counts; error *text* is never parsed."""
     error = payload.get("error")
+    if isinstance(error, str) and error in ("rate_limit", "rate_limit_error"):
+        return True
     kind = mapping(error).get("type") if isinstance(error, Mapping) else payload.get("error_type")
     return kind in ("rate_limit", "rate_limit_error")
 
 
 class ClaudeCodeAdapter(BaseAdapter):
     name = "claude_code"
-    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {"2": MANIFEST_V2}
+    manifests: ClassVar[Mapping[str, CapabilityManifest]] = {MANIFEST_V2.version: MANIFEST_V2}
     version_keys = ("claude_code_version", "version")
 
     def normalise(self, hook_name: str, payload: Mapping[str, Any]) -> list[CapturedEvent]:
@@ -126,6 +100,9 @@ class ClaudeCodeAdapter(BaseAdapter):
         ]
 
     def render_delivery(self, hook_name: str, text: str) -> str | None:
+        hook_name = {"session_start": "SessionStart", "prompt": "UserPromptSubmit"}.get(
+            hook_name, hook_name
+        )
         if hook_name not in ("SessionStart", "UserPromptSubmit"):
             return None
         return json.dumps(

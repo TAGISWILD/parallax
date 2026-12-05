@@ -1,0 +1,23 @@
+# Candidate for owner review and a pre-evaluation Git tag.
+version = "p3-pilot-v1"
+primary = "seconds_to_first_correct_action"
+repeats = 3
+timeout_s = 900
+token_limit = 32000
+secondary_token_regression = 0.05
+verification_loss = 0.02
+overlap_savings = 0.20
+unrelated_overhead = 0.10
+relevance_precision = 0.70
+minimum_exposed_attempts = 30
+critical_events_allowed = 0
+major_harm_upper = 0.05
+any_harm_upper = 0.10
+hook_p95_ms = 1000
+store_soft_cap_mib = 512
+bootstrap_samples = 2000
+seed = 3119
+confidence = 0.95
+observed_platforms = ["Windows"]
+adapter_versions = ["claude_code/2.1.247", "codex/0.141.0"]
+supported_workload = "Private local handoff pilot; cache strata reported separately. Release scope awaits task intake."

@@ -185,8 +185,8 @@ def test_codex_wrapped_shell_test() -> None:
 
 def test_codex_has_no_invented_failure_events() -> None:
     assert _cx("StopFailure") == [] and _cx("SessionEnd") == []
-    assert CodexAdapter().manifest("0.162.3") is not None
-    assert CodexAdapter().manifest("0.162.3").supports(EventKind.TURN_FAILED) == "no"  # type: ignore[union-attr]
+    assert CodexAdapter().manifest("0.141.0") is not None
+    assert CodexAdapter().manifest("0.141.0").supports(EventKind.TURN_FAILED) == "unknown"  # type: ignore[union-attr]
 
 
 def test_codex_delivery_is_plain_text() -> None:
@@ -200,12 +200,14 @@ def test_codex_delivery_is_plain_text() -> None:
 @pytest.mark.parametrize(
     ("adapter", "version", "qualified"),
     [
-        (ClaudeCodeAdapter(), "2.0.14", True),
-        (ClaudeCodeAdapter(), "2", True),
+        (ClaudeCodeAdapter(), "2.1.247", True),
+        (ClaudeCodeAdapter(), "2.1.248", False),
+        (ClaudeCodeAdapter(), "2", False),
         (ClaudeCodeAdapter(), "20.1.0", False),
         (ClaudeCodeAdapter(), "1.0.0", False),
         (ClaudeCodeAdapter(), UNKNOWN_VERSION, False),
-        (CodexAdapter(), "0.162.0", True),
+        (CodexAdapter(), "0.141.0", True),
+        (CodexAdapter(), "0.141.1", False),
         (CodexAdapter(), "0.1620.0", False),
         (CodexAdapter(), "0.163.0", False),
     ],

@@ -1,0 +1,2 @@
+{"hook": "SessionStart", "elapsed_ms": 0, "payload": {"session_id": "anon_1", "transcript_path": "anon_2", "cwd": "anon_3", "hook_event_name": "SessionStart", "source": "startup"}, "exit_code": null, "pid": "anon_4", "parent_pid": "anon_5"}
+{"hook": "UserPromptSubmit", "elapsed_ms": 205, "payload": {"session_id": "anon_1", "transcript_path": "anon_2", "cwd": "anon_3", "prompt_id": "anon_6", "permission_mode": "anon_7", "hook_event_name": "UserPromptSubmit", "prompt": "anon_8"}, "exit_code": null, "pid": "anon_9", "parent_pid": "anon_10"}

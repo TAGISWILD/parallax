@@ -25,7 +25,7 @@ def test_v5_s12_shared_then_isolated_workflow(
     capture: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Use P1's actual normalizers, capture pipeline and observer, with synthetic payloads."""
-    monkeypatch.setenv("PARALLAX_CODEX_VERSION", "0.162.0")
+    monkeypatch.setenv("PARALLAX_CODEX_VERSION", "0.141.0")
     capture.repo.write("src/app.py", 'print("task A")\n')
     capture.repo.git("add", "src/app.py")
     capture.repo.write("scratch.py", "scratch = True\n")
@@ -60,7 +60,7 @@ def test_v5_s12_shared_then_isolated_workflow(
     payload: dict[str, Any] = {
         "cwd": str(capture.repo.path),
         "session_id": "codex-other",
-        "codex_version": "0.162.0",
+        "codex_version": "0.141.0",
     }
     for hook, extra in [
         ("PostToolUse", {"tool_name": "Edit", "tool_input": {"file_path": "src/app.py"}}),
@@ -89,7 +89,7 @@ def test_v5_s12_shared_then_isolated_workflow(
         successor = store.open_session(
             capture.task_id,
             "codex",
-            "0.162.0",
+            "0.141.0",
             "successor",
             reg.worktree.worktree_id,
             reg.branch,
