@@ -1,4 +1,6 @@
-agents.md__pycache__/
+/AGENTS.md
+/agents.md
+__pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/

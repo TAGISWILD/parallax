@@ -49,7 +49,7 @@ jobs:
             exit 0
           fi
           case "$MILESTONE" in
-            m1) filter='parallax/(adapters|capture|store|observe|handoff|ops)/|parallax/(cli|hook)\.py|/P[123]-|acceptance/test_a_|fixtures/adapters/' ;;
+            m1) filter='parallax/(adapters|capture|store|observe|handoff|ops)/|parallax/(cli|hook)\.py|/P[123]-|acceptance/test_(a_|v5_s12_)|unit/(handoff|ops)/|fixtures/adapters/' ;;
             m2) filter='parallax/(cards|distill)/|/P[45]-|acceptance/test_b' ;;
             m3) filter='parallax/sync/|/P6-|acceptance/test_(b2_c_|c_)' ;;
           esac

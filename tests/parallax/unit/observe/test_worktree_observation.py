@@ -180,14 +180,44 @@ def test_head_change_during_scan_retries_then_stabilises(git_repo: GitRepo) -> N
     assert obs.head_start == obs.head_end == git_repo.git("rev-parse", "HEAD")
 
 
-def test_index_keeps_changing_gives_unstable(git_repo: GitRepo) -> None:
+def _budget_runs_out_after(monkeypatch: pytest.MonkeyPatch, attempts: int) -> dict[str, int]:
+    """Give the observer a controllable budget: ample until ``attempts`` complete scan
+    attempts have read the index twice (start and end), exhausted from then on.
+
+    Tests of "keeps changing until the budget runs out" must not depend on how fast the
+    runner is: with a real wall-clock budget a slow runner can spend it all on the first
+    git calls, before the changing entry is ever scanned.
+    """
+    reads = {"index": 0}
+    real_index_fingerprint = wt_mod._index_fingerprint
+
+    def index_fingerprint(*args: Any) -> str:
+        reads["index"] += 1
+        return real_index_fingerprint(*args)
+
+    monkeypatch.setattr(wt_mod, "_index_fingerprint", index_fingerprint)
+    monkeypatch.setattr(
+        wt_mod._Clock, "remaining", lambda self: -1.0 if reads["index"] >= 2 * attempts else 10.0
+    )
+    return reads
+
+
+def test_index_keeps_changing_gives_unstable(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[int] = []
+
     def churn(attempt: int) -> None:
+        attempts.append(attempt)
         git_repo.write("churn.txt", f"{attempt}")
         git_repo.git("add", "churn.txt")
 
-    obs = observe(git_repo, budget_ms=1500, on_scan=churn)
+    _budget_runs_out_after(monkeypatch, attempts=2)
+    obs = observe(git_repo, on_scan=churn)
+    assert attempts == [1, 2]  # retried, and the retry moved the index again
     assert obs.stability is FsStability.UNSTABLE
     assert obs.working_fingerprint is None  # never fabricate a snapshot
+    assert obs.omitted_count == 0
 
 
 def test_file_changing_while_read_is_unstable(
@@ -206,9 +236,14 @@ def test_file_changing_while_read_is_unstable(
         return result
 
     monkeypatch.setattr(os, "lstat", lstat)
-    obs = observe(git_repo, budget_ms=1500)
+    reads = _budget_runs_out_after(monkeypatch, attempts=2)
+    obs = observe(git_repo)
+    assert reads["index"] == 4  # both attempts scanned every entry, then gave up
+    assert calls["n"] == 4  # moving.txt was read (two looks) on each attempt
     assert by_path(obs)[("moving.txt", Area.UNTRACKED)].status is EntryStatus.UNSTABLE
     assert obs.stability is FsStability.UNSTABLE
+    assert obs.working_fingerprint is None
+    assert obs.omitted_count == 0
 
 
 def test_budget_exhausted_mid_scan_gives_partial(

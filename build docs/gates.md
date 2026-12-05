@@ -14,4 +14,4 @@ A gate passes only when its fixtures are green in CI and the result is recorded 
 | M2 | Stage B2: each addition pays for itself; hosted fixtures | _pending_ | | | | |
 | M3 | Stage C: access matrix, replay, rebuild, restore, purge targets, 95% within 5 s | _pending_ | | | | |
 
-On 2026-12-05, local P3 checks identified seven required M1 acceptance modules missing from the working tree. The scorecard is a candidate. Upstream revision `d262fd6` contains the P2 resume service, comparison, renderer and delivery policy; its CLI still lacks the resume command. No held-out score or demo has been recorded. Run `python tests/benchmarks/parallax/gate.py M1` for the current missing modules.
+On 2026-12-05, all 34 registered M1 tests passed locally on Windows after integrating upstream revision `8b7057c`. The standard `python tests/benchmarks/parallax/gate.py M1` command covered the scripted demo and offline export. M1 still requires CI on the final commit, a frozen scorecard, the held-out comparison, and a recorded live demo.

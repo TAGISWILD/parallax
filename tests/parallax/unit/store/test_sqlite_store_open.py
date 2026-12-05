@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -72,7 +73,15 @@ def test_schema_triggers_are_live() -> None:
         names = {
             r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
         }
-        assert names == {"checkpoint_immutable", "observation_immutable"}
+        assert {"checkpoint_immutable", "observation_immutable"} <= names
+        assert {
+            "card_revision_immutable",
+            "evidence_immutable",
+            "assumption_immutable",
+            "anchor_immutable",
+            "applicability_immutable",
+            "card_delivery_immutable",
+        } <= names
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
@@ -241,9 +250,12 @@ def test_read_only_needs_an_existing_store() -> None:
 # --------------------------------------------------------------------- migrations
 
 
-def _v2_loader(name: str) -> str:
-    if name == "002_test.sql":
-        return "CREATE TABLE v2_thing (\n  id TEXT PRIMARY KEY\n);\n"
+NEXT = CONTRACT_VERSION + 1  # a hypothetical migration after the current contract
+
+
+def _next_loader(name: str) -> str:
+    if name == "next_test.sql":
+        return "CREATE TABLE next_thing (\n  id TEXT PRIMARY KEY\n);\n"
     return load_schema(name)
 
 
@@ -251,12 +263,16 @@ def test_later_migrations_apply_in_order(tmp_path: Path) -> None:
     db = tmp_path / DB_FILENAME
     conn = connect(db)
     first = migrate(conn, tmp_path / "lock")
-    assert (first.from_version, first.to_version) == (0, 1)
-    plan = (*MIGRATIONS, Migration(2, "002_test.sql"))
-    second = migrate(conn, tmp_path / "lock", migrations=plan, loader=_v2_loader)
-    assert (second.from_version, second.to_version, second.store_id) == (1, 2, first.store_id)
-    assert "v2_thing" in tables(conn)
-    assert read_version(conn) == 2
+    assert (first.from_version, first.to_version) == (0, CONTRACT_VERSION)
+    plan = (*MIGRATIONS, Migration(NEXT, "next_test.sql"))
+    second = migrate(conn, tmp_path / "lock", migrations=plan, loader=_next_loader)
+    assert (second.from_version, second.to_version, second.store_id) == (
+        CONTRACT_VERSION,
+        NEXT,
+        first.store_id,
+    )
+    assert "next_thing" in tables(conn)
+    assert read_version(conn) == NEXT
     conn.close()
 
 
@@ -267,10 +283,10 @@ def test_failed_migration_rolls_back_completely(tmp_path: Path) -> None:
     def broken(name: str) -> str:
         return "CREATE TABLE half_done (id TEXT);\nCREATE TABLE half_done (id TEXT);\n"
 
-    plan = (*MIGRATIONS, Migration(2, "002_broken.sql"))
+    plan = (*MIGRATIONS, Migration(NEXT, "next_broken.sql"))
     with pytest.raises(sqlite3.OperationalError):
         migrate(conn, tmp_path / "lock", migrations=plan, loader=broken)
-    assert read_version(conn) == 1
+    assert read_version(conn) == CONTRACT_VERSION
     assert "half_done" not in tables(conn)
     conn.close()
 
@@ -310,3 +326,67 @@ def test_split_statements_rejects_truncated_script() -> None:
     with pytest.raises(ValueError, match="incomplete"):
         split_statements("CREATE TABLE a (x);\nCREATE TABLE b (")
     assert split_statements("CREATE TABLE a (x);\n-- trailing comment\n") == ["CREATE TABLE a (x);"]
+
+
+# ------------------------------------------------------------- checkpoint ownership
+
+_T = "2026-01-01T00:00:00.000Z"
+_V1_ROWS = f"""
+INSERT INTO repo_registration VALUES ('r', 's', '/r/.git', 'r', NULL, '{_T}');
+INSERT INTO worktree VALUES ('w', 'r', '/r', 0, '{_T}');
+INSERT INTO task VALUES ('t', 'r', 'goal', 'active', 0, 's1', 'c1', NULL, '{_T}');
+INSERT INTO attempt VALUES ('a', 't', 1, 'initial', '{_T}');
+INSERT INTO request_update VALUES ('t', 1, 'initial', 'goal', 'sha256:x', '{_T}');
+INSERT INTO session VALUES ('s1', 't', 'a', 'fixture', '1', 'ref1', 'w', NULL, NULL, '{_T}', NULL);
+INSERT INTO session_capture_state (session_id, coverage) VALUES ('s1', 'unknown');
+INSERT INTO checkpoint VALUES ('c1', 's1', 1, NULL, NULL, 1, NULL, '[]', 'unknown', NULL, '{_T}');
+"""
+
+
+def _v1_store(home: Path) -> None:
+    """A store written by contract v1 code: migration 1 only, one legacy checkpoint."""
+    home.mkdir(parents=True)
+    conn = connect(home / DB_FILENAME)
+    assert migrate(conn, home / MIGRATION_LOCK_FILENAME, migrations=MIGRATIONS[:1]).to_version == 1
+    conn.executescript(_V1_ROWS)
+    conn.close()
+
+
+def test_read_only_client_reads_unmigrated_v1_checkpoints_as_unattributed(
+    parallax_home: Path,
+) -> None:
+    _v1_store(parallax_home)
+    with SqliteLedgerStore(read_only=True) as ro:
+        assert ro.contract_version == 1
+        [legacy] = ro.checkpoints("s1")
+    assert legacy.checkpoint_id == "c1"
+    assert (legacy.holder_generation_at_commit, legacy.holder_session_id_at_commit) == (None, None)
+    with connect(parallax_home / DB_FILENAME) as conn:
+        assert read_version(conn) == 1  # reading never migrates
+
+
+def test_v1_store_upgrades_once_and_keeps_legacy_rows_unknown(parallax_home: Path) -> None:
+    _v1_store(parallax_home)
+    with SqliteLedgerStore() as store:
+        assert store.contract_version == CONTRACT_VERSION
+        [legacy] = store.checkpoints("s1")
+        assert (legacy.holder_generation_at_commit, legacy.holder_session_id_at_commit) == (
+            None,
+            None,
+        )
+        draft = replace(legacy, checkpoint_id="", holder_generation_at_commit=7)
+        fresh = store.commit_checkpoint(draft)
+        assert (fresh.holder_generation_at_commit, fresh.holder_session_id_at_commit) == (0, "s1")
+        assert store.checkpoints("s1") == [legacy, fresh]
+    with SqliteLedgerStore() as again:  # reopening does not rerun the migrations
+        assert again.checkpoints("s1")[1] == fresh
+
+
+def test_read_only_client_reads_new_ownership_after_live_upgrade(parallax_home: Path) -> None:
+    _v1_store(parallax_home)
+    with SqliteLedgerStore(read_only=True) as reader:
+        [legacy] = reader.checkpoints("s1")
+        with SqliteLedgerStore() as writer:
+            fresh = writer.commit_checkpoint(replace(legacy, checkpoint_id=""))
+        assert (fresh.holder_generation_at_commit, fresh.holder_session_id_at_commit) == (0, "s1")
+        assert reader.checkpoints("s1") == [legacy, fresh]

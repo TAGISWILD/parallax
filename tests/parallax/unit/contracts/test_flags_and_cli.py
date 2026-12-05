@@ -96,7 +96,7 @@ def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main(["--version"])
     assert exc.value.code == 0
-    assert "contract v1" in capsys.readouterr().out
+    assert "contract v3" in capsys.readouterr().out
 
 
 def test_flags_import_stays_light() -> None:

@@ -2,25 +2,25 @@
 name = "A · Delayed hook after takeover"
 owner = "P2"
 milestone = "M1"
-tests = ["test_a_delayed_hook_after_takeover.py"]
+tests = ["test_a_p2_handoff_boundaries.py::test_a_delayed_hook_after_takeover_cannot_replace_holder_or_inherit_actions"]
 
 [[scenario]]
 name = "A · Checkpoint 13 arrives after selection of 12"
 owner = "P2"
 milestone = "M1"
-tests = ["test_a_checkpoint_13_arrives_after_selection_of_12.py"]
+tests = ["test_a_p2_handoff_boundaries.py::test_a_checkpoint_13_after_selection_12_requires_explicit_new_selection", "../unit/handoff/test_sqlite_races.py"]
 
 [[scenario]]
 name = "A · Shared-worktree intervening edit"
 owner = "P2"
 milestone = "M1"
-tests = ["test_a_shared_worktree_intervening_edit.py"]
+tests = ["test_v5_s12_demo.py::test_v5_s12_shared_then_isolated_workflow"]
 
 [[scenario]]
 name = "A · Concurrent editing"
 owner = "P2"
 milestone = "M1"
-tests = ["test_a_concurrent_editing.py"]
+tests = ["test_v5_s12_demo.py::test_v5_s12_shared_then_isolated_workflow"]
 
 [[scenario]]
 name = "A · Hook dies before writing a gap"
@@ -32,7 +32,7 @@ tests = ["test_a_hook_dies_before_writing_a_gap.py"]
 name = "A · Branch rename, moved worktree, staged/untracked-only edits"
 owner = "P1 (P2 renders omissions)"
 milestone = "M1"
-tests = ["test_a_branch_rename_moved_worktree_staged_untracked_only.py", "test_a_handoff_omissions.py"]
+tests = ["test_a_branch_rename_moved_worktree_staged_untracked_only.py", "test_v5_s12_demo.py::test_v5_s12_omission_variants_stay_unknown"]
 
 [[scenario]]
 name = "A · Files/index/HEAD change during scan"
@@ -50,13 +50,13 @@ tests = ["test_a_unsupported_adapter_transcript_rotation_stalled_worker.py"]
 name = "A · Two offline machines resume one task"
 owner = "P2"
 milestone = "M1"
-tests = ["test_a_two_offline_machines_resume_one_task.py"]
+tests = ["test_a_p2_handoff_boundaries.py::test_a_two_offline_machines_resume_independent_imported_lineages"]
 
 [[scenario]]
 name = "A/A2 · Disk full, corruption, migration, old writer"
 owner = "P1 (store) + P2 (ops)"
 milestone = "M1"
-tests = ["test_a_a2_disk_full_corruption_migration_old_writer.py", "test_a_local_recovery.py"]
+tests = ["test_a_a2_disk_full_corruption_migration_old_writer.py", "../unit/ops/test_local_ops.py::test_manual_recovery_uses_verified_snapshot_without_claiming_later_history"]
 
 [[scenario]]
 name = "A2 · Artifact with conflicts, symlink escape, binary and exclusions"

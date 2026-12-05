@@ -68,7 +68,7 @@ root, go, task, source, cp, successor = sys.argv[1:7]
 store = SqliteLedgerStore(Path(root))
 while not Path(go).exists():
     time.sleep(0.001)
-result = store.take_over(TakeoverRequest(task, source, cp, cp, 0, successor))
+result = store.take_over(TakeoverRequest(task, source, cp, cp, 0, successor, cp))
 print(json.dumps({"ok": result.ok, "reason": result.reason}))
 """
 
@@ -134,6 +134,7 @@ def test_records_survive_reopen(seeded: tuple[Path, dict[str, str]]) -> None:
                 info["checkpoint"],
                 0,
                 json.loads(info["racers"])[0],
+                info["checkpoint"],
             )
         )
         assert result.ok
@@ -196,3 +197,35 @@ def test_read_only_store_refuses_writes(seeded: tuple[Path, dict[str, str]]) -> 
 def test_ids_are_uuid7(seeded: tuple[Path, dict[str, str]]) -> None:
     _, info = seeded
     assert ids.is_id(info["task"]) and ids.is_id(info["checkpoint"])
+
+
+def test_v1_store_upgrades_and_legacy_ownership_stays_unknown(tmp_path: Path) -> None:
+    from parallax.store.connect import connect
+    from parallax.store.migrate import MIGRATIONS, migrate
+
+    root = tmp_path / "old"
+    root.mkdir()
+    conn = connect(root / "ledger.db")
+    migrate(conn, root / "migrate.lock", migrations=MIGRATIONS[:1])  # a v1 store
+    t = T0
+    conn.executescript(
+        f"""
+        INSERT INTO repo_registration VALUES ('r','s','/r/.git','r',NULL,'{t}');
+        INSERT INTO worktree VALUES ('w','r','/r',0,'{t}');
+        INSERT INTO task VALUES ('t','r','goal','active',0,'s1','c1',NULL,'{t}');
+        INSERT INTO attempt VALUES ('a','t',1,'initial','{t}');
+        INSERT INTO request_update VALUES ('t',1,'initial','goal','d','{t}');
+        INSERT INTO session VALUES ('s1','t','a','claude_code','2','ref','w',NULL,NULL,'{t}',NULL);
+        INSERT INTO session_capture_state (session_id, coverage) VALUES ('s1','unknown');
+        INSERT INTO checkpoint VALUES ('c1','s1',1,NULL,NULL,1,NULL,'[]','unknown',NULL,'{t}');
+        """
+    )
+    conn.close()
+    with SqliteLedgerStore(root) as store:
+        assert store.contract_version == len(MIGRATIONS)
+        [legacy] = store.checkpoints("s1")
+        assert legacy.holder_generation_at_commit is None
+        assert legacy.holder_session_id_at_commit is None  # never backfilled
+        new = store.commit_checkpoint(draft("s1"))
+        assert (new.holder_generation_at_commit, new.holder_session_id_at_commit) == (0, "s1")
+        assert store.checkpoints("s1")[1] == new

@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 6); starts after M1 |
 | **v5 stage** | B |
 | **Branch prefix** | `p4/` |
-| **Status** | Not started |
+| **Status** | Built (S01 to S11); automatic delivery still gated on Dhruv's B evaluation |
 
 ## Goal
 
@@ -39,19 +39,19 @@ Deliberate lookup can ship on its own. Automatic delivery ships only if every B 
 
 ## Slices
 
-### S01 · Card schema and store  [ ]
+### S01 · Card schema and store  [x]
 
 - Contracts PR first: `002_cards.sql` with `card`, `card_revision` (immutable, `revision_no`, `supersedes`), `evidence`, `assumption`, `anchor`, `card_delivery`, `attempt_budget`, and an FTS5 table over question, conclusion and claim text. Immutability triggers like the checkpoint table.
 - `SqliteCardStore`: `create`, `revise` with `expected_revision_no` (conflict → error that preserves the submitted proposal), `revision`, `latest`.
 - Any change to conclusion, evidence, assumptions or material context creates a new revision; approval and applicability never carry over automatically (v5 §3).
 
-### S02 · Evidence, anchors and assumptions  [ ]
+### S02 · Evidence, anchors and assumptions  [x]
 
 - Evidence names the claim it supports, the source revision or dirty-state digest, procedure or review, result, issuer, environment and required assumptions (v5 §6). Example to test: a cross-replica Redis claim backed only by a single-process login test is **insufficient**; it must record a two-replica procedure and target configuration.
 - Anchors from PRISM: root-relative path, qualified symbol (from `symbol_table`), parser version, digest, role, verification method, observation, expiry.
 - Unclassified assumptions default to `REQUIRED`.
 
-### S03 · Applicability checker  [ ]
+### S03 · Applicability checker  [x]
 
 - For each assumption and anchor, verify with its method against a current observation: `symbol_digest`, `file_digest`, `config_key` (value at a key in a config file), `manual` (always `UNKNOWN` for automation).
 - Result per revision: `CHECKED` (all required assumptions verified), `CHANGED`, or `UNKNOWN`. Missing, changed, unreadable, ambiguous or expired required assumptions block every automatic path (v5 §6). Informational gaps are shown as limitations.
@@ -59,24 +59,24 @@ Deliberate lookup can ship on its own. Automatic delivery ships only if every B 
 - A merge is a delivery observation, not proof. Squash merges need destination mapping and renewed checks; a revert removes automatic eligibility for affected revisions.
 - **Tests:** `B · Unrelated merge, squash, revert, external config drift` (unchanged symbols do not approve a conclusion).
 
-### S04 · Relationship to PRISM decision memory  [ ]
+### S04 · Relationship to PRISM decision memory  [x]
 
 - Read `decision_memory.py` and `writers/decisions.py`. Choose one and record it in `decisions.md`: (a) cards wrap existing decisions as imported revisions with `UNKNOWN` applicability, or (b) existing decisions stay as they are and cards are separate, with a one-way import command.
 - Do not change PRISM decision behaviour when Parallax is disabled.
 
-### S05 · Explicit authoring and deliberate lookup  [ ]
+### S05 · Explicit authoring and deliberate lookup  [x]
 
 - CLI: `parallax card new`, `revise`, `conclude`, `withdraw`, `show`, `list`, `lookup "QUERY"`.
 - MCP tool `parallax_card_lookup(query, anchors?)`: deliberate, separately measured, obeys the delivery policy; returns entries with origin and limitations.
 - Agents may *propose* a card (draft) through MCP; only a human or explicit CLI action concludes it.
 
-### S06 · Retrieval  [ ]
+### S06 · Retrieval  [x]
 
 - Candidates: anchor overlap with the current context (paths and symbols from PRISM's packet for the prompt) plus lexical match (FTS5 BM25), with a discount for broadly touched utilities (anchor document frequency).
 - **Filter eligibility before ranking** (v5 §6): editorial state concluded, current applicability `CHECKED`, no unresolved conflict for the scope, not quarantined, not withdrawn. Unknown dependency scope → deliberate lookup only.
 - No embeddings in this phase; vectors are a P5 ablation.
 
-### S07 · Attempt budget and delivery log  [ ]
+### S07 · Attempt budget and delivery log  [x]
 
 - Automatic delivery: at most 3 short entries and an initial cumulative 1,000-token automatic card budget **per attempt** (tuning defaults). Count entries, automatic expansions, retries and evidence text. Handoff and code budgets are reserved separately.
 - Budget state lives in `attempt_budget`; it survives restarts and normal resume; a new revision does not reset it; only an explicit new attempt starts a new budget, and that is recorded (v5 §6, D4).
@@ -84,22 +84,22 @@ Deliberate lookup can ship on its own. Automatic delivery ships only if every B 
 - Token estimates use the destination tokenizer where available, otherwise a conservative bound.
 - **Tests:** `B · Restart, normal resume, new session, new revision`.
 
-### S08 · Rendering and delivery paths  [ ]
+### S08 · Rendering and delivery paths  [x] (own frame until P2's handoff.delivery lands)
 
 - Render entries through `handoff.delivery` with the untrusted-data framing, origin, evidence summary and limitations (v5 §5). No instruction priority, no tool permissions.
 - Delivery points: prompt-time and mid-session only where the adapter manifest says delivery is supported; otherwise deliberate lookup.
 - Feature flag `parallax_cards` (default off) controls automatic delivery separately from deliberate lookup.
 
-### S09 · Local conflicts  [ ]
+### S09 · Local conflicts  [x]
 
 - Contradictory concluded revisions on the same scope form a conflict set. Affected automatic reuse is suppressed until a human resolves the exact revisions and scope; a newly arriving contradictory revision reopens it. Proposals are never discarded (v5 §3, §6).
 - **Tests:** `B/D · Three contradictory revisions, later resolution, new arrival` (local half; the team half belongs to Stage D).
 
-### S10 · Publication preview for P6  [ ]
+### S10 · Publication preview for P6  [x]
 
 - `cards.publish.preview(revision, audience)`: shows exactly which fields, metadata and evidence links would be visible. A public field must not expose a private attachment, anchor, title or conflict description through a reference (v5 §5).
 
-### S11 · Acceptance fixtures owned by P4  [ ]
+### S11 · Acceptance fixtures owned by P4  [x]
 
 - `B · Unrelated merge, squash, revert, external config drift`
 - `B/D · Required configuration unreadable, changed or expired` (zero automatic entries on prompt and mid-session paths; deliberate lookup explains why)
@@ -120,6 +120,17 @@ Hosted distillation and vectors (P5); team publication (P6); automatic team reus
 ## Notes for the next slice
 
 <!-- Each PR appends one or two lines here. -->
+
+- **Order and numbering (D18):** the cards schema is `003_cards.sql`, contract v3, stacked on Atharva's PR #3 (v2). This branch also implements v2 in `SqliteLedgerStore` (P1 work PR #3 needed), so merge #3 first, then this.
+- **S01/S02:** `SqliteCardStore(ledger)` shares the ledger database and write lock (`write_transaction()` / `read_connection()` on the ledger). `create(repo_id, ...)` per the v3 contract. Only explicit or human revisions can conclude; distilled (P5) and agent proposals stay drafts. Evidence sufficiency is `cards.evidence.assess(evidence, requires={"replicas": ">=2", ...})` over `key=value` environment facets.
+- **Anchors:** file digests, symbol digests (Python via `ast`; other languages through PRISM's parsers when `prism-ctx` is installed, otherwise `unsupported`), config keys in JSON/TOML/INI, and manual. Line endings are normalised, since CRLF checkouts are not changes. The parser and version are recorded; if the parser changes after anchoring, applicability is `UNKNOWN` (`stale_parser`), never `CHANGED`. CI has no PRISM installed, so the PRISM symbol tests skip there; run them locally with `prism-ctx`.
+- **S03:** an anchor only establishes an assumption when its method equals the assumption's. No required assumptions means `UNKNOWN` (unknown dependency scope). Evidence whose source commit is not an ancestor of HEAD (squash, rebase, revert) is a limitation.
+- **S04 (D17):** option (b): `parallax card import-decisions` creates draft cards with no assumptions; PRISM's files are only read.
+- **S05:** `parallax card new|revise|conclude|withdraw|assume|evidence|show|list|check|lookup|conflicts|resolve|import-decisions|preview`. `parallax/cli.py` gained subcommand plumbing and one registration line (P2's hotspot). There is no `parallax repo register` / `task start` command yet (P2), so cards need a worktree registered through `capture.identity`. The MCP tools `parallax_card_lookup` and `parallax_card_propose` are served over stdio by `parallax card serve-mcp` (`cards/mcp_server.py`, standard library only). Lookups are logged as `deliberate` against the selected task's attempt and never spend the automatic budget. PRISM's own MCP server can register the same functions later if one server is preferred (D7).
+- **S06/S07/S08:** eligibility is filtered before ranking with a fresh recorded applicability check. Budget limits default to 3 entries, 1,000 tokens and a 200-token control allowance per attempt; spending is summed from the delivery log. `parallax.hook` prints the framed delivery only with `parallax_cards` on and only where the adapter manifest supports the delivery point.
+- **S09:** scope = normalised question. **S10:** field rules for `team`/`public` are a proposal for P6 (D9).
+- **Phase gate:** deliberate lookup and all four P4 fixtures pass. Automatic delivery still needs Dhruv's B evaluation (P3 scorecard) before it can be turned on by default.
+
 
 ## Kickoff prompt (first session of P4)
 

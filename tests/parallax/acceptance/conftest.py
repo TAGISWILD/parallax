@@ -62,3 +62,7 @@ def capture(
         identity.select_task(git_repo.path, store, task.task_id)
         root = store.root
     yield Capture(git_repo, task.task_id, root)
+
+
+# P4 acceptance scenarios reuse the card fixture (additive; P3 owns this file).
+from tests.parallax.unit.cards.conftest import cards  # noqa: E402, F401

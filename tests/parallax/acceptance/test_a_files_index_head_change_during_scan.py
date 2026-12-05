@@ -37,14 +37,33 @@ def test_head_moves_once_then_bounded_retry_succeeds(git_repo: GitRepo) -> None:
     assert obs.head_start == obs.head_end == git_repo.git("rev-parse", "HEAD")
 
 
-def test_index_never_settles_is_labelled_unstable(git_repo: GitRepo) -> None:
+def test_index_never_settles_is_labelled_unstable(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[int] = []
+
     def stage_something(attempt: int) -> None:
+        attempts.append(attempt)
         git_repo.write("churn.txt", str(attempt))
         git_repo.git("add", "churn.txt")
 
-    obs = observe_worktree(
-        _wt(git_repo), CapturePolicy(), 1500, token_key=KEY, on_scan=stage_something
+    # Controllable budget, independent of runner speed: ample for two full attempts
+    # (each reads the index fingerprint twice), exhausted after that.
+    reads = {"index": 0}
+    real_index_fingerprint = wt_mod._index_fingerprint
+
+    def index_fingerprint(*args: Any) -> str:
+        reads["index"] += 1
+        return real_index_fingerprint(*args)
+
+    monkeypatch.setattr(wt_mod, "_index_fingerprint", index_fingerprint)
+    monkeypatch.setattr(
+        wt_mod._Clock, "remaining", lambda self: -1.0 if reads["index"] >= 4 else 10.0
     )
+    obs = observe_worktree(
+        _wt(git_repo), CapturePolicy(), 10_000, token_key=KEY, on_scan=stage_something
+    )
+    assert attempts == [1, 2]  # bounded retry, and the index moved again
     assert obs.stability is FsStability.UNSTABLE
     assert obs.working_fingerprint is None
 
