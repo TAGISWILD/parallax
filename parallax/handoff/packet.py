@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import suppress
 from dataclasses import dataclass
+from typing import Literal
 
+from parallax.capture.checkpoints import covered_until
 from parallax.contracts import clock
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.records import (
@@ -13,6 +16,7 @@ from parallax.contracts.records import (
     CaptureGap,
     Checkpoint,
     Coverage,
+    EventKind,
     PlanSnapshot,
     RequestUpdate,
     Task,
@@ -46,6 +50,9 @@ class HandoffPacket:
     lineage_complete: bool
     plan: PlanSnapshot | None
     plan_checkpoint_id: str | None
+    # "uncertain": the plan may have been recorded before its session's holding
+    # period began (P1 checkpoints copy the session's latest plan).
+    plan_provenance: PlanProvenance | None
     comparison: ComparisonReport
     source_capture: tuple[str, str] | None
     destination_capture: tuple[str, str] | None
@@ -61,6 +68,18 @@ class HandoffPacket:
     labels: tuple[str, ...]
 
 
+PlanProvenance = Literal["established", "uncertain"]
+
+
+def _plan_items(raw: object) -> tuple[tuple[str, str], ...] | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return tuple((str(s), str(t)) for s, t in json.loads(raw))
+    except (ValueError, TypeError):
+        return None
+
+
 def _age(at: str, now: str) -> int | None:
     try:
         elapsed = (clock.parse_time(now) - clock.parse_time(at)).total_seconds()
@@ -72,6 +91,58 @@ def _age(at: str, now: str) -> int | None:
 class PacketBuilder:
     def __init__(self, store: LedgerStore) -> None:
         self.store = store
+
+    def _plan_provenance(self, checkpoint: Checkpoint) -> PlanProvenance | Literal["excluded"]:
+        """Whether a checkpoint's plan was recorded inside its holding period.
+
+        P1 copies the session's latest plan into every checkpoint, so a holder's
+        checkpoint can carry a plan recorded while that session was only
+        exploring. Event positions, not clocks, bound the holding period: events
+        covered by the session's last checkpoint before the period predate it, and
+        events after the period's first checkpoint follow it.
+        """
+        plan = checkpoint.plan
+        generation = checkpoint.holder_generation_at_commit
+        if plan is None or generation is None:
+            return "uncertain"
+        session_id = checkpoint.session_id
+        chain = sorted(self.store.checkpoints(session_id), key=lambda c: c.seq)
+        period = [
+            c
+            for c in chain
+            if c.holder_generation_at_commit == generation
+            and c.holder_session_id_at_commit == checkpoint.holder_session_id_at_commit
+        ]
+        first = period[0] if period else checkpoint
+        before = [c for c in chain if c.seq < first.seq]
+        previous = before[-1] if before else None
+        recorded = [
+            number
+            for number, event in enumerate(self.store.events(session_id), start=1)
+            if event.kind is EventKind.PLAN_UPDATED
+            and event.observed_at == plan.captured_at
+            and _plan_items(event.fields.get("plan_items")) == plan.items
+        ]
+        if recorded and recorded[-1] <= covered_until(previous):
+            return "excluded"
+        if recorded and recorded[-1] > covered_until(first):
+            return "established"
+        # The first session opened holds generation 0 from its first event.
+        if generation == 0 and session_id == checkpoint.holder_session_id_at_commit:
+            return "established" if previous is None else "uncertain"
+        return "uncertain"
+
+    def _select_plan(
+        self, history: tuple[Checkpoint, ...]
+    ) -> tuple[Checkpoint | None, PlanProvenance | None]:
+        """Newest lineage plan not proven to predate its holding period."""
+        for candidate in reversed(history):
+            if candidate.plan is None:
+                continue
+            provenance = self._plan_provenance(candidate)
+            if provenance != "excluded":
+                return candidate, provenance
+        return None, None
 
     def _history(self, checkpoint: Checkpoint, task_id: str) -> tuple[tuple[Checkpoint, ...], bool]:
         """Follow selected handoff ancestry, never unrelated parallel sessions."""
@@ -164,7 +235,7 @@ class PacketBuilder:
                 raise InvalidRecordError("destination worktree belongs to a different repository")
         comparison = compare(source, destination)
         history, lineage_complete = self._history(checkpoint, task.task_id)
-        plan_checkpoint = next((c for c in reversed(history) if c.plan is not None), None)
+        plan_checkpoint, plan_provenance = self._select_plan(history)
         plan = plan_checkpoint.plan if plan_checkpoint else None
         coverage, last_event, last_checkpoint = self.store.coverage(session.session_id)
         lineage_sessions = tuple(dict.fromkeys(c.session_id for c in history))
@@ -230,6 +301,8 @@ class PacketBuilder:
             labels.append("newer_requests")
         if checkpoint.checkpoint_id != selection.source_tip.checkpoint_id:
             labels.append("historical_checkpoint")
+        if plan_provenance == "uncertain":
+            labels.append("plan_provenance_unknown")
         generated = clock.now()
         return HandoffPacket(
             task,
@@ -243,6 +316,7 @@ class PacketBuilder:
             lineage_complete,
             plan,
             plan_checkpoint.checkpoint_id if plan_checkpoint else None,
+            plan_provenance,
             comparison,
             (source.started_at, source.ended_at) if source else None,
             (destination.started_at, destination.ended_at) if destination else None,

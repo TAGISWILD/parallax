@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import itertools
+import json
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+from parallax.capture.checkpoints import build_draft
 from parallax.contracts import clock, ids
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.digest import sha256_hex
@@ -21,6 +23,7 @@ from parallax.contracts.records import (
     Outcome,
     PlanSnapshot,
     RequestKind,
+    Session,
     TaskState,
     TestRun,
     WorktreeObservation,
@@ -642,3 +645,102 @@ def test_late_discovered_ancestor_gap_downgrades_packet(world: World) -> None:
     text = render(packet, 100_000).text
     assert f'Capture gap session `"{original.session_id}"`' in text
     assert "ancestor loss" in text
+
+
+# --------------------------------------------------- plan provenance (real P1 drafts)
+
+
+class _P1Task:
+    """Two sessions checkpointing through P1's real draft builder."""
+
+    def __init__(self) -> None:
+        self.store = InMemoryLedgerStore()
+        repo = self.store.register_repo("/p1/.git", "p1")
+        wt = self.store.register_worktree(repo.repo_id, "/p1", False)
+        task, _ = self.store.start_task(repo.repo_id, "Fix the login redirect")
+        self.task_id = task.task_id
+        self.a, self.b = (
+            self.store.open_session(
+                task.task_id, "claude_code", "2", ref, wt.worktree_id, None, None
+            )
+            for ref in ("p1-a", "p1-b")
+        )
+        self.service = ResumeService(self.store)
+        self._n = itertools.count(1)
+
+    def plan(self, session: Session, text: str) -> None:
+        n = next(self._n)
+        self.store.ingest(
+            CapturedEvent(
+                session.session_id,
+                EventKind.PLAN_UPDATED,
+                f"plan-{n}",
+                None,
+                f"2026-01-01T00:00:{n:02d}.000Z",
+                {"plan_items": json.dumps([["pending", text]])},
+            )
+        )
+
+    def checkpoint(self, session: Session) -> Checkpoint:
+        return self.store.commit_checkpoint(build_draft(self.store, session, None))
+
+    def hand_to_b(self) -> None:
+        assert self.service.take_over(
+            self.service.select(self.task_id), self.b.session_id
+        ).result.ok
+
+    def packet(self) -> HandoffPacket:
+        return PacketBuilder(self.store).build(self.service.select(self.task_id), None)
+
+
+def _plan_text(packet: HandoffPacket) -> str | None:
+    return packet.plan.items[0][1] if packet.plan else None
+
+
+def test_exploratory_plan_checkpointed_before_takeover_is_not_inherited() -> None:
+    world = _P1Task()
+    world.plan(world.a, "A's plan")
+    world.checkpoint(world.a)
+    world.plan(world.b, "B's exploratory plan")
+    world.checkpoint(world.b)  # B is not holder yet
+    world.hand_to_b()
+    first = world.checkpoint(world.b)  # carries B's old plan: P1 copies the latest one
+    second = world.checkpoint(world.b)
+    assert first.plan is not None and first.plan.items[0][1] == "B's exploratory plan"
+    assert second.plan == first.plan
+    packet = world.packet()
+    assert _plan_text(packet) == "A's plan"
+    assert packet.plan_provenance == "established"
+    assert packet.lineage_complete
+    assert "plan_provenance_unknown" not in packet.labels
+    assert "provenance established" in render(packet, 100_000).text
+
+
+def test_plan_without_a_boundary_checkpoint_is_marked_uncertain() -> None:
+    world = _P1Task()
+    world.plan(world.a, "A's plan")
+    world.checkpoint(world.a)
+    world.plan(world.b, "B's plan, before or after takeover")  # no B checkpoint yet
+    world.hand_to_b()
+    world.checkpoint(world.b)
+    packet = world.packet()
+    assert _plan_text(packet) == "B's plan, before or after takeover"
+    assert packet.plan_provenance == "uncertain"
+    assert "plan_provenance_unknown" in packet.labels
+    assert "provenance uncertain" in render(packet, 100_000).text
+
+
+def test_plan_recorded_during_the_holding_period_is_established() -> None:
+    world = _P1Task()
+    world.plan(world.a, "A's plan")
+    world.checkpoint(world.a)
+    world.plan(world.b, "B's exploratory plan")
+    world.checkpoint(world.b)
+    world.hand_to_b()
+    world.checkpoint(world.b)
+    world.plan(world.b, "B's plan as holder")
+    world.checkpoint(world.b)
+    packet = world.packet()
+    assert _plan_text(packet) == "B's plan as holder"
+    assert packet.plan_provenance == "established"
+    assert "plan_provenance_unknown" not in packet.labels

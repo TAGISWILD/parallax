@@ -168,7 +168,7 @@ def render(
         (
             "Recorded plan",
             [
-                f"Source {_literal(packet.plan.source)}; plan checkpoint {_literal(packet.plan_checkpoint_id)}; captured {_literal(packet.plan.captured_at)}; age seconds {_literal(packet.plan_age_seconds)}",
+                f"Source {_literal(packet.plan.source)}; plan checkpoint {_literal(packet.plan_checkpoint_id)}; captured {_literal(packet.plan.captured_at)}; age seconds {_literal(packet.plan_age_seconds)}; provenance {packet.plan_provenance}",
                 *[f"- {_literal(status)}: {_literal(text)}" for status, text in packet.plan.items],
             ]
             if packet.plan
