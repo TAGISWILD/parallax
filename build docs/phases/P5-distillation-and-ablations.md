@@ -220,7 +220,7 @@ P5 only. Review the contract proposal before using these commands on a real stor
   Its contract-only patch passed 107 contract/store tests on a clean main archive
   without P5 feature code. Approval from all three owners is still required.
 
-- Final local checks: **1008 passed, 1 skipped** (optional PRISM parser module absent).
+- Final local checks: **1013 passed, 1 skipped** (optional PRISM parser module absent).
   Latest targeted P5/accounting tests also pass. Ruff check/format and source/test
   mypy pass for darwin, linux and win32 targets. The feature work is published in
   [PR #13](https://github.com/TAGISWILD/parallax/pull/13), stacked on #12. GitHub CI
@@ -235,3 +235,11 @@ P5 only. Review the contract proposal before using these commands on a real stor
   worktree and change source exclusions before admission, while queued, at request
   initiation, during response waiting and immediately before final staging. Missing
   or replaced source worktrees and malformed policy files refuse processing.
+
+- Dhruv's #12 schema review is addressed in `36cce0c` and integrated into #13:
+  job source session/checkpoint/deletion generation cannot be reassigned by updates,
+  and loss-marker reasons accept only the six supported codes. All five added
+  regressions failed before the schema change and pass afterward. The isolated
+  contract tree passes 955 tests; the integrated P5 tree passes 1013 tests (each
+  with one optional PRISM skip). Ruff and source/test mypy pass. Both PRs still
+  require owner re-review and successful current-head CI before merging.
