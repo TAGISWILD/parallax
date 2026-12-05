@@ -27,7 +27,9 @@ def new_file(destination: Path) -> Iterator[Path]:
     temporary = Path(name)
     try:
         yield temporary
-        with temporary.open("rb") as stream:
+        # Windows _commit (os.fsync) requires a writable descriptor.
+        # r+b preserves the already-completed backup/archive bytes.
+        with temporary.open("r+b") as stream:
             os.fsync(stream.fileno())
         # Atomic no-replace publication on the same filesystem. Never rename over
         # a user file, including an existing symlink or an earlier backup.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 from dataclasses import replace
@@ -250,3 +251,26 @@ def test_manual_recovery_uses_verified_snapshot_without_claiming_later_history(
         assert ResumeService(recovered).take_over(selected, successor.session_id).result.ok
         assert recovered.task(source.task_id).current_checkpoint_id != later.checkpoint_id
     assert damaged_path.read_bytes() == b"fixture damaged database"
+
+
+def test_private_publication_syncs_writable_descriptor_without_changing_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from parallax.ops.private import write_new
+
+    original = os.fsync
+    synced = []
+
+    def require_writable(fd: int) -> None:
+        # A zero-byte write checks descriptor access without altering bytes. This
+        # enforces the access Windows _commit needs, including on POSIX runners.
+        os.write(fd, b"")
+        original(fd)
+        synced.append(fd)
+
+    monkeypatch.setattr("parallax.ops.private.os.fsync", require_writable)
+    destination = tmp_path / "archive.pxl"
+    write_new(destination, b"complete archive\n")
+    assert destination.read_bytes() == b"complete archive\n"
+    assert len(synced) == 2
+    assert not list(tmp_path.glob(".parallax-*"))
