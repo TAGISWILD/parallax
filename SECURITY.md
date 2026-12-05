@@ -62,15 +62,63 @@ duplicate compute is possible and counted. Actual compute, review effort and tok
 cost are not invented from request counts. The OS worker lock prevents a second live
 worker from recovering another worker's in-flight job.
 
-Model output is untrusted, bounded and validated. It stays a **quarantined proposal**,
-not an approved/concluded/published/retrievable card. P4 needs an atomic CardStore
-materialization and deletion-link contract before S06 can be enabled. P5 source
-suppression purges P5 jobs/proposals; it does not delete P1 capture, backups, exports,
-provider memory, or text already shown to a user. Logical row deletion is not a
-forensic disk-erasure guarantee.
+Model output is untrusted, bounded and validated. The worker stages a quarantined
+proposal and never automatically creates or releases a card. An explicit
+`distill materialize --job ID --author NAME` rechecks source worktree policy,
+canonical response and the worker's staged input digest, then uses CardStore's
+atomic contract v5 method. The new revision is a quarantined `DISTILLED` `DRAFT`,
+with no invented evidence, approval, applicability or publication. Proposed text
+is not a verified conclusion. Rejected alternatives and checkpoint references
+remain in the linked bounded staged proposal; they are not fabricated as evidence
+or assumptions in CardStore.
 
-The proposed contract v4 migration and its writer-version fence require a separate
-contracts PR and all three owners' review before this feature can merge. Existing
-v3 writers must refuse writes once that migration is applied. Do not apply this
-unreviewed proposal to a valuable store; tests and local smoke checks use new
-throwaway stores only. No M2 or held-out benefit gate is claimed by unit fixtures.
+The immutable origin follows every revision of that card, including later human
+edits. Materialization and human edits never extend the original capture TTL or
+exempt the card from withdrawal/source suppression. All serving reads, metadata,
+search and candidate paths fence expired or invalid origins before lazy expiry
+cleanup. Discard purges managed revisions, evidence/assumptions/anchors, approvals,
+applicability, quarantine and FTS rows in the same transaction. Body-free origin
+and delivery receipts survive; delivery tokens and entry spending never reset.
+A purged/expired delivered card produces a content-free correction notice.
+
+Affected conflict scopes are redacted and resolutions invalidated. Zero/one-member
+sets dissolve; surviving contradictions require human re-review, with the original
+scope no longer available. A new exact-revision resolution is recorded as reviewed.
+Editorial quarantine release never removes the origin or overrides its lifetime.
+
+P5 source suppression covers jobs, proposals and linked CardStore descendants,
+not P1 capture, independently re-entered cards, backups, exports, provider memory
+or text already shown. Logical row/FTS deletion is not forensic erasure of database
+pages, FTS segments or WAL. Durable human adoption requires a separate reviewed
+policy; no implicit exemption or automatic publication is supplied here.
+
+Contract v4 was merged in #12. Proposed contract v5 is isolated in #17 and requires
+all three owners' review before this integration can merge. Old v4 writers refuse
+writes after v5 migration. Tests use throwaway stores; no valuable user store has
+been upgraded by this development work. M2, real held-out ablations and default
+enablement remain pending.
+
+V5 review hardening freezes the capture instant and expiry in the schema. The
+final origin insert samples a fresh timestamp after card/index/quarantine writes
+and rejects expiry at that instant, rolling back the entire materialization. A
+content-bearing delivery must still have live source/consent authority at its
+final receipt write; expiry or revocation during tokenization skips the entry
+without spending tokens or adding no-repeat state. The accepted receipt retains
+its original budget cost through later purge. Writers stamp canonical UTC times
+inside the owning write transaction; the schema is not protection against a local
+SQL writer intentionally backdating timestamps or tampering with the database.
+
+Conflict listings redact scopes involving expired sources before lazy purge.
+Resolutions validate surviving members inside their write transaction and enforce
+the final resolution timestamp in SQL. Human re-resolution of a redacted set
+survives refresh only when all surviving cards still conclude on the same current
+scope. One overlapping card that changed questions cannot pull a different scope
+into the redacted set. Until
+expired members are purged, resolution refuses and requests expiry cleanup rather
+than accepting an unseen member.
+
+The original deadline appears in staged-draft listings and before materialization
+and human editing/concluding. New entries and corrections share a full card UUID,
+revision number and full revision UUID. Body-free historical label metadata is
+backfilled from v4 deliveries, so purged-content notices can retain the original
+card identity without retaining its question or conclusion.

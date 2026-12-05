@@ -22,12 +22,13 @@ from pathlib import Path
 
 from parallax.cards import budget
 from parallax.cards.applicability import check_and_record
-from parallax.cards.render import frame, render_entry, render_notice
+from parallax.cards.render import frame, reference, render_entry, render_notice
 from parallax.cards.retrieve import automatic_candidates
 from parallax.cards.store import SqliteCardStore
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.cards import Applicability, CardRevision
 from parallax.contracts.records import WorktreeObservation
+from parallax.contracts.store import NotFoundError
 
 DELIVERY_POINTS = {"UserPromptSubmit": "prompt", "SessionStart": "session_start"}
 
@@ -94,11 +95,18 @@ def deliver(
     already = budget.delivered(ledger, attempt_id, destination)
     told = budget.noticed(ledger, attempt_id, destination)
     for revision_id in sorted(already - told):
-        delivered = store.revision(revision_id)
-        reason = _notice_reason(store, delivered, root, observation)
-        if reason is None:
-            continue
-        text = render_notice(delivered, reason)
+        try:
+            delivered = store.revision(revision_id)
+            reason = _notice_reason(store, delivered, root, observation)
+            if reason is None:
+                continue
+            text = render_notice(delivered, reason)
+        except NotFoundError:
+            # The historical receipt still spends its budget, but purged source
+            # text must not be rehydrated even to explain its withdrawal.
+            prior = budget.historical_reference(ledger, attempt_id, revision_id, destination)
+            label = reference(*prior, revision_id) if prior else f"revision {revision_id}"
+            text = f"- correction: {label} delivered earlier is no longer available; do not rely on it."
         tokens, name = budget.estimate_tokens(text, tokenizer)
         try:
             budget.record(
@@ -132,7 +140,7 @@ def deliver(
                 tokens,
                 name,
             )
-        except budget.BudgetExceeded:
+        except (budget.BudgetExceeded, budget.DeliveryUnavailable):
             skipped.append(revision.revision_id)
             continue
         except budget.AlreadyDelivered:
