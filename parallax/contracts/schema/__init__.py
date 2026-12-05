@@ -1,0 +1,14 @@
+"""Packaged SQL schema files for the local store."""
+
+from __future__ import annotations
+
+from importlib import resources
+
+SCHEMA_FILES: tuple[str, ...] = ("local_v1.sql",)
+
+
+def load_schema(name: str = "local_v1.sql") -> str:
+    """Return the text of a packaged schema file."""
+    if name not in SCHEMA_FILES:
+        raise KeyError(f"unknown schema file: {name}")
+    return resources.files(__name__).joinpath(name).read_text(encoding="utf-8")

@@ -12,7 +12,7 @@ Record each decision once: the date, what was decided, who agreed, and what it r
 | D4 | Attempt lifecycle | Resume within the same task keeps the attempt and budget; a new attempt only via `parallax task retry` or an explicit replacement request | _open_ | | |
 | D5 | Local schema v1 | 01-contracts §5 | _open_ | | |
 | D6 | Local operational limits | DB 512 MiB soft cap, WAL checkpoint at 64 MiB, busy timeout 250 ms in hooks / 5 s in CLI, event retention 30 days, pinned handoffs never pruned | _open_ | | |
-| D7 | Where Parallax code lives | `parallax/` package inside the `prism` repo, shipped in `prism-ctx`, off by default | _open_ | | |
+| D7 | Where Parallax code lives | `parallax/` package inside the `prism` repo, shipped in `prism-ctx`, off by default | Standalone `parallax` repo, package `parallax-ctx`, off by default. Hook wiring into `prism/hooks/` and `prism/integrations/` (P1 S06 to S08) becomes a small follow-up PR in the `prism` repo. Pending Atharva and Dhruv | 2026-12-05 | Aashutosh |
 | D8 | App-data directory | `<prism config_home()>/parallax/` with owner-only permissions, overridable by `PARALLAX_HOME` | _open_ | | |
 
 ## Before P5 dispatch
@@ -41,3 +41,5 @@ Record each decision once: the date, what was decided, who agreed, and what it r
 ## Later decisions
 
 <!-- Add new rows as decisions are made. -->
+
+Note (2026-12-05): the P0 code implements the *proposal* values for D3, D4, D5 and D8 as defaults (`parallax/contracts/policy.py`, `store.py`, `schema/local_v1.sql`, `PARALLAX_HOME`). Accepting them only means filling in the Decision column; changing them means a contracts PR.
