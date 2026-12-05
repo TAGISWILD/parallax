@@ -1,0 +1,37 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "11111111-aaaa-4bbb-8ccc-000000000001",
+        "command_digest": "sha256:acb94cba0ad986524e161223aad578b21c36f7a9d5076012355f1ef801af938e",
+        "exit_code": 1,
+        "outcome": "failed",
+        "program": "python",
+        "test_scope": "tests/test_login.py",
+        "tool": "Bash"
+      },
+      "kind": "command_finished"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "permission_mode": "default",
+    "session_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "tool_input": {
+      "command": "python -m pytest tests/test_login.py -q",
+      "description": "run tests"
+    },
+    "tool_name": "Bash",
+    "tool_response": {
+      "exit_code": 1,
+      "interrupted": false,
+      "stderr": "",
+      "stdout": "1 failed"
+    },
+    "transcript_path": "/home/dev/.claude/projects/demo/session.jsonl"
+  },
+  "provisional": true
+}

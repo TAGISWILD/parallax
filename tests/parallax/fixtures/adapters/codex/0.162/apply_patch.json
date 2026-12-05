@@ -1,0 +1,40 @@
+{
+  "expected": [
+    {
+      "fields": {
+        "adapter_session_ref": "22222222-aaaa-4bbb-8ccc-000000000002",
+        "outcome": "ok",
+        "target_path": "src/app.py",
+        "tool": "apply_patch"
+      },
+      "kind": "file_edited"
+    },
+    {
+      "fields": {
+        "adapter_session_ref": "22222222-aaaa-4bbb-8ccc-000000000002",
+        "outcome": "ok",
+        "target_path": "tests/test_app.py",
+        "tool": "apply_patch"
+      },
+      "kind": "file_edited"
+    }
+  ],
+  "hook": "PostToolUse",
+  "note": "Synthetic and sanitised; P3 replaces with recorded payloads for the pinned version.",
+  "payload": {
+    "cwd": "/work/demo",
+    "hook_event_name": "PostToolUse",
+    "session_id": "22222222-aaaa-4bbb-8ccc-000000000002",
+    "tool_input": {
+      "command": [
+        "apply_patch",
+        "*** Begin Patch\n*** Update File: src/app.py\n@@\n-a\n+b\n*** Add File: tests/test_app.py\n+x\n*** End Patch"
+      ]
+    },
+    "tool_name": "apply_patch",
+    "tool_response": "Success",
+    "transcript_path": "/home/dev/.codex/sessions/rollout.jsonl",
+    "turn_id": "turn-1"
+  },
+  "provisional": true
+}
