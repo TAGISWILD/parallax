@@ -36,10 +36,12 @@ repo_app = typer.Typer(help="Register repository/worktree identity.")
 task_app = typer.Typer(help="Select tasks and record explicit requests.")
 handoff_app = typer.Typer(help="Inspect private local handoff history.")
 worktree_app = typer.Typer(help="Create isolated worktrees for concurrent agents.")
+note_app = typer.Typer(help="Working notes: what an agent was doing and planned next (D19).")
 app.add_typer(repo_app, name="repo")
 app.add_typer(task_app, name="task")
 app.add_typer(handoff_app, name="handoff")
 app.add_typer(worktree_app, name="worktree")
+app.add_typer(note_app, name="note")
 # Registration imports only command definitions; no store/model I/O.
 
 app.add_typer(distill_app, name="distill")
@@ -209,6 +211,49 @@ def _request(ctx: typer.Context, text: str, kind: str, task_id: str | None) -> N
     with _context(ctx) as c:
         update = c.store.append_request(c.task(task_id).task_id, RequestKind(kind), text)
         _emit({"schema_version": 1, "request": asdict(update), "attempt_unchanged": True})
+
+
+def _note_json(note: Any) -> dict[str, Any]:
+    from dataclasses import asdict
+
+    data = asdict(note)
+    data["source"] = note.source.value
+    return data
+
+
+@note_app.command("add")
+@guarded
+def note_add(
+    ctx: typer.Context,
+    text: str,
+    task_id: Annotated[str | None, typer.Option("--task")] = None,
+    session_id: Annotated[str | None, typer.Option("--session")] = None,
+    author: Annotated[str, typer.Option("--author")] = "local user",
+) -> None:
+    """Record a working note for the next agent. Secrets and private paths are redacted."""
+    from parallax.capture.notes import add_explicit
+
+    with _context(ctx) as c:
+        reg = c.registration()
+        note = add_explicit(
+            c.store, reg.dirs.toplevel, c.task(task_id).task_id, text, author, session_id
+        )
+        if note is None:
+            raise ValueError("nothing left to record after redaction")
+        _emit({"schema_version": 1, "note": _note_json(note)})
+
+
+@note_app.command("list")
+@guarded
+def note_list(
+    ctx: typer.Context, task_id: Annotated[str | None, typer.Option("--task")] = None
+) -> None:
+    """Show a task's working notes, newest first (private, local)."""
+    from parallax.capture.notes import NotesStore
+
+    with _context(ctx) as c:
+        notes = NotesStore(c.store).for_task(c.task(task_id).task_id)
+        _emit({"schema_version": 1, "notes": [_note_json(n) for n in notes]})
 
 
 @task_app.command("amend")

@@ -435,6 +435,13 @@ class CardStore(Protocol):
 - `CardStore.revisions(card_id)` added. `revise` raises `RevisionConflictError(current, proposal)` on a stale `expected_revision_no`; nothing is written and the proposal is kept on the error.
 - Schema `003_cards.sql`: immutable `card_revision`, `evidence`, `assumption`, `anchor`; append-only `card_approval`, `applicability_check`, `card_quarantine`; local conflict sets and resolutions; `attempt_budget` holds only per-attempt limits, and spending is summed from the immutable `card_delivery` log; FTS5 `card_text` for lexical lookup. Approval, applicability and quarantine attach to an exact revision, so they never carry over to a new one.
 
+#### Contract v6: working notes (D19; approved by Aashutosh 2026-12-06, pending Atharva and Dhruv)
+
+- `parallax/contracts/notes.py`: `WorkingNote` (note, task, optional session, `NoteSource` = `agent_last_message` | `explicit`, hook, author, redacted text of at most 4,000 characters, original length, truncated, redaction count, time) and `MAX_NOTE_CHARS`.
+- `006_working_notes.sql`: immutable `working_note` table; an agent note must name its session and hook.
+- No `LedgerStore` protocol change: notes are read and written through `parallax.capture.notes.NotesStore` on the SQLite ledger (in-memory stores have no notes).
+- New sub-flag `parallax_notes` (default off; `PARALLAX_NOTES`), new delivery field `notes` (P2's `Field.NOTES`), and `HandoffPacket.notes` (newest first, at most 3).
+
 ### 4.2 Hosted jobs (`parallax/contracts/jobs.py`, extended by P5)
 
 ```python

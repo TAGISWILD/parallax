@@ -36,6 +36,7 @@ SUBFLAG_DEFAULTS: Mapping[str, bool] = {
     "cards": False,  # P4 automatic card delivery
     "distill": False,  # P5 hosted distillation (also needs per-provider consent)
     "sync": False,  # P6 team sync
+    "notes": False,  # D19 automatic working notes (agent final messages)
 }
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -103,6 +104,7 @@ class Flags:
     cards: bool
     distill: bool
     sync: bool
+    notes: bool
 
 
 def load_flags(
