@@ -14,7 +14,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal
@@ -197,6 +197,14 @@ class SqliteLedgerStore:
                 yield self.conn
             except sqlite3.Error as exc:
                 raise _translate(exc) from exc
+
+    def write_transaction(self) -> AbstractContextManager[sqlite3.Connection]:
+        """Public form of the store's write transaction, for stores that share the
+        database (``parallax.cards``). SQLite work only inside it."""
+        return self._tx()
+
+    def read_connection(self) -> AbstractContextManager[sqlite3.Connection]:
+        return self._read()
 
     def close(self) -> None:
         with self._lock:
