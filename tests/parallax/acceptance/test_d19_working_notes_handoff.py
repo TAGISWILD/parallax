@@ -122,7 +122,8 @@ def test_escaped_secret_and_excluded_path_with_spaces_stay_out_of_the_handoff(
     capture.hook("SessionStart")
     message = (
         'Use password="example \\"quoted\\" fixture-suffix" locally. '
-        "Touched private/customer files/fixture.txt. Next: update tests/test_login.py."
+        "Touched private/customer files/fixture.txt and private/customer success "
+        "files/variant.txt. Next: update tests/test_login.py."
     )
     payload = capture.payload("StopFailure", last_assistant_message=message)
     payload["error"] = {"type": "rate_limit_error"}
@@ -130,3 +131,4 @@ def test_escaped_secret_and_excluded_path_with_spaces_stay_out_of_the_handoff(
     out = _codex_resume(capture, "goal", "notes")
     assert "Next: update tests/test_login.py." in out  # the note itself was delivered
     assert "fixture-suffix" not in out and "files/fixture.txt" not in out
+    assert "success" not in out and "variant.txt" not in out

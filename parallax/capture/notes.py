@@ -166,12 +166,14 @@ def _confirmed(candidate: str, paths: PathPolicy) -> bool:
         return False
 
 
-def _word_edges(text: str, start: int, end: int) -> tuple[list[int], list[int]]:
-    """Starts of up to ``_MAX_WORDS`` words before ``start`` and ends after ``end``,
+def _word_edges(
+    text: str, start: int, end: int, max_words: int = _MAX_WORDS
+) -> tuple[list[int], list[int]]:
+    """Starts of up to ``max_words`` words before ``start`` and ends after ``end``,
     joined by single spaces on the same line."""
     lefts, rights = [start], [end]
     pos = start
-    for _ in range(_MAX_WORDS):
+    for _ in range(max_words):
         if pos < 2 or text[pos - 1] != " " or text[pos - 2] in " \n\"'`(":
             break
         word_start = pos - 1
@@ -180,7 +182,7 @@ def _word_edges(text: str, start: int, end: int) -> tuple[list[int], list[int]]:
         lefts.append(word_start)
         pos = word_start
     pos = end
-    for _ in range(_MAX_WORDS):
+    for _ in range(max_words):
         if pos + 1 >= len(text) or text[pos] != " " or text[pos + 1] in " \n\"'`":
             break
         word_end = pos + 1
@@ -192,29 +194,55 @@ def _word_edges(text: str, start: int, end: int) -> tuple[list[int], list[int]]:
 
 
 _PATH_WORD = re.compile(r"[\\/]|\.[A-Za-z0-9]{1,8}[.,;:)\]]*$")
+_CLAUSE_END = re.compile(r"[,;.!?:]$")
+_MAX_EXCLUDED_WORDS = 6  # how far an excluded directory may reach across spaces
+
+
+def _starts_other_path(word: str, paths: PathPolicy) -> bool:
+    """Whether a path-looking word begins a separate path: absolute, or its first
+    folder exists at the worktree root (``docs/readme.md``)."""
+    word = word.strip("\"'`([").rstrip(_TRAILING)
+    if _ABSOLUTE.match(word):
+        return True
+    first = re.split(r"[\\/]", word, maxsplit=1)[0]
+    if not first or first in (".", ".."):
+        return False
+    try:
+        return (paths.root / first).is_dir()
+    except (OSError, ValueError):
+        return False
 
 
 def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
     """Widen an excluded span over the words that continue its path.
 
     A directory exclusion such as ``private/**`` hides everything under it, whether or
-    not it exists, so ``private/customer files/x.txt`` must not leave ``files/x.txt``.
-    A following word continues the path only if it contains a separator or ends in a
-    file extension, and the wider span must still be excluded. This over-hides rather
-    than leaks when two paths are written next to each other.
+    not it exists, so ``private/customer success files/x.txt`` must not leave
+    ``success files/x.txt``. Prose and folder names with spaces cannot be told apart, so
+    this leans towards hiding: within ``_MAX_EXCLUDED_WORDS`` words, the span reaches the
+    last word that looks like a path (a separator or a file extension) while it stays
+    excluded, hiding the words between. It stops at a clause boundary (a word ending in
+    ``, ; . ! ? :``) and before a word that starts a different real path.
     """
     rel = paths.relativise(text[start:end].rstrip(_TRAILING))
     if rel is None or rel == "." or not paths.is_excluded(rel):
         return end
-    _lefts, rights = _word_edges(text, start, end)
+    if not paths.is_excluded(rel + "/parallax-probe"):
+        return end  # an excluded file (.env), not a directory: nothing continues it
+    _lefts, rights = _word_edges(text, start, end, _MAX_EXCLUDED_WORDS)
+    if _CLAUSE_END.search(text[start:end]):
+        return end
     for right in rights[1:]:
         word = text[text.rfind(" ", start, right) + 1 : right]
-        if not _PATH_WORD.search(word):
+        if _PATH_WORD.search(word):
+            if _starts_other_path(word, paths):
+                break
+            wider = paths.relativise(text[start:right].rstrip(_TRAILING))
+            if wider is None or not paths.is_excluded(wider):
+                break
+            end = right
+        if _CLAUSE_END.search(word):
             break
-        wider = paths.relativise(text[start:right].rstrip(_TRAILING))
-        if wider is None or not paths.is_excluded(wider):
-            break
-        end = right
     return end
 
 

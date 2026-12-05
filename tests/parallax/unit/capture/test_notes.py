@@ -386,7 +386,7 @@ def test_open_quote_redacts_only_to_end_of_line(tmp_path: Path) -> None:
 
 def _private_dir(tmp_path: Path) -> PathPolicy:
     root = tmp_path / "repo"
-    root.mkdir()
+    (root / "docs").mkdir(parents=True)  # a real top-level folder, as in most repos
     excluded = (*CapturePolicy().exclude_globs, "private/**")
     return PathPolicy(root, CapturePolicy(exclude_globs=excluded), True, KEY)
 
@@ -427,3 +427,58 @@ def test_escaped_secret_and_missing_excluded_path_never_reach_storage(capture: C
         [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
     assert "fixture-suffix" not in stored and "files/fixture.txt" not in stored
     assert stored.startswith("password=<redacted>") and "tok:" in stored
+
+
+# ------------------------------------------- recheck of 940b253: words between path parts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Touched private/customer success files/variant.txt today",
+        "Touched private/q3 customer success files/variant.txt",
+        r"Touched private\customer success files\variant.txt today",
+        "Touched private/customer success files/ yesterday",
+    ],
+)
+def test_words_between_excluded_dir_and_file_are_hidden(tmp_path: Path, text: str) -> None:
+    out = redact(text, _private_dir(tmp_path))
+    for leak in ("customer", "success", "files", "variant"):
+        assert leak not in out.text
+    assert out.text.startswith("Touched tok:") and out.redactions == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Touched private/x and docs/readme.md", " and docs/readme.md"),
+        ("Touched private/x then fixed docs/readme.md", " then fixed docs/readme.md"),
+        ("Touched private/x, then notes/plan.md", ", then notes/plan.md"),
+        ("Touched private/customer success. Then fixed it.", " success. Then fixed it."),
+    ],
+)
+def test_excluded_dir_stops_at_other_paths_and_clause_ends(
+    tmp_path: Path, text: str, kept: str
+) -> None:
+    out = redact(text, _private_dir(tmp_path))
+    assert out.text.startswith("Touched tok:") and out.text.endswith(kept)
+
+
+def test_reviewed_gap_case_never_reaches_storage(capture: Capture) -> None:
+    (capture.repo.path / "pyproject.toml").write_text(PRIVATE_EXCLUDED)
+    from parallax.capture.ingest import ingest_hook
+
+    message = "Touched private/customer success files/variant.txt before the limit."
+    ingest_hook(
+        "Stop",
+        capture.payload("Stop", last_assistant_message=message),
+        background=False,
+        notes_enabled=True,
+    )
+    with capture.store() as ledger:
+        [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert "success" not in stored and "variant" not in stored
+    assert stored.startswith("Touched tok:") and stored.endswith(" before the limit.")
+
+
+PRIVATE_EXCLUDED = '[tool.prism]\nparallax_exclude = ["private/**"]\n'
