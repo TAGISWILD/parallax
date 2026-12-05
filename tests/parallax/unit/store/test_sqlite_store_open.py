@@ -72,7 +72,15 @@ def test_schema_triggers_are_live() -> None:
         names = {
             r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
         }
-        assert names == {"checkpoint_immutable", "observation_immutable"}
+        assert {"checkpoint_immutable", "observation_immutable"} <= names
+        assert {
+            "card_revision_immutable",
+            "evidence_immutable",
+            "assumption_immutable",
+            "anchor_immutable",
+            "applicability_immutable",
+            "card_delivery_immutable",
+        } <= names
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
