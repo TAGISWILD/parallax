@@ -84,6 +84,8 @@ def _check_assumption(
         if result.status == "missing":
             outcome, reason = Applicability.CHANGED, "anchor target is gone"
         elif result.status != "ok":
+            if result.status == "stale_parser":
+                return Applicability.UNKNOWN, f"parser changed since anchoring ({result.detail})"
             return Applicability.UNKNOWN, f"anchor target is {result.status}"
         elif result.digest != anchor.digest:
             outcome, reason = Applicability.CHANGED, f"{method} changed"

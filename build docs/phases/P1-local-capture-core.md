@@ -161,6 +161,7 @@ Rendering, resume, CLI commands (P2); cards (P4); any network; distillation; Ant
 - **S09:** `capture.completeness`: offset jumps and admission failures write payload-free gaps; a failed store leaves a payload-free marker that becomes a gap on the next successful write. `capture_status()` gives P2 coverage, freshness, a stall flag (`INACTIVITY_STALL_S`) and the manifest's known omissions. The optional bounded spool was not built (off by default in the spec).
 - **S10:** `observe.worktree.observe_worktree(worktree, policy, budget_ms, token_key=...)`. Non-stable results carry no working fingerprint.
 - **S11:** checkpoints use source refs `L<n>[:<source ref>]`; over-budget observation queues a job in `<store>/observe-queue/` (bounded at 64) and `python -m parallax.capture.background` attaches it as a new checkpoint.
+- **Contract v2 (PR #3):** implemented in `SqliteLedgerStore` on the P4 branch: `002_checkpoint_ownership.sql` through the locked runner, ownership recorded at commit inside the transaction, and the current-pointer check in `take_over`. v1 stores upgrade with legacy ownership left NULL.
 - **S12:** five acceptance files plus `test_p1_gate_hook_latency.py` (Windows run: median 41 ms, p95 204 ms against 1000 ms). `tests/parallax/acceptance/conftest.py` is P3's shared file; P1 created it with the `capture` fixture, so P3 should treat its contents as additive.
 
 
