@@ -1,4 +1,4 @@
-"""Inter-process file lock for migrations.
+"""Inter-process file locks for migrations and task selection.
 
 Uses OS byte-range/advisory locks (``fcntl.flock`` on POSIX, ``msvcrt.locking`` on
 Windows), so a crashed holder releases the lock automatically and no stale-lock
@@ -51,9 +51,12 @@ def _unlock(fd: int) -> None:
 
 
 class FileLock:
-    def __init__(self, path: Path, timeout_ms: int) -> None:
+    def __init__(
+        self, path: Path, timeout_ms: int, *, purpose: str = "migrating the store"
+    ) -> None:
         self.path = path
         self.timeout_ms = timeout_ms
+        self.purpose = purpose
         self._fd: int | None = None
 
     @property
@@ -69,7 +72,7 @@ class FileLock:
             if time.monotonic() >= deadline:
                 os.close(fd)
                 raise MigrationLockedError(
-                    f"another Parallax process is migrating the store ({self.path}); "
+                    f"another Parallax process is {self.purpose} ({self.path}); "
                     f"gave up after {self.timeout_ms} ms. Try again shortly."
                 )
             time.sleep(_POLL_S)

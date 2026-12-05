@@ -237,3 +237,25 @@ holds that exact generation, including if ownership left and returned to the
 same session at a newer generation. The response then tells the successor to
 preview again. These are observations at the final check; subsequent races still
 fail the existing atomic generation/parent checks when saving.
+
+## Sixth review: post-approval checks and delivery freshness
+
+All selection writers (`select_task` and `clear_selection`) and continuation's
+final selection check now share a per-worktree advisory file lock. Acquire it
+before a database transaction. After approval, acceptance rechecks the small
+selection file under that lock and holds the lock through the ownership commit.
+Within the ownership transaction it also rechecks the previewed revision's
+withdrawal state before creating the successor binding. A changed selection or
+withdrawal rejects the stale preview without changing ownership or binding.
+No approval prompts, subprocesses or filesystem scans run while these locks are
+held. Selection coordination applies to cooperating Parallax writers.
+
+Response construction records parent/request preconditions in one read snapshot.
+After delivery, another coordinated snapshot checks selection, ownership, latest
+parent and request sequence. Changed state sets `reread_required` and withholds
+`next_save`, even when the same successor still owns the same generation. Reread
+understanding, then retry the token to obtain fresh preconditions. If the final
+check itself fails, report committed ownership with unknown current state and no
+save preconditions, rather than an ambiguous internal error. These checks describe
+state at the final snapshot; subsequent writes remain guarded by atomic save
+preconditions. No schema migration is added.

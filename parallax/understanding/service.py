@@ -857,26 +857,44 @@ class UnderstandingService:
                 )
         # Binding and ownership must commit together. A failed atomic takeover
         # raises inside this transaction so even a new session row is rolled back.
-        with self.ledger.write_transaction() as conn:
-            successor = self.session(task, reg, conn=conn)
-            result = self.ledger.take_over_in(
-                conn,
-                TakeoverRequest(
-                    task_id=selection.task_id,
-                    source_session_id=selection.source_session.session_id,
-                    selected_checkpoint_id=selection.selected_checkpoint.checkpoint_id,
-                    expected_source_tip=selection.expected_source_tip,
-                    expected_generation=selection.holder_generation,
-                    successor_session_id=successor.session_id,
-                    expected_current_checkpoint_id=selection.expected_current_checkpoint_id,
-                ),
-            )
-            if not result.ok:
+        # The per-worktree lock is shared with every selection writer. Check the
+        # small identity file before opening SQLite, then retain the lock through
+        # commit so a cooperating selector cannot change it between check/write.
+        with identity.selection_lock(reg.dirs):
+            if identity.selected_task(reg.dirs, self.ledger) != task.task_id:
                 raise UnderstandingError(
-                    "takeover_" + result.reason,
-                    "takeover failed; nothing changed. Preview again.",
-                    current_generation=result.current_generation,
+                    "changed_since_preview",
+                    "the selected task changed during approval; preview again",
                 )
+            with self.ledger.write_transaction() as conn:
+                # Withdrawal does not move the checkpoint: fence it separately while
+                # writers are excluded, before creating even a temporary binding.
+                if record is not None:
+                    current_record = self.store.get(record.understanding_id)
+                    if current_record.withdrawn_at != record.withdrawn_at:
+                        raise UnderstandingError(
+                            "changed_since_preview",
+                            "the previewed revision was withdrawn; preview again",
+                        )
+                successor = self.session(task, reg, conn=conn)
+                result = self.ledger.take_over_in(
+                    conn,
+                    TakeoverRequest(
+                        task_id=selection.task_id,
+                        source_session_id=selection.source_session.session_id,
+                        selected_checkpoint_id=selection.selected_checkpoint.checkpoint_id,
+                        expected_source_tip=selection.expected_source_tip,
+                        expected_generation=selection.holder_generation,
+                        successor_session_id=successor.session_id,
+                        expected_current_checkpoint_id=selection.expected_current_checkpoint_id,
+                    ),
+                )
+                if not result.ok:
+                    raise UnderstandingError(
+                        "takeover_" + result.reason,
+                        "takeover failed; nothing changed. Preview again.",
+                        current_generation=result.current_generation,
+                    )
         self._sync([successor])
         task = self.ledger.task(task.task_id)
         return self._continue_response(
@@ -905,10 +923,12 @@ class UnderstandingService:
     ) -> dict[str, Any]:
         # Ownership has committed. Delivery failures must not turn success into
         # internal_error, hide the new owner or lose the next-save preconditions.
-        task = self.ledger.task(task.task_id)
-        latest = self.store.latest(task.task_id)
-        if record is not None:
-            record = self.store.get(record.understanding_id)  # honour withdrawal
+        with self.ledger.read_snapshot():
+            task = self.ledger.task(task.task_id)
+            latest = self.store.latest(task.task_id)
+            request_seq = len(self.ledger.requests(task.task_id))
+            if record is not None:
+                record = self.store.get(record.understanding_id)  # honour withdrawal
         response: dict[str, Any] = {
             "task_id": task.task_id,
             "took_over": True,
@@ -919,7 +939,7 @@ class UnderstandingService:
             "next_save": {
                 "expected_parent_id": None if latest is None else latest.understanding_id,
                 "expected_generation": committed_generation,
-                "request_seq": len(self.ledger.requests(task.task_id)),
+                "request_seq": request_seq,
             },
             "content": None,
             "change_impact": None,
@@ -949,11 +969,39 @@ class UnderstandingService:
             )
         # Delivery can itself take time. Recheck after it, preserving the result
         # of this committed handoff even if another tenure has already begun.
-        current = self.ledger.task(task.task_id)
+        try:
+            with identity.selection_lock(reg.dirs):
+                selection_current = identity.selected_task(reg.dirs, self.ledger) == task.task_id
+                with self.ledger.read_snapshot():
+                    current = self.ledger.task(task.task_id)
+                    current_parent = self.store.latest(task.task_id)
+                    current_request_seq = len(self.ledger.requests(task.task_id))
+        except Exception:
+            response.update(
+                next_save=None,
+                reread_required=True,
+                ownership_current=None,
+                current_holder_generation=None,
+                selection_current=None,
+                save_state_current=None,
+                already_holder=False,
+                validation_error="Ownership committed, but final state could not be checked. Reread status before saving.",
+            )
+            return response
         still_holder = (
             current.holder_session_id == successor.session_id
             and current.holder_generation == committed_generation
             and current.state in OPEN_TASK_STATES
+        )
+        save_state_current = (
+            None if current_parent is None else current_parent.understanding_id
+        ) == (
+            None if latest is None else latest.understanding_id
+        ) and current_request_seq == request_seq
+        response["selection_current"] = selection_current
+        response["save_state_current"] = save_state_current
+        response["reread_required"] = not (
+            still_holder and selection_current and save_state_current
         )
         response["ownership_current"] = still_holder
         response["current_holder_generation"] = current.holder_generation
@@ -963,6 +1011,17 @@ class UnderstandingService:
             response["instructions"] = (
                 "This takeover committed, but this session no longer holds that tenure. "
                 "Preview again before editing or saving."
+            )
+        elif not selection_current:
+            response["next_save"] = None
+            response["instructions"] = (
+                "Task selection changed during delivery. Reselect this task and reread before saving."
+            )
+        elif not save_state_current:
+            response["next_save"] = None
+            response["instructions"] = (
+                "Understanding or request changed during delivery. Call parallax_understanding_read, "
+                "then retry this continuation token for fresh next_save values before editing or saving."
             )
         return response
 

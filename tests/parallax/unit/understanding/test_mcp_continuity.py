@@ -563,3 +563,181 @@ def test_takeover_response_keeps_committed_generation_if_ownership_moves(
     assert response["ownership_current"] is False
     assert response["current_holder_generation"] == (3 if regain else 2)
     assert response["next_save"] is None
+
+
+@pytest.mark.parametrize("change", ["selection", "withdrawal"])
+def test_approval_changes_are_rechecked_before_binding(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from parallax.understanding.store import SqliteUnderstandingStore
+
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    codex = App(repo, "codex", "26.1013", elicitation=True)
+    preview = codex.call("parallax_continue_preview")
+
+    def change_during_approval(*args: Any, **kwargs: Any) -> dict[str, bool]:
+        if change == "selection":
+            other = App(repo, "antigravity", "1.0")
+            assert not other.call("parallax_task_start", goal="selected elsewhere")["_is_error"]
+        else:
+            with SqliteLedgerStore() as ledger:
+                SqliteUnderstandingStore(ledger).withdraw(first["understanding_id"])
+        return {"share": True}
+
+    monkeypatch.setattr(codex.server, "ask", change_during_approval)
+    result = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert result["_is_error"] and result["code"] == "changed_since_preview", result
+    with SqliteLedgerStore() as ledger:
+        assert not [s for s in ledger.sessions(preview["task_id"]) if s.adapter == "codex"]
+        assert ledger.handoffs(preview["task_id"]) == []
+        assert ledger.task(preview["task_id"]).holder_generation == 0
+
+
+@pytest.mark.parametrize("change", ["parent", "request", "selection"])
+def test_delivery_changes_withhold_stale_save_preconditions(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from parallax.contracts.records import RequestKind
+    from parallax.understanding.service import UnderstandingService
+    from parallax.understanding.store import SqliteUnderstandingStore
+
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    env = {"CODEX_THREAD_ID": "shared-successor"}
+    codex = App(repo, "codex", "26.1013", environ=env)
+    second_connection = App(repo, "codex", "26.1013", environ=env)
+    _approve_codex()
+    preview = codex.call("parallax_continue_preview")
+    original = UnderstandingService._render
+    changed = False
+
+    def change_during_delivery(service: UnderstandingService, *args: Any, **kwargs: Any) -> Any:
+        nonlocal changed
+        if service.host.adapter == "codex" and not changed:
+            changed = True
+            if change == "parent":
+                with SqliteLedgerStore() as ledger:
+                    parent = SqliteUnderstandingStore(ledger).latest(preview["task_id"])
+                    assert parent is not None
+                    plan = {
+                        "expected_parent_id": parent.understanding_id,
+                        "expected_generation": 1,
+                        "request_seq": len(ledger.requests(preview["task_id"])),
+                    }
+                assert second_connection.save(CHANGED, plan)["saved"]
+            elif change == "request":
+                with SqliteLedgerStore() as ledger:
+                    ledger.append_request(preview["task_id"], RequestKind.AMENDMENT, "new request")
+            else:
+                other = App(repo, "antigravity", "1.0")
+                other.call("parallax_task_start", goal="selected during delivery")
+        return original(service, *args, **kwargs)
+
+    monkeypatch.setattr(UnderstandingService, "_render", change_during_delivery)
+    response = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert not response["_is_error"], response
+    assert response["ownership_current"] is True
+    assert response["next_save"] is None
+    assert response["reread_required"] is True
+    if change != "selection":
+        assert not codex.call("parallax_understanding_read")["_is_error"]
+        retry = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+        assert not retry["_is_error"], retry
+        assert retry["next_save"] is not None and not retry["reread_required"]
+        assert codex.save(CHANGED, retry["next_save"])["saved"]
+
+
+@pytest.mark.parametrize("writer", ["select", "clear"])
+def test_selection_writers_cannot_interleave_with_takeover_commit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    import threading
+
+    from parallax.store.errors import MigrationLockedError
+    from parallax.store.lock import FileLock
+
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    codex = App(repo, "codex", "26.1013")
+    _approve_codex()
+    preview = codex.call("parallax_continue_preview")
+    with SqliteLedgerStore() as competitor:
+        reg = identity.resolve(repo, competitor)
+        assert reg is not None
+        other_task, _ = competitor.start_task(reg.repo.repo_id, "competing selection")
+        # Avoid a registration refresh's DB write masking the selection lock.
+        monkeypatch.setattr(identity, "resolve", lambda *a, **kw: reg)
+        original_lock = identity.selection_lock
+        original_takeover = SqliteLedgerStore.take_over_in
+        errors: list[BaseException] = []
+
+        def immediate_lock(dirs: Any) -> FileLock:
+            lock = original_lock(dirs)
+            if threading.current_thread().name == "competing-selection":
+                lock.timeout_ms = 0
+            return lock
+
+        def competing_write() -> None:
+            try:
+                if writer == "select":
+                    identity.select_task(repo, competitor, other_task.task_id)
+                else:
+                    identity.clear_selection(repo, competitor)
+            except BaseException as exc:
+                errors.append(exc)
+
+        def during_commit(store: SqliteLedgerStore, conn: Any, request: Any) -> Any:
+            thread = threading.Thread(target=competing_write, name="competing-selection")
+            thread.start()
+            thread.join(timeout=2)
+            assert not thread.is_alive()
+            assert len(errors) == 1 and isinstance(errors[0], MigrationLockedError), errors
+            assert identity.selected_task(reg.dirs, competitor) == preview["task_id"]
+            return original_takeover(store, conn, request)
+
+        monkeypatch.setattr(identity, "selection_lock", immediate_lock)
+        monkeypatch.setattr(SqliteLedgerStore, "take_over_in", during_commit)
+        result = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+        assert not result["_is_error"] and result["took_over"], result
+        # The same writer works normally after ownership has committed.
+        if writer == "select":
+            identity.select_task(repo, competitor, other_task.task_id)
+            assert identity.selected_task(reg.dirs, competitor) == other_task.task_id
+        else:
+            identity.clear_selection(repo, competitor)
+            assert identity.selected_task(reg.dirs, competitor) is None
+
+
+def test_final_selection_check_failure_preserves_committed_result(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from parallax.understanding.service import UnderstandingService
+
+    claude = App(repo, "claude-code", "2.1.330")
+    _first_save(claude)
+    codex = App(repo, "codex", "26.1013")
+    _approve_codex()
+    preview = codex.call("parallax_continue_preview")
+    delivered = False
+    original_render = UnderstandingService._render
+    original_lock = identity.selection_lock
+
+    def render(service: UnderstandingService, *args: Any, **kwargs: Any) -> Any:
+        nonlocal delivered
+        result = original_render(service, *args, **kwargs)
+        delivered = True
+        return result
+
+    def fail_final_lock(dirs: Any) -> Any:
+        if delivered:
+            raise identity.IdentityError("private injected path")
+        return original_lock(dirs)
+
+    monkeypatch.setattr(UnderstandingService, "_render", render)
+    monkeypatch.setattr(identity, "selection_lock", fail_final_lock)
+    response = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert not response["_is_error"] and response["took_over"], response
+    assert response["holder_generation"] == 1 and response["next_save"] is None
+    assert response["ownership_current"] is None and response["reread_required"]
+    assert response["validation_error"] and "private injected" not in json.dumps(response)

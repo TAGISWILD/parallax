@@ -25,6 +25,7 @@ from parallax.contracts import ids
 from parallax.contracts.records import OPEN_TASK_STATES, RepoRegistration, Worktree
 from parallax.contracts.store import InvalidRecordError, LedgerStore, NotFoundError
 from parallax.observe.git import GitDirs, git_dirs, head_state
+from parallax.store.lock import FileLock
 
 REPO_ID_FILE = "parallax-repo-id"
 WORKTREE_ID_FILE = "parallax-worktree-id"
@@ -161,6 +162,15 @@ def resolve(path: Path, store: LedgerStore, *, refresh: bool = True) -> Registra
     return Registration(repo, wt, dirs, branch, head)
 
 
+def selection_lock(dirs: GitDirs) -> FileLock:
+    """Serialize selection writers and takeover's final selection check.
+
+    Lock order is selection file, then SQLite. Resolve/register before acquiring
+    this lock; no caller may hold a database transaction while waiting for it.
+    """
+    return FileLock(dirs.git_dir / "parallax-task.lock", 5000, purpose="changing task selection")
+
+
 def select_task(path: Path, store: LedgerStore, task_id: str) -> None:
     """Explicitly select the task that hook capture in this worktree records to (v5 §1)."""
     reg = resolve(path, store)
@@ -171,7 +181,8 @@ def select_task(path: Path, store: LedgerStore, task_id: str) -> None:
         raise InvalidRecordError("the task belongs to another repository")
     if task.state not in OPEN_TASK_STATES:
         raise InvalidRecordError(f"task {task_id} is {task.state.value}")
-    _write_map(reg.dirs.git_dir / SELECTED_TASK_FILE, _store_id(store), task_id)
+    with selection_lock(reg.dirs):
+        _write_map(reg.dirs.git_dir / SELECTED_TASK_FILE, _store_id(store), task_id)
 
 
 def selected_task(dirs: GitDirs, store: LedgerStore) -> str | None:
@@ -180,14 +191,15 @@ def selected_task(dirs: GitDirs, store: LedgerStore) -> str | None:
 
 def clear_selection(path: Path, store: LedgerStore) -> None:
     dirs = _dirs(path)
-    file = dirs.git_dir / SELECTED_TASK_FILE
-    mapping = _read_map(file)
-    if mapping.pop(_store_id(store), None) is None:
-        return
-    if mapping:
-        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(mapping, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-        os.replace(tmp, file)
-    else:
-        with contextlib.suppress(FileNotFoundError):
-            file.unlink()
+    with selection_lock(dirs):
+        file = dirs.git_dir / SELECTED_TASK_FILE
+        mapping = _read_map(file)
+        if mapping.pop(_store_id(store), None) is None:
+            return
+        if mapping:
+            tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(mapping, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+            os.replace(tmp, file)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                file.unlink()
