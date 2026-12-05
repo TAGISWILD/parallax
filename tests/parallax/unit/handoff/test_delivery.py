@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -28,7 +28,7 @@ from parallax.contracts.records import (
     TestRun,
     WorktreeObservation,
 )
-from parallax.contracts.store import InMemoryLedgerStore
+from parallax.contracts.store import LedgerStore
 from parallax.handoff.compare import PathComparison
 from parallax.handoff.delivery import (
     Approval,
@@ -102,8 +102,8 @@ class FakeAdapter:
 
 
 @pytest.fixture
-def packet() -> HandoffPacket:
-    store = InMemoryLedgerStore()
+def packet(ledger_factory: Callable[[], LedgerStore]) -> HandoffPacket:
+    store = ledger_factory()
     repo = store.register_repo("/fixture/.git", "fixture")
     wt = store.register_worktree(repo.repo_id, "/fixture", False)
     task, _ = store.start_task(repo.repo_id, "private goal sentinel")

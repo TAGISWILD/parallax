@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
@@ -28,7 +29,12 @@ from parallax.contracts.records import (
     TestRun,
     WorktreeObservation,
 )
-from parallax.contracts.store import InMemoryLedgerStore, InvalidRecordError, NotFoundError
+from parallax.contracts.store import (
+    InMemoryLedgerStore,
+    InvalidRecordError,
+    LedgerStore,
+    NotFoundError,
+)
 from parallax.handoff.packet import HandoffPacket, PacketBuilder
 from parallax.handoff.render import FRAMING, RenderBudgetError, render
 from parallax.handoff.resume import ResumeService, Selection
@@ -36,7 +42,7 @@ from parallax.handoff.resume import ResumeService, Selection
 
 @dataclass
 class World:
-    store: InMemoryLedgerStore
+    store: LedgerStore
     selection: Selection
     source: WorktreeObservation
     destination: WorktreeObservation
@@ -48,8 +54,8 @@ class World:
         )
 
 
-def make_world() -> World:
-    store = InMemoryLedgerStore()
+def make_world(store: LedgerStore | None = None) -> World:
+    store = store or InMemoryLedgerStore()
     repo = store.register_repo("/fixture/.git", "fixture")
     wt = store.register_worktree(repo.repo_id, "/fixture", False)
     task, _ = store.start_task(repo.repo_id, "Fix the login redirect")
@@ -125,10 +131,10 @@ def make_world() -> World:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> World:
+def world(monkeypatch: pytest.MonkeyPatch, ledger_factory: Callable[[], LedgerStore]) -> World:
     sequence = itertools.count(1)
     monkeypatch.setattr(ids, "new_id", lambda: f"00000000-0000-7000-8000-{next(sequence):012x}")
-    return make_world()
+    return make_world(ledger_factory())
 
 
 def scenario(world: World, incomplete: bool, unknown: bool) -> HandoffPacket:

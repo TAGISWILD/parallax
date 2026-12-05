@@ -6,7 +6,7 @@
 | **Wave** | 1 (weeks 1 to 3); optional A2 slices after M1 |
 | **v5 stage** | A, handoff half; A2 (optional) |
 | **Branch prefix** | `p2/` |
-| **Status** | In progress — S01 integration uses proposed contract v2; contract and feature reviews pending |
+| **Status** | S01–S10 implemented and independently reviewed; owner approval, cross-platform CI and live M1 pending |
 
 ## Goal
 
@@ -115,7 +115,7 @@ The MVP is **descriptive**: it explains observed state and never claims to resto
 - `LocalDeliveryLog` appends payload-free JSONL receipts to a caller-supplied path in the configured app-data directory (outside checkouts). It creates every missing directory component with mode 0700, checks the final directory by descriptor, and opens the receipt file relative to that held descriptor. It requires an owner-only final directory/file, refuses symlink directory components, and rejects non-regular files/hardlinks. Existing ancestor permissions are preserved. It flushes receipts before returning output. Receipts contain destination, sanitized payload/output digests, preparation time, final-output token estimate, route and `prepared` status; they never claim emission or receipt. Logging failure returns no output for emission. On Windows, which has no `dir_fd` or `O_NOFOLLOW`, the log relies on the profile ACL like the store root, refuses symlink/junction components and linked or multiply-linked receipt files, and cannot exclude a swap between those checks and the open. Persistent-store integration and receipt retention remain S07/S08 work.
 - Tests cover each denied field, destination changes, withdrawal across calls, notices without packet evaluation, path/prose/dependency exclusions and glob edge cases, separately approved aggregates, test provenance, fallback qualification and wrapper limits, escaped content, safe budget floors and private payload-free receipt files. S04 review corrections add multi-item/prose traversal bypasses, normalized configured-pattern aliases, ambiguous-pattern rejection, conservative public-traversal withholding, distinct formatter failure reasons, nested directory modes, ancestor symlink rejection and a directory-replacement race. Independent review closed the original exclusion bypasses and verified the receipt hardening. Unicode NFC/NFD matching regressions were added after the follow-up finding; final re-review pending.
 
-### S05 · `parallax` CLI  [ ]
+### S05 · `parallax` CLI  [x] (local implementation; independent review and live gates tracked below)
 
 Typer app in `parallax/cli.py`, Rich output matching `prism`:
 
@@ -123,7 +123,7 @@ Typer app in `parallax/cli.py`, Rich output matching `prism`:
 parallax repo register [PATH] [--shared-worktree]
 parallax task start "GOAL"           # creates task + attempt, selects it for this worktree
 parallax task list | select ID | status [ID] | amend "TEXT" | replace "TEXT" | retry
-parallax resume [--task ID] [--checkpoint ID] [--yes]
+parallax resume --session ID [--task ID] [--checkpoint ID] [--yes]
 parallax handoff show [--task ID] [--json]
 parallax worktree new NAME [--from BRANCH]   # git worktree add, registered, for concurrent agents
 parallax status                      # capture state, selected task, coverage, last event, last checkpoint
@@ -131,24 +131,24 @@ parallax doctor [--share]            # diagnostics (S08)
 ```
 
 - Resolve the configured app-data directory through trusted local configuration before supplying the receipt-log path. S04 refuses symlink directory components, including unresolved temporary-directory aliases. Keep this refusal in the logger; S05 should turn path/permission failures into a clear local diagnostic without emitting an unlogged delivery block.
-- `resume` flow: select → show packet → confirm → take over → print the delivery block to paste or deliver to the successor session.
+- `resume` flow: select → fresh observation → provider-filtered preview on stderr → confirm → exactly one atomic takeover → approved block on stdout. Failed/declined takeovers leave stdout empty. Private approval changes during confirmation require a new invocation; raw local rendering never bypasses egress approval. A real successor session is required via `--session` / `PARALLAX_SESSION_ID`. Stale selection exits 4 with no automatic retry; committed store mutation with failed capture-selection metadata exits 3 and gives a repair instruction.
 - `task amend` versus `task replace` keep the ordered request history; ambiguous follow-ups keep the text and an `AMBIGUOUS` mark (v5 §4).
-- `prism resume` forwards to `parallax resume` (one line in `prism/cli.py`).
+- PRISM already uses `prism resume` to unpause. The compatibility bridge in its separate repository therefore uses `prism resume --handoff ...`; plain resume keeps its existing meaning. Both packages must be installed together.
 - Other phases register their subcommands from their own modules (`parallax/cards/cli.py` etc.) with one line here.
 - **Tests:** `typer.testing.CliRunner` for each command; exit codes; `--json` output schema.
 
-### S06 · Isolated-worktree guidance  [ ]
+### S06 · Isolated-worktree guidance  [x] (local implementation; independent review and live gates tracked below)
 
 - `parallax task start` in a worktree that already has an active task held by another live session warns that concurrent editing should use `parallax worktree new` (v5 §4: separate worktrees are the default).
 - Explicit shared mode prints, once per session, that files and the index are shared, that attribution may be unknown, and that handoff generations do not fence filesystem writes. It also reminds about external resources (test databases, ports).
 
-### S07 · Switch to the SQLite store (M1 integration)  [ ]
+### S07 · Switch to the SQLite store (M1 integration)  [x] (local implementation; independent review and live gates tracked below)
 
 - After P1 S03 merges: run the whole P2 suite against both stores (parametrised factory), plus multi-process takeover tests on SQLite.
 - Wire `observe.observe_worktree` from P1 S10 in place of the stub.
 - Carry forward S01 review requirements: reject v1 writers after upgrading, apply each migration once under one explicit exclusive transaction, and exercise atomic source-tip/current-pointer/generation checks with multiple processes. SQL migration tests and the in-memory reference are not evidence that a persistent implementation already meets these requirements.
 
-### S08 · Local operations  [ ]
+### S08 · Local operations  [x] (local implementation; independent review and live gates tracked below)
 
 - `ops/backup.py`: consistent backups using SQLite's online backup API, never a raw file copy (v5 §9).
 - `ops/export.py`: `parallax task export ID > task.pxl` and `parallax task import task.pxl`. Import creates a **new task lineage** with `parent_task_id` and provenance; it never claims to revoke the source machine's holder (v5 §4).
@@ -157,7 +157,7 @@ parallax doctor [--share]            # diagnostics (S08)
 - `ops/doctor.py`: local counters (hook latency, capture uncertainty, dropped events, storage growth) and a diagnostic summary safe to share: no prompt text, private titles, source paths or command output.
 - Corruption: document and test a manual-resume path that does not claim lost history was recovered.
 
-### S09 · Acceptance fixtures owned by P2  [ ]
+### S09 · Acceptance fixtures owned by P2  [x] (local implementation; independent review and live gates tracked below)
 
 In `tests/parallax/acceptance/`:
 
@@ -168,7 +168,7 @@ In `tests/parallax/acceptance/`:
 - `A · Two offline machines resume one task`
 - `A/A2 · Disk full, corruption, migration, old writer` (ops side, with P1)
 
-### S10 · First demonstration script  [ ]
+### S10 · First demonstration script  [x] (local implementation; independent review and live gates tracked below)
 
 `scripts/parallax_demo.md` (step list) and `tests/parallax/acceptance/test_v5_s12_demo.py` that automates v5 §12 with fixture-driven adapters: one task in adapter 1, staged edit, untracked file, failed test; shared-worktree unrelated task in adapter 2 that modifies and restages the same file; resume; show both histories, the selected checkpoint, the original failed result, current differences and attribution uncertainty; then the separate-worktree workflow. Repeat with a forced scan limit and a capture failure. Record the live run with Dhruv for M1.
 
@@ -234,3 +234,19 @@ handoff/resume.py with tests for: checkpoint 13 after selecting 12, competing ta
 and delayed hook after takeover. Never retry a takeover blindly. Run ruff, mypy and
 pytest tests/parallax before each commit, then tick S01 in the phase doc.
 ```
+
+
+### S05–S10 implementation notes (5 Dec 2026)
+
+- Batch base: merged S04 and deterministic observer-budget tests (`d262fd6`). Implementation branch: `p2/s05-s10-local-ops`, independently reviewed with both actionable findings fixed and rechecked, submitted for owner review; no milestone gate is claimed by checked implementation boxes.
+- S05: one new direct dependency, Typer (Rich comes through Typer); P4 argparse card commands retain their existing behavior behind a bridge. JSON uses schema version 1 and escapes control characters. Exact private user approval comes from app-data `delivery.toml`; repo config cannot grant it. Session binding is explicit and validates the task, worktree and current attempt. `task replace` records request intent; only `task retry` starts a new attempt, per the current contract.
+- S06: shared warning once per session, advisory other-holder warning without claiming liveness, safe worktree slugs and checkout-hook suppression. Registration failure preserves the new Git worktree and explains manual repair.
+- S07: handoff/resume/packet/delivery fixture suites exercise both memory and SQLite stores. SQLite takeover is additionally tested with competing spawned processes and separate-process source/current-pointer advances. CLI uses the actual P1 observer. P1 staged content currently uses `git:` object IDs, so S02 SHA-256-only staged content rows remain UNKNOWN while an index fingerprint change is visible. P1/P3 must qualify digest/manifest semantics; provisional manifests remain unqualified.
+- S08: online backup includes WAL and is integrity checked/deadline bounded/no overwrite. Export uses a temporary online snapshot to avoid nesting the store's read transactions or holding the source WAL during rendering. Bounded versioned descriptive archives reapply exclusions; import creates a fresh task with an abandoned unverified-parent stub and unknown ownership/coverage, never source revocation, local foreign-ID binding or file restoration. Full descriptive history stays in a private sidecar. Core-ledger backups do not include config/receipts/pin/import sidecars.
+- S08 retention is intentionally conservative pending D6 agreement: bounded 10k old-event batches on closed, non-checkpointed sessions only, loss marker and coverage downgrade in the same transaction, every checkpoint/handoff retained, no implicit VACUUM. Pins are advisory metadata and their loss cannot cause checkpoint pruning. Large optional sidecars/receipts need explicit owner archival; no silent deletion to meet a cap. P1 handles hook SQLITE_FULL; the P2 low-space guard is for optional maintenance. Doctor opens read-only and shares counts/storage/coverage/integrity only; persisted hook-latency statistics are unavailable, not fabricated. Recovery instructions preserve the damaged database and only promise the verified backup snapshot.
+- S09: `test_a_p2_handoff_boundaries.py` covers delayed hooks and checkpoint 12/13 on both stores, and independent imports/resumes on two offline stores. P1's `test_a_a2_disk_full_corruption_migration_old_writer.py` covers storage-side safety; P2 ops and CLI tests add backup/import/retention/full-disk/diagnostic behavior and corruption recovery guidance. Process race tests live under unit/handoff. P3 owns the final acceptance registry mapping.
+- S10: `scripts/parallax_demo.md` and `test_v5_s12_demo.py` exercise both real normalizers with synthetic payloads, staged/untracked state, original failed result, unrelated shared-worktree restaging, fresh comparison with unknown authorship, takeover, separate worktrees, scan limits and capture-loss gaps. The live run with Dhruv, recorded fixtures, evaluator and scorecard freeze remain M1 requirements. S11–S13 remain gated on recorded M1.
+
+- Independent review: Claude Desktop used scratch probes only. Fixed stdout output before a failed takeover and invalid-session consumption of the shared warning. Its follow-up found no further actionable defects; successful delivery, both stale-takeover modes, withdrawal during confirmation and invalid-session handling were independently reproduced. Interactive preview/recheck each logs a prepared receipt, never a received delivery. Remaining staged-digest, provisional-adapter and live-M1 gates are unchanged.
+
+- Final local validation: **947 passed, 1 skipped** (optional PRISM symbol-parser module absent from the standalone P2 environment), network blocked. Ruff check/format and strict source/test mypy pass for darwin/linux/win32 targets. Actual Windows/Linux runtime validation is tracked by this batch’s PR CI. In a separate combined-package environment, PRISM's 9 existing CLI integration tests plus 3 new handoff-bridge tests pass; its changed CLI passes Ruff/format/mypy. The final batch also tests honest committed-but-selection-failed exits and manual recovery from a verified snapshot without resurrecting later history. `AGENTS.md` remains present/untracked; the malformed inherited ignore line was repaired into explicit AGENTS and Python-cache rules.
