@@ -74,13 +74,15 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
-# A path-like token: absolute (POSIX, Windows drive, home) or containing a separator,
-# or a bare dotfile/extension name. Surrounding quotes and punctuation are not part of it.
-# Spaces end a token; ``_extend`` widens it when a longer span is a real or excluded path.
+# Match URLs first so their contents aren't scanned as filenames. Standalone names
+# only reach the exclusion check. Paths with separators or leading dots can also
+# widen to include spaces when a longer span is a real or excluded path.
 _PATH_TOKEN = re.compile(
-    r"(?<![\w<])(?:[A-Za-z]:[\\/]|~[\\/]|/|\.{1,2}[\\/])?"
+    r"(?P<url>\b[a-zA-Z][a-zA-Z0-9+.-]*://(?:<redacted>@)?[^\s<>\"'`]+)"
+    r"|(?<![\w<])(?:[A-Za-z]:[\\/]|~[\\/]|/|\.{1,2}[\\/])?"
     r"[\w.@+-]+(?:[\\/][\w.@+-]+)+[\\/]?"
     r"|(?<![\w/\\.])\.[\w.-]+"
+    r"|(?<![\w.@+/\\-])(?P<basename>[\w.+-]+)(?![\w.@+/\\-])"
 )
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n]+)`")
 _ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|~[\\/]|/|\\\\")
@@ -283,25 +285,25 @@ def _redact_paths(text: str, paths: PathPolicy) -> tuple[str, int]:
     out: list[str] = []
     pos = 0
     for match in _PATH_TOKEN.finditer(text):
-        if match.start() < pos:
+        start, end = match.span()
+        if start < pos:
             continue  # inside a span an earlier extension already consumed
-        if "://" in text[max(0, match.start() - 8) : match.start() + 3]:
-            continue  # part of a URL, not a filesystem path
+        if match.lastgroup == "url":
+            continue
         best: tuple[int, int] | None = None
-        lefts, rights = _word_edges(text, match.start(), match.end())
-        for left in lefts:
-            if left < pos:
-                continue
-            for right in rights:
-                candidate = text[left:right].rstrip(_TRAILING)
-                if (left, right) == (match.start(), match.end()) or not _confirmed(
-                    candidate, paths
-                ):
+        if match.lastgroup != "basename":
+            lefts, rights = _word_edges(text, start, end)
+            for left in lefts:
+                if left < pos:
                     continue
-                if best is None or right - left > best[1] - best[0]:
-                    best = (left, right)
-        start, end = best or (match.start(), match.end())
-        end = _extend_excluded(text, start, end, paths)
+                for right in rights:
+                    candidate = text[left:right].rstrip(_TRAILING)
+                    if (left, right) == (start, end) or not _confirmed(candidate, paths):
+                        continue
+                    if best is None or right - left > best[1] - best[0]:
+                        best = (left, right)
+            start, end = best or (start, end)
+            end = _extend_excluded(text, start, end, paths)
         raw = text[start:end]
         token = raw.rstrip(_TRAILING)
         result = _replacement(token, paths)

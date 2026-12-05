@@ -83,7 +83,10 @@ def test_paths_inside_outside_and_excluded(tmp_path: Path) -> None:
 
 
 def test_urls_and_ordinary_words_survive(tmp_path: Path) -> None:
-    text = "Docs at https://docs.example.invalid/guide/start explain the retry policy."
+    text = (
+        "Docs at https://docs.example.invalid/guide/start?format=example.pem "
+        "explain the retry policy."
+    )
     assert redact(text, policy(tmp_path)).text == text
 
 
@@ -343,6 +346,24 @@ def test_quoted_secret_with_spaces_never_reaches_storage(capture: Capture) -> No
     with capture.store() as ledger:
         stored = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
     assert stored == ["Set password=<redacted> in the test env."]
+
+
+def test_excluded_standalone_filenames_never_reach_storage(capture: Capture) -> None:
+    root = capture.repo.path
+    (root / "pyproject.toml").write_text('[tool.prism]\nparallax_exclude = ["local-fixture"]\n')
+    with capture.store() as ledger:
+        paths = path_policy_for(root, ledger)
+        add_explicit(
+            ledger,
+            root,
+            capture.task_id,
+            "Compared (example.pem), local-fixture, and public.txt.",
+            "local user",
+        )
+        [stored] = [r[0] for r in ledger.conn.execute("SELECT text FROM working_note")]
+    assert stored == (
+        f"Compared ({paths.token('example.pem')}), {paths.token('local-fixture')}, and public.txt."
+    )
 
 
 def test_excluded_path_with_spaces_never_reaches_storage(capture: Capture) -> None:
