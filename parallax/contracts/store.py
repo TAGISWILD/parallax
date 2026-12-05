@@ -7,7 +7,8 @@ Semantics pinned here (v5 §4 resume transaction, §11 ``A ·`` fixtures):
 
 * ``take_over`` succeeds only when the selected checkpoint belongs to the source
   session, both sessions belong to the task, the holder generation equals the
-  expected one and the source tip equals the expected one. Otherwise nothing
+  expected one, the source tip equals the expected one and the current task
+  checkpoint equals the expected pointer. Otherwise nothing
   changes and the current tip and generation come back.
 * ``take_over`` and ``commit_checkpoint`` are serialised.
 * After a takeover the old session can still commit checkpoints (history survives),
@@ -16,6 +17,8 @@ Semantics pinned here (v5 §4 resume transaction, §11 ``A ·`` fixtures):
   ``(session, source_offset)``. Events with neither are stored every time, and such
   a session can never report ``CONTIGUOUS`` coverage.
 * A checkpoint never claims better coverage than its session has.
+* Checkpoints record task holder/generation under the same lock as their append;
+  draft-supplied ownership is never trusted.
 """
 
 from __future__ import annotations
@@ -77,7 +80,14 @@ class IncompatibleStoreError(StoreError):
 
 # ----------------------------------------------------------------------- protocol
 
-TakeoverReason = Literal["ok", "tip_advanced", "generation_changed", "not_member", "task_closed"]
+TakeoverReason = Literal[
+    "ok",
+    "tip_advanced",
+    "generation_changed",
+    "current_checkpoint_changed",
+    "not_member",
+    "task_closed",
+]
 
 
 class TakeoverResult(NamedTuple):
@@ -141,8 +151,8 @@ class LedgerStore(Protocol):
     def save_observation(self, obs: WorktreeObservation) -> None: ...
 
     def commit_checkpoint(self, draft: Checkpoint) -> Checkpoint:
-        """Assigns ``seq`` and ``committed_at`` (and an ID if the draft's is empty);
-        lowers ``coverage`` to the session's. Serialised with ``take_over``."""
+        """Assigns sequence, time, ownership and optional ID; lowers coverage to
+        the session's. Ownership is read inside the transaction with take_over."""
         ...
 
     # reads
@@ -452,17 +462,19 @@ class InMemoryLedgerStore:
                 )
             state = self._capture[session.session_id]
             chain = self._checkpoints[session.session_id]
+            task = self._tasks[session.task_id]
             committed = replace(
                 draft,
                 checkpoint_id=checkpoint_id,
                 seq=len(chain) + 1,
                 coverage=weakest_coverage(draft.coverage, state.coverage()),
                 committed_at=clock.now(),
+                holder_generation_at_commit=task.holder_generation,
+                holder_session_id_at_commit=task.holder_session_id,
             )
             chain.append(committed)
             self._checkpoint_ids[checkpoint_id] = committed
             state.last_checkpoint_at = committed.committed_at
-            task = self._tasks[session.task_id]
             if task.holder_session_id == session.session_id and task.state in OPEN_TASK_STATES:
                 self._tasks[task.task_id] = replace(task, current_checkpoint_id=checkpoint_id)
             return committed
@@ -581,6 +593,8 @@ class InMemoryLedgerStore:
                 return fail("generation_changed")
             if tip != req.expected_source_tip:
                 return fail("tip_advanced")
+            if task.current_checkpoint_id != req.expected_current_checkpoint_id:
+                return fail("current_checkpoint_changed")
 
             resulting = task.holder_generation + 1
             handoff = Handoff(

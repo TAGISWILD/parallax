@@ -19,7 +19,7 @@ from parallax.contracts.store import InMemoryLedgerStore, LedgerStore, weakest_c
 
 
 def test_contract_version() -> None:
-    assert CONTRACT_VERSION == 1
+    assert CONTRACT_VERSION == 2
 
 
 # ----------------------------------------------------------------------- clock
@@ -306,3 +306,39 @@ def test_hosted_job_payload_bounds() -> None:
         _job(b"x" * (MAX_PAYLOAD_BYTES + 1))
     with pytest.raises(ValueError):
         _job(b"abc", count=2)
+
+
+def test_v2_migration_preserves_legacy_unknown_ownership(db: sqlite3.Connection) -> None:
+    _seed(db)
+    db.executescript(load_schema("002_checkpoint_ownership.sql"))
+    assert db.execute(
+        "SELECT holder_generation_at_commit, holder_session_id_at_commit FROM checkpoint"
+    ).fetchone() == (None, None)
+    with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        db.execute(
+            "UPDATE checkpoint SET holder_generation_at_commit=0, holder_session_id_at_commit='s1'"
+        )
+
+
+@pytest.mark.parametrize("generation,holder", [(None, "s1"), (0, None), (-1, "s1"), (1, "missing")])
+def test_v2_schema_rejects_invalid_ownership(
+    db: sqlite3.Connection, generation: int | None, holder: str | None
+) -> None:
+    _seed(db)
+    db.executescript(load_schema("002_checkpoint_ownership.sql"))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO checkpoint SELECT 'c2',session_id,2,source_first,source_last,request_seq,plan_json,actions_json,coverage,observation_id,committed_at,?,? FROM checkpoint WHERE checkpoint_id='c1'",
+            (generation, holder),
+        )
+
+
+def test_v2_schema_accepts_new_authoritative_ownership(db: sqlite3.Connection) -> None:
+    _seed(db)
+    db.executescript(load_schema("002_checkpoint_ownership.sql"))
+    db.execute(
+        "INSERT INTO checkpoint SELECT 'c2',session_id,2,source_first,source_last,request_seq,plan_json,actions_json,coverage,observation_id,committed_at,1,'s2' FROM checkpoint WHERE checkpoint_id='c1'"
+    )
+    assert db.execute(
+        "SELECT holder_session_id_at_commit FROM checkpoint WHERE checkpoint_id='c2'"
+    ).fetchone() == ("s2",)
