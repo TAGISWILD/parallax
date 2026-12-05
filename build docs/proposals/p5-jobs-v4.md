@@ -23,11 +23,15 @@ Tables and invariants:
 - `hosted_job`: historical contract name retained for compatibility, although D16(b)
   permits only local transports. Exact provider/consent, source session/checkpoint
   and deletion generation, binary payload <=8 KiB, source-capture-based expiry (untraceable outcomes refused), state and
-  bounded attempt count. A trigger rejects a checkpoint/session mismatch.
+  bounded attempt count. A trigger rejects a checkpoint/session mismatch on insert;
+  source session/checkpoint/deletion generation are immutable afterward.
 - `distill_cursor`: monotonic checkpoint sequence per provider/session. Admission or
   a payload-free loss marker and cursor advancement commit in the same transaction.
   Callers must process checkpoints in order rather than silently skip a range.
 - `job_loss_marker`: identifiers, enumerated reason and time only; no rejected text.
+  SQL constrains insert/update reasons to `no_consent`, `source_suppressed`,
+  `capture_time_unavailable`, `expired_at_admission`, `queue_full` and
+  `minimisation_failed`.
 - `dispatch_attempt`: initiated/finished times, outcome, request/response byte counts,
   duplicate-cost possibility. No model payload or raw error is logged.
 - `distill_source_generation`: P5 source suppression fence per session. All writers
