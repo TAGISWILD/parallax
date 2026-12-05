@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 from parallax.cards import conflicts
 from parallax.cards.applicability import ApplicabilityReport, check_and_record
-from parallax.cards.store import SqliteCardStore
+from parallax.cards.store import ApplicabilityRecord, SqliteCardStore
 from parallax.contracts.cards import Applicability, CardRevision, EditorialState
 from parallax.contracts.records import WorktreeObservation
 
@@ -91,7 +92,12 @@ def static_reasons(store: SqliteCardStore, revision: CardRevision, repo_id: str)
 
 
 def _scores(
-    store: SqliteCardStore, repo_id: str, paths: Sequence[str], terms: Sequence[str]
+    store: SqliteCardStore,
+    repo_id: str,
+    paths: Sequence[str],
+    terms: Sequence[str],
+    *,
+    lexical_eligible: Callable[[str], bool] | None = None,
 ) -> dict[str, float]:
     scores: dict[str, float] = {}
     index = store.anchor_paths(repo_id)
@@ -103,10 +109,21 @@ def _scores(
         weight = 1.0 / math.log2(2 + len(holders)) * (1.0 if len(holders) < total_cards else 0.5)
         for card_id in holders:
             scores[card_id] = scores.get(card_id, 0.0) + 2.0 * weight
-    for revision_id, bm25 in store.text_matches(repo_id, terms, CANDIDATE_LIMIT):
-        card_id = store.revision(revision_id).card_id
-        scores[card_id] = scores.get(card_id, 0.0) + 1.0 / (1.0 + math.exp(bm25))
-    return scores
+    accepted = 0
+    offset = 0
+    while True:
+        page = store.text_matches(repo_id, terms, CANDIDATE_LIMIT, offset=offset)
+        for revision_id, bm25 in page:
+            card_id = store.revision(revision_id).card_id
+            if lexical_eligible is not None and not lexical_eligible(card_id):
+                continue
+            scores[card_id] = scores.get(card_id, 0.0) + 1.0 / (1.0 + math.exp(bm25))
+            accepted += 1
+            if accepted == CANDIDATE_LIMIT:
+                return scores
+        if len(page) < CANDIDATE_LIMIT:
+            return scores
+        offset += len(page)
 
 
 def lookup(
@@ -157,14 +174,32 @@ def automatic_candidates(
     observation: WorktreeObservation | None,
 ) -> list[tuple[Match, ApplicabilityReport]]:
     """Eligible matches only, filtered *before* ranking, with a fresh recorded check."""
-    eligible = []
-    for card_id, score in _scores(store, repo_id, paths, terms_of(query)).items():
+
+    @cache
+    def checked(
+        card_id: str,
+    ) -> tuple[CardRevision, ApplicabilityReport, ApplicabilityRecord] | None:
         revision = store.latest(card_id)
         if static_reasons(store, revision, repo_id):
-            continue
+            return None
         report, record = check_and_record(store, revision, root, observation)
         if report.result is not Applicability.CHECKED:
+            return None
+        return revision, report, record
+
+    eligible = []
+    scores = _scores(
+        store,
+        repo_id,
+        paths,
+        terms_of(query),
+        lexical_eligible=lambda card_id: checked(card_id) is not None,
+    )
+    for card_id, score in scores.items():
+        candidate = checked(card_id)
+        if candidate is None:
             continue
+        revision, report, record = candidate
         match = Match(
             revision, score, True, (), report.result, record.checked_at, report.limitations
         )

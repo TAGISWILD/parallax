@@ -150,6 +150,17 @@ def test_automatic_filters_before_ranking_and_rechecks(cards: Cards) -> None:
     assert record is not None and record.result is Applicability.CHANGED  # fresh check recorded
 
 
+def test_automatic_lexical_limit_counts_only_eligible_cards(cards: Cards) -> None:
+    for _ in range(51):
+        cards.store.create(cards.repo_id, "redis", "dev", CardSource.EXPLICIT, None)
+    for _ in range(4):
+        cards.concluded("redis", "yes")  # unknown dependency scope
+    good = checked_card(cards, "redis session failover", "survives")
+
+    found = automatic_candidates(cards.store, cards.repo_id, "redis", (), cards.repo.path, None)
+    assert [match.revision.card_id for match, _ in found] == [good]
+
+
 # ---------------------------------------------------------------------- budget
 
 
@@ -222,6 +233,19 @@ def test_withdrawal_after_delivery_sends_one_notice(cards: Cards, attempt: str) 
     notice = _deliver(cards, attempt)
     assert notice.notices == (rev.revision_id,) and "withdrawn" in notice.text
     assert _deliver(cards, attempt).text is None  # only once
+
+
+def test_code_change_sends_notice_even_without_a_matching_query(cards: Cards, attempt: str) -> None:
+    card_id = checked_card(cards, "redis session failover", "survives")
+    revision_id = cards.store.latest(card_id).revision_id
+    assert _deliver(cards, attempt).entries == (revision_id,)
+    path = cards.repo.path / "app/session.py"
+    path.write_text(path.read_text().replace("redis.set", "memcache.set"))
+
+    result = _deliver(cards, attempt, query="unrelated", observation=cards.observe())
+    assert result.notices == (revision_id,)
+    assert "no longer matches the code" in result.text
+    assert _deliver(cards, attempt, query="unrelated").notices == ()
 
 
 def test_render_is_short_and_quoted(cards: Cards) -> None:

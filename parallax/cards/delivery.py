@@ -22,8 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from parallax.cards import budget
+from parallax.cards.applicability import check_and_record
 from parallax.cards.render import frame, render_entry, render_notice
-from parallax.cards.retrieve import automatic_candidates, static_reasons
+from parallax.cards.retrieve import automatic_candidates
 from parallax.cards.store import SqliteCardStore
 from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.cards import Applicability, CardRevision
@@ -46,18 +47,24 @@ def supported(manifest: CapabilityManifest | None, hook_name: str) -> bool:
     return manifest is not None and point is not None and manifest.delivery.get(point) == "yes"
 
 
-def _notice_reason(store: SqliteCardStore, delivered: CardRevision, repo_id: str) -> str | None:
+def _notice_reason(
+    store: SqliteCardStore,
+    delivered: CardRevision,
+    root: Path,
+    observation: WorktreeObservation | None,
+) -> str | None:
     latest = store.latest(delivered.card_id)
     if latest.revision_id != delivered.revision_id:
         if latest.state.value == "withdrawn":
             return "has been withdrawn"
         if (latest.conclusion or "") != (delivered.conclusion or ""):
             return "has a newer revision with a different conclusion"
-    reasons = static_reasons(store, latest, repo_id)
-    if "quarantined" in reasons:
+    if store.is_quarantined(latest) or (
+        delivered.revision_id != latest.revision_id and store.is_quarantined(delivered)
+    ):
         return "has been quarantined"
-    record = store.applicability(latest.revision_id)
-    if record is not None and record.result is Applicability.CHANGED:
+    report, _ = check_and_record(store, delivered, root, observation)
+    if report.result is Applicability.CHANGED:
         return "no longer matches the code it depends on"
     return None
 
@@ -89,7 +96,7 @@ def deliver(
     told = budget.noticed(ledger, attempt_id, destination)
     for revision_id in sorted(already - told):
         delivered = store.revision(revision_id)
-        reason = _notice_reason(store, delivered, repo_id)
+        reason = _notice_reason(store, delivered, root, observation)
         if reason is None:
             continue
         text = render_notice(delivered, reason)
@@ -100,6 +107,8 @@ def deliver(
             )
         except budget.BudgetExceeded:
             break
+        except budget.AlreadyDelivered:
+            continue
         parts.append(text)
         notices.append(revision_id)
 

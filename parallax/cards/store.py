@@ -343,7 +343,7 @@ class SqliteCardStore:
         )
 
     def text_matches(
-        self, repo_id: str, terms: Iterable[str], limit: int
+        self, repo_id: str, terms: Iterable[str], limit: int, *, offset: int = 0
     ) -> list[tuple[str, float]]:
         """(revision_id, bm25) for latest revisions matching any term; lower is better."""
         query = " OR ".join(f'"{t.replace(chr(34), "")}"' for t in terms if t.strip())
@@ -356,8 +356,8 @@ class SqliteCardStore:
                 "JOIN card c ON c.card_id = r.card_id "
                 "WHERE card_text MATCH ? AND c.repo_id = ? AND r.revision_no = "
                 "(SELECT MAX(revision_no) FROM card_revision WHERE card_id = r.card_id) "
-                "ORDER BY bm25(card_text) LIMIT ?",
-                (query, repo_id, limit),
+                "ORDER BY bm25(card_text), c.card_id LIMIT ? OFFSET ?",
+                (query, repo_id, limit, offset),
             ).fetchall()
         return [(str(r[0]), float(r[1])) for r in rows]
 

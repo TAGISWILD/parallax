@@ -4,8 +4,9 @@ Methods:
 
 * ``file_digest``: SHA-256 of the file's bytes.
 * ``symbol_digest``: SHA-256 of one qualified symbol's source (``Class.method``), with
-  line endings normalised (CRLF checkouts are not changes). Python uses ``ast``. Other
-  languages use PRISM's parsers (``prism.parsing``) when ``prism-ctx`` is installed;
+  line endings normalised (CRLF checkouts are not changes). Python uses ``ast`` and
+  includes decorator expressions. Other languages use PRISM's parsers
+  (``prism.parsing``) when ``prism-ctx`` is installed;
   without PRISM they are ``unsupported``, never guessed. The parser and its version are
   recorded in ``parser_version``; if the current parser differs from the one that made
   the anchor, the probe says so (``stale_parser``) instead of reporting a change.
@@ -35,7 +36,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
     import tomli as tomllib
 
-PYTHON_PARSER = "python-ast/1"
+PYTHON_PARSER = "python-ast/2"
 CONFIG_PARSER = "config/1"
 FILE_PARSER = "bytes/1"
 MANUAL_PARSER = "manual/1"
@@ -74,8 +75,10 @@ def file_probe(root: Path, rel: str) -> Probe:
     return data if isinstance(data, Probe) else Probe("ok", _sha(data))
 
 
-def _symbols(tree: ast.AST) -> dict[str, list[ast.AST]]:
-    found: dict[str, list[ast.AST]] = {}
+def _symbols(
+    tree: ast.AST,
+) -> dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]]:
+    found: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]] = {}
 
     def walk(node: ast.AST, prefix: str) -> None:
         for child in ast.iter_child_nodes(node):
@@ -106,7 +109,10 @@ def _python_symbol(data: bytes, symbol: str) -> Probe:
         return Probe(
             "ambiguous", detail=f"{symbol} is defined {len(nodes)} times", parser=PYTHON_PARSER
         )
-    segment = ast.get_source_segment(source, nodes[0], padded=False) or ""
+    node = nodes[0]
+    decorators = [ast.get_source_segment(source, expr) or "" for expr in node.decorator_list]
+    definition = ast.get_source_segment(source, node) or ""
+    segment = "\n".join([*(f"@{decorator}" for decorator in decorators), definition])
     return Probe("ok", _normalised_sha(segment), parser=PYTHON_PARSER)
 
 
@@ -153,9 +159,11 @@ def _prism_symbol(rel: str, data: bytes, symbol: str) -> Probe:
 def symbol_probe(root: Path, rel: str, symbol: str, parser_version: str | None = None) -> Probe:
     """Digest of ``symbol`` in ``rel``. With ``parser_version`` (from the anchor), the
     same parser must be available now, otherwise the result is ``stale_parser``."""
-    use_ast = rel.endswith(".py") and (parser_version in (None, PYTHON_PARSER))
-    if not use_ast and parser_version not in (None, PYTHON_PARSER):
-        current = prism_parser_version(rel)
+    use_ast = rel.endswith(".py") and (
+        parser_version is None or parser_version.startswith("python-ast/")
+    )
+    if parser_version is not None:
+        current = PYTHON_PARSER if use_ast else prism_parser_version(rel)
         if current != parser_version:
             return Probe(
                 "stale_parser",

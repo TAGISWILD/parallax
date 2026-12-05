@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
+from parallax.cards.anchors import probe
 from parallax.cards.applicability import check, check_and_record
 from parallax.cards.prism_import import import_decisions, read_decisions
 from parallax.contracts.cards import Applicability, AssumptionRole, EditorialState
@@ -48,6 +50,25 @@ def test_file_level_anchor_does_not_establish_a_symbol_assumption(cards: Cards) 
     report = check(rev, cards.repo.path)  # type: ignore[arg-type]
     assert report.result is Applicability.UNKNOWN
     assert "no anchor establishes it" in report.items[0]["reason"]
+
+
+def test_python_symbol_digest_includes_decorators(cards: Cards) -> None:
+    path = cards.repo.path / "app/session.py"
+    source = path.read_text().replace(
+        "    def save", "    @cache(\n        ttl=60,\n    )\n    def save"
+    )
+    path.write_bytes(source.encode())
+    anchor = cards.anchor("app/session.py", "symbol_digest", "SessionStore.save")
+    path.write_bytes(source.replace("\n", "\r\n").encode())
+    assert probe(cards.repo.path, anchor).digest == anchor.digest
+    path.write_bytes(source.replace("ttl=60", "ttl=0").encode())
+    assert probe(cards.repo.path, anchor).digest != anchor.digest
+
+
+def test_previous_python_symbol_digest_is_stale(cards: Cards) -> None:
+    anchor = cards.anchor("app/session.py", "symbol_digest", "SessionStore.save")
+    old_anchor = replace(anchor, parser_version="python-ast/1")
+    assert probe(cards.repo.path, old_anchor).status == "stale_parser"
 
 
 def test_unknowns_block(cards: Cards) -> None:
