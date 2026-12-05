@@ -473,8 +473,8 @@ quarantined draft bodies. Queue bound: 1 MiB; request/response: 8 KiB; expiry: 2
 from the oldest traceable covered source capture (empty checkpoints use commit
 time; untraceable outcomes are refused). Failed minimisation writes no payload and advances
 the cursor with a loss marker only if that transaction commits. No skipped source
-checkpoint sequence is silently acknowledged. Source session, checkpoint and deletion
-generation are immutable after job insertion, including updates that would otherwise
+checkpoint sequence is silently acknowledged. Source session, checkpoint, deletion
+generation, provider and consent generation are immutable after job insertion, including updates that would otherwise
 form another valid session/checkpoint pair. Loss-marker reasons are constrained on
 insert and update to `no_consent`, `source_suppressed`, `capture_time_unavailable`,
 `expired_at_admission`, `queue_full` or `minimisation_failed`; arbitrary diagnostics
