@@ -6,15 +6,13 @@ Behaviour comes from v5 §3 (identity and minimum data contracts). Where this fi
 
 ---
 
-## Proposed v2 extension from S01 review
-
-Status: local proposal on `contracts/atomic-checkpoint-ownership`, pending review by all three owners. M0/v1 remains the merged baseline until this proposal is approved and merged.
+## Checkpoint ownership in contract v2
 
 - `TakeoverRequest.expected_current_checkpoint_id` is required (including an explicit `None`). Check it under the same lock/transaction as source tip and generation. A different holder can advance without changing the selected source tip or generation; explicit historical selection does not waive this check.
 - Failure reason `current_checkpoint_changed` changes nothing and requires a fresh selection. Check generation first, source tip second, current pointer third to preserve existing diagnostics for same-source appends.
 - Every new checkpoint records `holder_generation_at_commit` and `holder_session_id_at_commit` from the task inside the checkpoint transaction. Ignore caller-supplied draft values. A non-holder checkpoint is post-handoff activity only when its session held an earlier generation (a handoff successor at a lower generation, or the generation-0 holder named by any generation-0 checkpoint); capture by a session that never held, such as a successor before its takeover, is not late. Normal holder work stays normal across reacquisition and clock steps. This describes commit-time role, not filesystem edit authorship.
-- Apply `schema/local_v1.sql`, then `schema/002_checkpoint_ownership.sql` for fresh stores. Upgrade v1 stores with only the second file. Legacy rows retain NULL attribution; do not backfill it from timestamps. Existing checkpoint immutability remains in force.
-- P1 must implement the atomic current-pointer check, persist/read the ownership fields, refuse incompatible writers and update `schema_meta.contract_version` only after a successful exclusively locked migration. Applying SQL alone is not a qualified SQLite store.
+- Migration 2 applies `schema/002_checkpoint_ownership.sql` after `schema/local_v1.sql`. Legacy rows retain NULL attribution. Existing checkpoint immutability remains in force.
+- `SqliteLedgerStore` applies migration 2 under `BEGIN EXCLUSIVE` and updates `schema_meta.contract_version` after the migration succeeds. `take_over` checks the pointer in its write transaction, `commit_checkpoint` records ownership from the task row in its transaction, and read-only clients read checkpoints in unmigrated v1 stores with NULL ownership.
 
 ## 1. Rules that apply to every record
 
@@ -24,7 +22,7 @@ Status: local proposal on `contracts/atomic-checkpoint-ownership`, pending revie
 4. **Unknown is a value.** Every field that a capture source might not provide has an explicit `UNKNOWN` enum member or is `None` with a documented meaning. Never default a missing observation to a "good" value (v5 §2 adapter qualification, §4 capture).
 5. **Immutable after commit.** Checkpoints, observations, handoffs, card revisions and evidence records are never updated in place. Corrections are new records.
 6. **No raw prompts or transcripts by default.** Captured fields pass the capture allowlist (§5) before they reach any record (v5 §5).
-7. **Contract version.** `parallax.contracts.CONTRACT_VERSION = 2`. Any change to a record, protocol or schema bumps it and adds a migration.
+7. **Contract version.** `parallax.contracts.CONTRACT_VERSION = 3`. Any change to a record, protocol or schema bumps it and adds a migration.
 
 ---
 

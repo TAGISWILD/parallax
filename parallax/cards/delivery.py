@@ -11,8 +11,7 @@
    delivered to this destination, until the attempt's entry or token budget runs out.
    Each entry is logged in the same transaction that checks the budget.
 
-The P2 handoff renderer is not on ``main`` yet; when it lands, its delivery path
-should wrap this block instead of a separate one (P4 doc, S08).
+The P2 handoff delivery path should wrap this block (P4 doc, S08).
 """
 
 from __future__ import annotations

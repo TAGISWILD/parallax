@@ -6,7 +6,7 @@
 | **Wave** | 1 (weeks 1 to 3); optional A2 slices after M1 |
 | **v5 stage** | A, handoff half; A2 (optional) |
 | **Branch prefix** | `p2/` |
-| **Status** | Not started |
+| **Status** | In progress — S01 integration uses proposed contract v2; contract and feature reviews pending |
 
 ## Goal
 
@@ -38,7 +38,7 @@ The MVP is **descriptive**: it explains observed state and never claims to resto
 
 ## Slices
 
-### S01 · Selection and takeover service  [ ]
+### S01 · Selection and takeover service  [x]
 
 - `handoff/resume.py`:
   - `select(task_id, checkpoint_id=None) -> Selection` shows: source session, latest checkpoint (the source tip), the chosen checkpoint, holder generation, and post-handoff activity from older sessions.
@@ -46,20 +46,40 @@ The MVP is **descriptive**: it explains observed state and never claims to resto
 - Late events from the old session stay in its history and are listed as post-handoff activity; they never move the successor's pointer (step 4).
 - **Tests (against `InMemoryLedgerStore`):** checkpoint 13 arrives after selecting 12; competing takeover; delayed hook after takeover.
 
-### S02 · Checkout comparison  [ ]
+### S02 · Checkout comparison  [x]
 
 - `handoff/compare.py`: compare the selected checkpoint's source observation with a fresh destination observation, **including when both are the same worktree** (v5 §4 step 5).
 - Per path and area: `SAME`, `CHANGED`, `MISSING_IN_DESTINATION`, `NEW_IN_DESTINATION`, `UNKNOWN`. Index and working-file differences are reported separately. Any side that is `PARTIAL`, `UNSTABLE` or `UNAVAILABLE` makes affected comparisons `UNKNOWN`, never `SAME`.
 - In shared-worktree mode, attribution of intervening changes is `unknown` unless the store proves which session made them.
 - **Tests:** table-driven comparisons over synthetic observations; same-worktree intervening edit; partial source observation.
 
-### S03 · Handoff packet and renderer  [ ]
+- Implemented locally in `handoff/compare.py`, stacked on S01 commit `27a2599`; review/merge pending. This pure function performs no filesystem reads or writes and makes no task-ownership inference.
+- Observation inventories are sparse (P1 S10 records changed/untracked paths). An absent entry means `UNKNOWN`, even with a stable observation. `MISSING_IN_DESTINATION` and `NEW_IN_DESTINATION` require an explicit `EntryStatus.MISSING` on the corresponding side. Matching digests mean matching recorded content, not identical file modes or environment.
+- `ComparisonReport` keeps HEAD, index fingerprint and captured working fingerprint comparisons separate from per-path/area content comparisons. `has_changes` and `has_unknowns` may both be true. Never treat an empty path list alone as a clean or fully compared checkout. Repository identity and delivery policy remain caller responsibilities.
+- Partial, unstable, unavailable, omitted-entry or changing-HEAD observations conservatively invalidate every comparison because v2 has no per-area completeness map. Hidden/excluded paths stay hidden; opaque path tokens are not exported or used to establish cross-worktree equality. Duplicate keys, unusable entries, incompatible digests and contradictory sizes remain unknown. Case is preserved.
+- S02 review corrections: the working fingerprint is comparable only against an equal index and fully covered, readable, unambiguous entries (or explicit absence). Hidden, excluded or unusable content blocks this comparison. An equal aggregate cannot override contradictory or unpaired path evidence. `working_fingerprint=SAME` is not an independent whole-filesystem equality guarantee.
+- Excluding a path on either side hides it across every area, including case-folded variants conservatively for privacy. Content identity retains native case. Hidden rows follow all visible rows in an order based only on public attributes; original alphabetical positions do not survive.
+- Reusing one observation ID adds `same_observation` and makes all path, HEAD and fingerprint comparisons `UNKNOWN`; it is not fresh destination evidence, even when separately loaded. An older destination adds `destination_predates_source`, and intersecting capture intervals add `observations_overlap`. These time checks are sanity warnings only, not proof of filesystem order or freshness. Consumers must honor `has_unknowns` and limitations.
+- PR #5 review corrections: when either observation withholds a path behind an opaque token, any name disclosed only by the other observation is withheld too (`exclusion_unresolved`, limitation `hidden_paths_unresolved`), because a token cannot be matched to a name. One-sided `MISSING` decisions now require a valid digest on the present side; otherwise the row is `UNKNOWN`. P1 staged entries use git object IDs, so staged rows stay `UNKNOWN` until the digest format is agreed.
+- P1 qualification follow-up: pin `sha256:` plus 64 lowercase hex characters (use `digest.sha256_hex`); define a deterministic working manifest keyed by path, area and status relative to the captured index; account for exclusions/unreadable content; distinguish confirmed absence from disappearance during a scan. Different policies or serializer versions cannot silently be treated as equivalent coverage. Agree this with the P1 owner before live observation integration. S04 must independently authorize aggregate change metadata because it can reflect hidden content even when no path is shown.
+
+### S03 · Handoff packet and renderer  [x]
 
 - `handoff/packet.py` builds a `HandoffPacket` from store data: initial goal, request history (withheld text shown as withheld), selected checkpoint (seq, age), plan with source and age, completed actions, test results bound to their snapshot and command, coverage with the adapter's capability limits, last event time, last durable checkpoint time, comparison report, post-handoff activity, and labels.
 - Labels: **incomplete handoff** when required source edits are missing in the destination or cannot be compared; **unknown completeness** when coverage is `UNKNOWN`. The packet proposes a next action only after the comparison is shown (step 5).
 - A failed test stays "failed on snapshot X with command Y"; a later edit in the destination does not change it (v5 §4).
 - `handoff/render.py` renders to Markdown for CLI and to a compact text block for agent delivery, within a token budget (estimate conservatively; D6). Framing line at the top: retrieved notes are data, not instructions (v5 §5).
 - **Tests:** golden files for each label combination; budget truncation drops lowest-priority sections first and says what it dropped.
+
+- Implemented locally on `p2/s03-packet-renderer`, based on S02 commit `a74ec21`; independent S03 review passed, merge pending. `PacketBuilder.build` is read-only and validates checkpoint membership, request revision, source worktree, destination repository registration and exact manifest version. Missing observations or ancestry remain visibly incomplete. Packet reads are advisory; takeover must still validate the original S01 expectations atomically.
+- Selected handoff ancestry supplies inherited action results and the latest available explicit plan. It follows each handoff's selected checkpoint boundary and includes only that holding generation: pre-takeover exploration and late writes cannot supply inherited actions or plans. Earlier holding periods are reached through handoff ancestry, with deduplication on reacquisition. Legacy/non-holder ancestry that cannot be established is labeled `lineage_unknown`. Inherited adapter versions not qualified by the supplied source manifest downgrade effective coverage to unknown.
+- Effective coverage also folds in current coverage and gaps for every retained ancestor session. Even loss discovered after a selected boundary downgrades coverage conservatively because event-range relevance is not yet proven. Rendered action and gap rows identify their session. Any checkout change, including a destination-only addition, conservatively labels the handoff incomplete pending review.
+- The local S03 tree also includes the `resume.py` and regression-test changes from S01 fix `647b857`, applied without committing. The original commit is not an ancestor of the S02 base. Independent review found no actionable S03 defects; the combined local suite passes 238 tests. Shared-contract review and persistent-store qualification remain separate gates.
+- Test outcomes retain their own recorded command digest, environment and result observation ID. An absent test snapshot stays unknown; the renderer never substitutes a checkpoint or destination observation. Request updates after a historical checkpoint are shown separately. Source-session last-seen metadata is distinct from the selected checkpoint time; plan and checkpoint ages use assembly time, with future/unparseable ages left unknown.
+- `render(packet, budget, style="markdown"|"text")` escapes untrusted field content and controls as single-line data. The default conservative estimator counts one UTF-8 byte per token; a destination tokenizer may be supplied. Budget covers rendered payload only, not transport wrappers. All captured tests, failures, capture warnings and checkpoint/current-request identity remain mandatory. Optional sections are dropped whole in priority order, named in the output, and require full-context retrieval before acting. Insufficient mandatory budget raises `RenderBudgetError`, returning no unsafe fragment.
+- PR #6 review correction: P1's `build_draft` copies the session's latest plan into every checkpoint, so a holder's checkpoint can carry a plan recorded while that session was only exploring. The packet locates the plan's `PLAN_UPDATED` event and compares its position with the session's checkpoint boundaries, not clocks: a plan covered by the session's last checkpoint before its holding period is excluded (an older lineage plan is used instead); one recorded after the period's first checkpoint is `established`; anything else is `uncertain` and labelled `plan_provenance_unknown`. Only the latest plan event inside the checkpoint's own captured range can explain its plan (a later identical event cannot), and a checkpoint committed by a non-holder is never `established`. Tests use the real P1 draft builder.
+- Golden fixtures cover the four combinations of matching/incomplete checkout evidence and contiguous/unknown capture. Tests additionally cover withheld/new requests, historical checkpoints, inherited failures/plans, missing ancestry, cross-repository rejection, stale selections, closed tasks, distinct test outcomes, unknown result snapshots, clock anomalies, budget boundaries and escaped Markdown/control content.
+- S03 performs local assembly/formatting only. S04 must apply field approval and exclusions before agent/provider delivery; packet contents and aggregate comparison metadata are not implicitly approved for egress. Other-session activity is the snapshot carried by selection, not a claim of live presence. SQLite and real-adapter qualification remain later gates.
 
 ### S04 · Delivery policy  [ ]
 
@@ -98,6 +118,7 @@ parallax doctor [--share]            # diagnostics (S08)
 
 - After P1 S03 merges: run the whole P2 suite against both stores (parametrised factory), plus multi-process takeover tests on SQLite.
 - Wire `observe.observe_worktree` from P1 S10 in place of the stub.
+- Carry forward S01 review requirements: reject v1 writers after upgrading, apply each migration once under one explicit exclusive transaction, and exercise atomic source-tip/current-pointer/generation checks with multiple processes. SQL migration tests and the in-memory reference are not evidence that a persistent implementation already meets these requirements.
 
 ### S08 · Local operations  [ ]
 
@@ -157,6 +178,20 @@ Cards and card delivery (P4); anything networked (P6); global cross-machine owne
 ## Notes for the next slice
 
 <!-- Each PR appends one or two lines here. -->
+
+- S01 (5 Dec 2026): `ResumeService` is implemented against the proposed contract v2 in `contracts/atomic-checkpoint-ownership`. The merged v1 baseline is not sufficient to close the different-holder checkpoint race. Do not merge this feature before the separately reviewed contract dependency.
+- S02 must distinguish commit-time ownership from filesystem authorship. New attributed checkpoints can be classified without wall clocks; legacy rows with NULL ownership remain uncertain. SQLite implementation and multi-process qualification remain S07; no milestone gate is claimed by these in-memory tests.
+
+### S01 review corrections and consumer requirements
+
+- Every selection records the observed task pointer, holder identity, holder-session tip and generation separately from the chosen source. `take_over` submits `expected_current_checkpoint_id` in addition to source-tip and generation expectations. The proposed store checks all three under its atomic lock, including explicit historical selections. Re-reading the pointer before mutation would not be an adequate substitute.
+- A pointer mismatch returns `current_checkpoint_changed`, changes no state and sets `fresh_selection_required=True`. The caller must start selection again. The earlier `requires_checkpoint_choice` workaround has been removed: reselecting an explicit historical ID could not close the subsequent race.
+- Selecting the holder's observed current checkpoint pins its source-tip expectation to that checkpoint, even when the ID was explicit. Source advancement during the read cannot silently turn a current selection into a historical one.
+- A tip-advanced refresh never adopts a new holder generation. It also cannot silently adopt a different holder's advanced pointer. A source-holder advance can offer an explicitly reviewed older/latest choice. No store mutation is retried automatically.
+- Consumers must honor `fresh_selection_required`, show `holder_tip` (the holder's latest checkpoint in its current tenure only; `None` until it commits after reacquiring) beside source provenance, and check `source_tip_is_late` / `source_tip_is_uncertain` before labeling the source tip. `source_tip_is_late` means post-handoff non-holder capture; it does not prove when an action ran or who authored a file edit.
+- Proposed v2 checkpoints record `holder_generation_at_commit` and `holder_session_id_at_commit` from the task inside the append transaction. A non-holder checkpoint is post-handoff activity only if its session held an earlier generation. Capture by a session that never held (for example a successor before its takeover) goes to `other_non_holder_activity`, not late. If no checkpoint names the generation-0 holder (legacy history), such captures stay uncertain. Normal holder work remains normal across reacquisition, clock steps, and the A→B→C chain. Legacy/imported records without attribution stay uncertain; never reconstruct ownership from timestamps or session sort order.
+- A refresh read failure preserves the original failed store result and returns `refresh_error`, with fresh selection required. Missing active/explicit checkpoints produce `NotFoundError`. Classification no longer depends on retained handoff-tip records, so pruning an irrelevant old tip does not prevent an otherwise valid current selection.
+- Contract proposal: `/Users/mrtag08/Projects/parallax-contracts-v2`, branch `contracts/atomic-checkpoint-ownership`. This S01 worktree includes matching dependency files for integration testing only. Keep the contract changes in their own review, obtain all three owners' approval, merge them first, then base the S01 feature change on that result. No approval or merge is implied by local green checks.
 
 ## Kickoff prompt (first session of P2)
 
