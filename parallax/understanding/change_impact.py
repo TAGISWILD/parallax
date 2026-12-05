@@ -47,7 +47,7 @@ def continuation_impact(
             "Parallax advisory change impact since saved commit "
             + result["base_commit"]
             + ". Tracked and untracked files; callers and tests come from the local Python/JS/TS index and may be stale. "
-            "Suggested tests have not been run. No fresh scan or Git fetch was performed.",
+            "An empty test list does not prove no coverage. Suggested tests have not been run. No fresh scan or Git fetch was performed.",
         )
     ]
     for row in result["changed"]:

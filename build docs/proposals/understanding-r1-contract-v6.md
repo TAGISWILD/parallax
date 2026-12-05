@@ -328,3 +328,9 @@ The local forget command enables SQLite secure-delete and attempts a truncating
 WAL checkpoint after logical deletion. It reports a busy checkpoint separately.
 This reduces ordinary database residue but is not forensic erasure: existing
 backups, snapshots, storage remapping and original app logs remain outside scope.
+
+Graph exclusions deliberately reuse the conservative delivery matcher. It can
+withhold ordinary names that contain sensitive path fragments (for example
+`secrets_util.py`); absence from the graph never proves absence of code or tests.
+Python imports with a leading `src.` resolve against uniquely indexed symbols;
+ambiguous duplicate module identities are omitted rather than guessed.

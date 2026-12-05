@@ -34,12 +34,24 @@ def compare(root: Path, base: str, index: Path, exclusions: tuple[str, ...]) -> 
         snapshot = {"files": {}, "head": None}
     all_symbols: dict[str, dict[str, Any]] = {}
     reverse: dict[str, set[str]] = {}
+    ambiguous: set[str] = set()
     for path, file in snapshot["files"].items():
         for symbol in file["symbols"]:
-            # Index names are metadata, not executable instructions or evidence.
-            all_symbols[symbol["name"]] = {**symbol, "path": path}
-            for target in symbol["calls"]:
-                reverse.setdefault(target, set()).add(symbol["name"])
+            name = symbol["name"]
+            if name in all_symbols:
+                ambiguous.add(name)
+            all_symbols[name] = {**symbol, "path": path}
+    for name in ambiguous:
+        all_symbols.pop(name, None)  # never pick a winner for conflicting module layouts
+    for name, symbol in all_symbols.items():
+        for target in symbol["calls"]:
+            # Python supports both importable src packages and the conventional
+            # src-layout search root. Resolve only to an actual unique symbol.
+            resolved = target
+            if resolved not in all_symbols and resolved.startswith("src."):
+                resolved = resolved[4:]
+            if resolved in all_symbols:
+                reverse.setdefault(resolved, set()).add(name)
     changed: list[dict[str, Any]] = []
     unmapped: list[str] = []
     limited = False
@@ -133,5 +145,5 @@ def compare(root: Path, base: str, index: Path, exclusions: tuple[str, ...]) -> 
         "unmapped_files": unmapped,
         "index_head": snapshot["head"],
         "limited": limited,
-        "notice": "Parallax advisory Python/JS/TS static graph; dynamic calls and other languages are unresolved. Index edges may be stale. Suggested tests have not been run. No Git fetch or full scan was performed.",
+        "notice": "Parallax advisory Python/JS/TS static graph; dynamic calls and other languages are unresolved. Index edges may be stale. An empty test list does not prove no coverage. Suggested tests have not been run. No Git fetch or full scan was performed.",
     }

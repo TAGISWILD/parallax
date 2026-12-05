@@ -183,3 +183,33 @@ def test_file_budget_is_explicit_and_never_claims_complete(
     result = build(git_repo.path, tmp_path / "index.json", ())
     assert result["files"] == 1 and result["skipped"] >= 1
     assert "not a complete" in result["notice"]
+
+
+def test_src_package_imports_resolve_to_unique_indexed_symbols(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    git_repo.write(
+        "src/pagination.py", "def decode(c): return int(c)\ndef page(c): return decode(c)\n"
+    )
+    git_repo.write(
+        "tests/test_page.py",
+        "from src.pagination import decode, page\ndef test_direct(): return decode('1')\ndef test_page(): return page('1')\n",
+    )
+    base = git_repo.commit_all()
+    index = tmp_path / "index.json"
+    build(git_repo.path, index, ())
+    git_repo.write(
+        "src/pagination.py",
+        "def decode(c): return 0 if c is None else int(c)\ndef page(c): return decode(c)\n",
+    )
+    change = next(
+        c
+        for c in compare(git_repo.path, base, index, ())["changed"]
+        if c["symbol"] == "pagination.decode"
+    )
+    assert set(change["callers"]) == {
+        "pagination.page",
+        "tests.test_page.test_direct",
+        "tests.test_page.test_page",
+    }
+    assert change["tests"] == ["tests/test_page.py"]
