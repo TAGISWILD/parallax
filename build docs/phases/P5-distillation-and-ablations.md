@@ -220,7 +220,7 @@ P5 only. Review the contract proposal before using these commands on a real stor
   Its contract-only patch passed 107 contract/store tests on a clean main archive
   without P5 feature code. Approval from all three owners is still required.
 
-- Final local checks: **1019 passed, 1 skipped** (optional PRISM parser module absent).
+- Final local checks: **1024 passed, 1 skipped** (optional PRISM parser module absent).
   Latest targeted P5/accounting tests also pass. Ruff check/format and source/test
   mypy pass for darwin, linux and win32 targets. The feature work is published in
   [PR #13](https://github.com/TAGISWILD/parallax/pull/13), stacked on #12. GitHub CI
@@ -254,3 +254,13 @@ P5 only. Review the contract proposal before using these commands on a real stor
   the malformed file. Contract validation: 957 passed, one optional skip. Integrated
   validation: 1019 passed, one optional skip; Ruff and source/test mypy pass, including
   Linux/Windows typing targets. Owner re-review and current-head CI remain required.
+
+- Dhruv's latest #13 findings are fixed: file edits with no usable target are
+  withheld (tested through a narrowed P1 capture allowlist and checkpoint builder).
+  Failure finalization changes only a still-dispatching job, preserving withdrawal
+  or source-suppression discard while finishing its receipt. Returned model-payload
+  byte counts are recorded before validation, including malformed, oversized,
+  foreign-evidence and secret-bearing output. All nine regression cases failed
+  before the changes and pass afterward, including timeout/discard combinations.
+  Full validation: 1024 passed, one optional skip; Ruff and source/test mypy pass
+  for macOS/Linux/Windows targets. #12's approved contract is unchanged.

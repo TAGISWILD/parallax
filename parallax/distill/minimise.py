@@ -41,6 +41,12 @@ def minimise(cp: Checkpoint, classes: frozenset[str], policy: CapturePolicy) -> 
             EventKind.TURN_FAILED,
         }:
             continue
+        if action.kind == EventKind.FILE_EDITED and (
+            action.target is None or not action.target.strip()
+        ):
+            # A narrowed capture allowlist may have removed the path. Without
+            # provenance we cannot authorize even its associated count/result.
+            continue
         # P1 replaces excluded/out-of-root dependencies with opaque tokens.
         # Their original paths cannot be rechecked: withhold the whole action,
         # including its category, count and result, rather than infer permission.

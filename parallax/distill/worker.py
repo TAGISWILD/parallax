@@ -110,16 +110,17 @@ class Worker:
                 self._failure(job[0], attempt, exc.initiated)
                 return "ambiguous" if exc.initiated else "failed_before_start"
         # Model response/body wait holds neither a transaction nor the boundary lock.
+        raw = b""
         try:
             raw = pending.finish()
             clean = response(raw, {job[4]}, self.policy(str(job[3])))
         except TransportError as exc:
             with store.boundary():
-                self._failure(job[0], attempt, exc.initiated)
+                self._failure(job[0], attempt, exc.initiated, len(raw))
             return "ambiguous" if exc.initiated else "failed_before_start"
         except (ValueError, TypeError, UnicodeError, RecursionError):
             with store.boundary():
-                self._failure(job[0], attempt, False)
+                self._failure(job[0], attempt, False, len(raw))
             return "invalid_response"
         with store.boundary():
             try:
@@ -152,17 +153,19 @@ class Worker:
             )
         return "draft_staged" if state == "done" else "suppressed_after_start"
 
-    def _failure(self, job_id: str, attempt: str, ambiguous: bool) -> None:
+    def _failure(self, job_id: str, attempt: str, ambiguous: bool, response_bytes: int = 0) -> None:
         with self.store.ledger.write_transaction() as c:
             job = c.execute("SELECT * FROM hosted_job WHERE job_id=?", (job_id,)).fetchone()
             retry = (
                 ambiguous and job[10] < 2 and job[9] == "dispatching" and self.store.valid(c, job)
             )
             c.execute(
-                "UPDATE hosted_job SET state=?,payload=CASE WHEN ? THEN payload ELSE X'' END WHERE job_id=?",
+                "UPDATE hosted_job SET state=?,payload=CASE WHEN ? THEN payload ELSE X'' END WHERE job_id=? AND state='dispatching'",
                 ("retry" if retry else "failed", retry, job_id),
             )
+            # Withdrawal/suppression may already have discarded the job during
+            # the body wait. Preserve that state but finish this attempt's receipt.
             c.execute(
-                "UPDATE dispatch_attempt SET outcome=?,finished_at=? WHERE attempt_id=?",
-                ("ambiguous" if ambiguous else "failed", clock.now(), attempt),
+                "UPDATE dispatch_attempt SET outcome=?,finished_at=?,response_bytes=? WHERE attempt_id=?",
+                ("ambiguous" if ambiguous else "failed", clock.now(), response_bytes, attempt),
             )

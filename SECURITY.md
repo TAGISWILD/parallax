@@ -24,7 +24,8 @@ ID. No prompt text, plans, file paths, command strings, transcript excerpts or
 transcript pointers are copied. Exclusion/secret checks run again before requests
 and before output storage; secret detection never grants authority. Excluded or
 secret-bearing actions lose their associated counts/results as whole blocks. Opaque
-path tokens in edit targets or test scopes also withhold the entire action. Policy
+path tokens in edit targets or test scopes also withhold the entire action. File
+edits without a usable target (including a narrowed capture allowlist) are withheld. Policy
 is loaded from each job's registered source worktree, regardless of where commands
 are invoked; missing/replaced worktrees and unreadable/malformed settings refuse
 processing. Each selected user/project settings file is parsed once per check;
@@ -47,6 +48,10 @@ if consent, source generation, TTL or current policy is invalid. Socket operatio
 are bounded by timeouts; the 30-second response timeout is an inactivity timeout,
 not a promise to terminate a misbehaving daemon's computation. Withdrawal may wait
 for the short connection/send boundary but never for the model response.
+
+Failure finalization preserves a job already discarded by withdrawal or source
+suppression, while completing its attempt receipt. Returned model payload byte
+counts are recorded even when validation rejects the output; bodies are discarded.
 
 A crashed/incomplete request is an ambiguous send. At most two attempts may execute;
 duplicate compute is possible and counted. Actual compute, review effort and token

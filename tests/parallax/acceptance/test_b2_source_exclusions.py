@@ -75,6 +75,19 @@ def test_opaque_capture_dependencies_withhold_entire_action(
         assert payload["outcome_summaries"] == []
 
 
+def test_narrow_capture_allowlist_withholds_edits_without_a_target(capture: Capture) -> None:
+    policy = CapturePolicy(
+        allowed_fields=CapturePolicy().allowed_fields - {"target_path"},
+        exclude_globs=("private/**",),
+    )
+    with capture.store() as ledger:
+        cp = checkpoint(capture, ledger, EventKind.FILE_EDITED, "private/hidden.py", policy)
+        assert cp.actions[0].target is None
+        payload = json.loads(minimise(cp, CLASSES, CapturePolicy()))
+        assert payload["action_categories"] == payload["results"] == {}
+        assert payload["outcome_summaries"] == []
+
+
 @pytest.mark.parametrize(
     "when", ["admission", "queued", "initiation", "response", "staging", "unchanged"]
 )

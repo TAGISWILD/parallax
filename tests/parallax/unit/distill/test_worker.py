@@ -218,6 +218,44 @@ def test_invalid_model_output_never_becomes_a_draft(world: Any, kind: str) -> No
     t = RecordingTransport("fixture", raw)
     assert Worker(s, t, lambda _session: CapturePolicy()).run_once() == "invalid_response"
     assert not s.drafts()
+    with s.ledger.read_connection() as c:
+        assert c.execute("SELECT response_bytes FROM dispatch_attempt").fetchone()[0] == len(raw)
+
+
+@pytest.mark.parametrize("change", ["withdraw", "suppress"])
+@pytest.mark.parametrize("failure", ["malformed", "timeout"])
+def test_response_failure_preserves_discarded_job_and_finalizes_receipt(
+    world: Any, change: str, failure: str
+) -> None:
+    w, store = world
+    assert admit(w, store) == "queued"
+
+    def discard() -> None:
+        if change == "withdraw":
+            store.withdraw("fixture")
+        else:
+            store.suppress_source(w.selection.selected_checkpoint.session_id)
+        assert store.status()["states"] == {"discarded": 1}
+
+    raw = b"invalid response" if failure == "malformed" else b""
+    transport = RecordingTransport("fixture", raw, during=discard, fail=failure == "timeout")
+    result = Worker(store, transport, lambda _session: CapturePolicy()).run_once()
+    assert result == ("invalid_response" if failure == "malformed" else "ambiguous")
+    with store.ledger.read_connection() as c:
+        assert c.execute("SELECT state,length(payload),attempts FROM hosted_job").fetchone() == (
+            "discarded",
+            0,
+            1,
+        )
+        outcome, finished, received = c.execute(
+            "SELECT outcome,finished_at,response_bytes FROM dispatch_attempt"
+        ).fetchone()
+    assert outcome == ("failed" if failure == "malformed" else "ambiguous")
+    assert finished is not None
+    assert received == len(raw)
+    assert not store.drafts()
+    assert Worker(store, transport, lambda _session: CapturePolicy()).run_once() == "idle"
+    assert len(transport.started) == 1
 
 
 @pytest.mark.parametrize(
