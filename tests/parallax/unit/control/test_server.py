@@ -130,6 +130,8 @@ def test_http_save_preview_accept_preserve_atomic_preconditions(server: ControlS
     second = {"session_id": str(uuid4())}
     status, preview = call(server, "/v1/continue/preview", second)
     assert status == 200 and "untrusted" in str(preview["content_preview"])
+    impact = preview["change_impact"]
+    assert isinstance(impact, dict) and impact["status"] == "available", impact
     token = preview["selection_token"]
     status, accepted = call(server, "/v1/continue/accept", {**second, "selection_token": token})
     assert status == 200 and accepted["took_over"], accepted

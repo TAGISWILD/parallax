@@ -718,6 +718,7 @@ class UnderstandingService:
             globs,
             self.ledger.root.resolve() / "delivery" / "receipts.jsonl",
             budget=min(4000, max(0, budget // 4)),
+            store_root=self.ledger.root,
         )
 
     def _continuation_snapshot(self, task_id: str) -> tuple[Task, Understanding | None, Selection]:
