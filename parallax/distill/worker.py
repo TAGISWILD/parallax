@@ -107,20 +107,26 @@ class Worker:
             try:
                 pending = self.transport.begin(outgoing, authorize)
             except TransportError as exc:
-                self._failure(job[0], attempt, exc.initiated)
-                return "ambiguous" if exc.initiated else "failed_before_start"
+                self._failure(job[0], attempt, exc.ambiguous, exc.response_bytes)
+                if exc.ambiguous:
+                    return "ambiguous"
+                return "failed_after_start" if exc.initiated else "failed_before_start"
         # Model response/body wait holds neither a transaction nor the boundary lock.
         raw = b""
+        received_bytes = 0
         try:
             raw = pending.finish()
+            received_bytes = pending.response_bytes
             clean = response(raw, {job[4]}, self.policy(str(job[3])))
         except TransportError as exc:
             with store.boundary():
-                self._failure(job[0], attempt, exc.initiated, len(raw))
-            return "ambiguous" if exc.initiated else "failed_before_start"
+                self._failure(job[0], attempt, exc.ambiguous, exc.response_bytes)
+            if exc.ambiguous:
+                return "ambiguous"
+            return "failed_after_start" if exc.initiated else "failed_before_start"
         except (ValueError, TypeError, UnicodeError, RecursionError):
             with store.boundary():
-                self._failure(job[0], attempt, False, len(raw))
+                self._failure(job[0], attempt, False, received_bytes)
             return "invalid_response"
         with store.boundary():
             try:
@@ -129,10 +135,10 @@ class Worker:
                 unchanged = store.projection_matches(job, final_policy)
             except (ValueError, OSError):
                 unchanged = False
-            return self._store_output(job, attempt, raw, clean, unchanged)
+            return self._store_output(job, attempt, received_bytes, clean, unchanged)
 
     def _store_output(
-        self, job: tuple[Any, ...], attempt: str, raw: bytes, clean: bytes, unchanged: bool
+        self, job: tuple[Any, ...], attempt: str, received_bytes: int, clean: bytes, unchanged: bool
     ) -> str:
         store = self.store
         with store.ledger.write_transaction() as c:
@@ -149,7 +155,7 @@ class Worker:
             c.execute("UPDATE hosted_job SET state=?,payload=X'' WHERE job_id=?", (state, job[0]))
             c.execute(
                 "UPDATE dispatch_attempt SET outcome=?,finished_at=?,response_bytes=? WHERE attempt_id=?",
-                (outcome, clock.now(), len(raw), attempt),
+                (outcome, clock.now(), received_bytes, attempt),
             )
         return "draft_staged" if state == "done" else "suppressed_after_start"
 

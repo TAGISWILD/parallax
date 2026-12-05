@@ -47,6 +47,12 @@ def minimise(cp: Checkpoint, classes: frozenset[str], policy: CapturePolicy) -> 
             # A narrowed capture allowlist may have removed the path. Without
             # provenance we cannot authorize even its associated count/result.
             continue
+        if action.kind == EventKind.COMMAND_FINISHED and (
+            action.test is None or action.test.scope is None or not action.test.scope.strip()
+        ):
+            # A program name cannot distinguish an ordinary command from a test
+            # whose scope the capture allowlist removed (including command chains).
+            continue
         # P1 replaces excluded/out-of-root dependencies with opaque tokens.
         # Their original paths cannot be rechecked: withhold the whole action,
         # including its category, count and result, rather than infer permission.

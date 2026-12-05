@@ -25,7 +25,9 @@ transcript pointers are copied. Exclusion/secret checks run again before request
 and before output storage; secret detection never grants authority. Excluded or
 secret-bearing actions lose their associated counts/results as whole blocks. Opaque
 path tokens in edit targets or test scopes also withhold the entire action. File
-edits without a usable target (including a narrowed capture allowlist) are withheld. Policy
+edits without a usable target (including a narrowed capture allowlist) are withheld.
+Command outcomes without a verifiable test scope are also withheld: a program name
+cannot establish whether capture omitted an excluded test dependency. Policy
 is loaded from each job's registered source worktree, regardless of where commands
 are invoked; missing/replaced worktrees and unreadable/malformed settings refuse
 processing. Each selected user/project settings file is parsed once per check;
@@ -50,8 +52,10 @@ not a promise to terminate a misbehaving daemon's computation. Withdrawal may wa
 for the short connection/send boundary but never for the model response.
 
 Failure finalization preserves a job already discarded by withdrawal or source
-suppression, while completing its attempt receipt. Returned model payload byte
-counts are recorded even when validation rejects the output; bodies are discarded.
+suppression, while completing its attempt receipt. Observed response-body byte
+counts include HTTP envelopes and rejected output; bodies are discarded. A definitive
+HTTP 404 (missing model/endpoint) is terminal, including when its error body is
+interrupted. It consumes one attempt without recording possible duplicate compute.
 
 A crashed/incomplete request is an ambiguous send. At most two attempts may execute;
 duplicate compute is possible and counted. Actual compute, review effort and token

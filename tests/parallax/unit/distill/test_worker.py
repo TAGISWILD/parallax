@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import http.client
 import json
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,11 +15,39 @@ from parallax.contracts import clock
 from parallax.contracts.policy import CapturePolicy
 from parallax.distill.minimise import CLASSES, encode, minimise
 from parallax.distill.store import JobStore
-from parallax.distill.transport import LoopbackTransport, RecordingTransport
+from parallax.distill.transport import (
+    HttpPending,
+    LoopbackTransport,
+    RecordingTransport,
+    TransportError,
+)
 from parallax.distill.worker import Worker
 from parallax.store.errors import StoreFullError
 from parallax.store.sqlite import SqliteLedgerStore
 from tests.parallax.unit.handoff.test_packet_render import make_world
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_http_rejection_survives_interrupted_body(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = http.client.HTTPConnection("127.0.0.1")
+    partial = b"partial response"
+    closed: list[bool] = []
+
+    def interrupted(_limit: int) -> bytes:
+        raise http.client.IncompleteRead(partial, 99)
+
+    monkeypatch.setattr(
+        connection, "getresponse", lambda: SimpleNamespace(status=status, read=interrupted)
+    )
+    monkeypatch.setattr(connection, "close", lambda: closed.append(True))
+    with pytest.raises(TransportError) as caught:
+        HttpPending(connection).finish()
+    assert caught.value.initiated
+    assert caught.value.ambiguous is (status != 404)
+    assert caught.value.response_bytes == len(partial)
+    assert closed == [True]
 
 
 @pytest.fixture
@@ -301,14 +331,20 @@ def test_local_daemon_must_be_explicitly_confirmed_and_cloud_model_is_rejected()
         )
 
 
+@pytest.mark.parametrize("status", [200, 404, 500])
 def test_real_loopback_http_no_proxy_and_no_transaction_across_body_wait(
-    world: Any, monkeypatch: pytest.MonkeyPatch
+    world: Any, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
     import http.server
     import threading
 
     w, s = world
     requests = []
+    reply = (
+        encode({"done": True, "response": good(w).decode()})
+        if status == 200
+        else encode({"error": "model not found" if status == 404 else "server failed"})
+    )
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -318,11 +354,10 @@ def test_real_loopback_http_no_proxy_and_no_transaction_across_body_wait(
                 assert c.execute("SELECT state FROM hosted_job").fetchone()[0] == "dispatching"
             body = self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(json.loads(body))
-            response = encode({"done": True, "response": good(w).decode()})
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(response)))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(reply)))
             self.end_headers()
-            self.wfile.write(response)
+            self.wfile.write(reply)
 
         def log_message(self, *args: Any) -> None:
             pass
@@ -343,9 +378,26 @@ def test_real_loopback_http_no_proxy_and_no_transaction_across_body_wait(
             == "queued"
         )
         monkeypatch.setenv("HTTP_PROXY", "http://remote.invalid:9999")
-        assert Worker(s, transport, lambda _session: CapturePolicy()).run_once() == "draft_staged"
+        worker = Worker(s, transport, lambda _session: CapturePolicy())
+        assert (
+            worker.run_once()
+            == {200: "draft_staged", 404: "failed_after_start", 500: "ambiguous"}[status]
+        )
         assert requests[0]["stream"] is False
-        assert len(s.drafts()) == 1
+        assert len(s.drafts()) == (1 if status == 200 else 0)
+        with s.ledger.read_connection() as c:
+            assert c.execute("SELECT response_bytes FROM dispatch_attempt").fetchone()[0] == len(
+                reply
+            )
+            assert (
+                c.execute("SELECT outcome FROM dispatch_attempt").fetchone()[0]
+                == {200: "accepted", 404: "failed", 500: "ambiguous"}[status]
+            )
+        assert s.status()["attempts"] == 1
+        assert s.status()["possible_duplicate_attempts"] == 0
+        assert worker.run_once() == ("ambiguous" if status == 500 else "idle")
+        assert len(requests) == (2 if status == 500 else 1)
+        assert s.status()["possible_duplicate_attempts"] == (1 if status == 500 else 0)
     finally:
         server.shutdown()
         server.server_close()

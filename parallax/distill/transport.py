@@ -16,12 +16,18 @@ Authorize = Callable[[], bool]
 
 
 class TransportError(Exception):
-    def __init__(self, initiated: bool) -> None:
+    def __init__(
+        self, initiated: bool, *, ambiguous: bool | None = None, response_bytes: int = 0
+    ) -> None:
         super().__init__("local model request failed; content omitted")
         self.initiated = initiated
+        self.ambiguous = initiated if ambiguous is None else ambiguous
+        self.response_bytes = response_bytes
 
 
 class Pending(Protocol):
+    response_bytes: int
+
     def finish(self) -> bytes: ...
 
 
@@ -37,12 +43,14 @@ class RecordedPending:
     response: bytes
     during: Callable[[], None] | None = None
     fail: bool = False
+    response_bytes: int = 0
 
     def finish(self) -> bytes:
         if self.during:
             self.during()
         if self.fail:
             raise TransportError(True)
+        self.response_bytes = len(self.response)
         return self.response
 
 
@@ -75,26 +83,38 @@ class RecordingTransport:
 @dataclass
 class HttpPending:
     connection: http.client.HTTPConnection
+    response_bytes: int = 0
 
     def finish(self) -> bytes:
+        rejected = False
         try:
             response = self.connection.getresponse()
+            rejected = response.status == 404
             raw = response.read(MAX_PAYLOAD_BYTES + 1)
+            self.response_bytes = len(raw)
+            if response.status == 404:
+                # The trusted daemon explicitly rejected the endpoint/model.
+                # Request bytes were sent, but this is not an ambiguous inference.
+                raise TransportError(True, ambiguous=False, response_bytes=self.response_bytes)
             if response.status != 200 or len(raw) > MAX_PAYLOAD_BYTES:
-                raise TransportError(True)
+                raise TransportError(True, response_bytes=self.response_bytes)
             result = json.loads(raw)
             if (
                 not isinstance(result, dict)
                 or result.get("done") is not True
                 or not isinstance(result.get("response"), str)
             ):
-                raise TransportError(True)
+                raise TransportError(True, response_bytes=self.response_bytes)
             content: bytes = str(result["response"]).encode("utf-8")
             if len(content) > MAX_PAYLOAD_BYTES:
-                raise TransportError(True)
+                raise TransportError(True, response_bytes=self.response_bytes)
             return content
         except (OSError, ValueError, http.client.HTTPException) as exc:
-            raise TransportError(True) from exc
+            if isinstance(exc, http.client.IncompleteRead):
+                self.response_bytes += len(exc.partial)
+            raise TransportError(
+                True, ambiguous=not rejected, response_bytes=self.response_bytes
+            ) from exc
         finally:
             self.connection.close()
 

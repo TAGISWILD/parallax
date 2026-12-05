@@ -220,7 +220,7 @@ P5 only. Review the contract proposal before using these commands on a real stor
   Its contract-only patch passed 107 contract/store tests on a clean main archive
   without P5 feature code. Approval from all three owners is still required.
 
-- Final local checks: **1024 passed, 1 skipped** (optional PRISM parser module absent).
+- Final local checks: **1031 passed, 1 skipped** (optional PRISM parser module absent).
   Latest targeted P5/accounting tests also pass. Ruff check/format and source/test
   mypy pass for darwin, linux and win32 targets. The feature work is published in
   [PR #13](https://github.com/TAGISWILD/parallax/pull/13), stacked on #12. GitHub CI
@@ -264,3 +264,14 @@ P5 only. Review the contract proposal before using these commands on a real stor
   before the changes and pass afterward, including timeout/discard combinations.
   Full validation: 1024 passed, one optional skip; Ruff and source/test mypy pass
   for macOS/Linux/Windows targets. #12's approved contract is unchanged.
+
+- Follow-up #13 scope/retry review: command outcomes without a verifiable test
+  scope are withheld, including real P1 captures where `test_scope` was removed
+  and compound commands conceal the test program. Explicit scoped commands remain
+  eligible. A definitive HTTP 404 is terminal after one attempt, with no possible
+  duplicate counted, even if its error body is interrupted. Interrupted requests
+  and ambiguous server failures retain bounded retries. Receipts count observed
+  HTTP body bytes, including envelopes and error/invalid output, without retaining
+  bodies. Regression coverage includes actual loopback 200/404/500 responses and
+  interrupted error bodies. Full validation: 1031 passed, one optional skip; Ruff
+  and source/test mypy pass for macOS/Linux/Windows targets. #12 is unchanged.

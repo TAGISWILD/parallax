@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from parallax.capture import identity
 from parallax.capture.checkpoints import build_draft
-from parallax.capture.policy import PathPolicy, apply_policy
+from parallax.capture.policy import PathPolicy, apply_policy, encode_scope, minimise_command
 from parallax.cli import app
 from parallax.contracts import clock
 from parallax.contracts.policy import CapturePolicy
@@ -35,6 +35,7 @@ def checkpoint(
     kind: EventKind,
     target: str,
     policy: CapturePolicy,
+    program: str = "pytest",
 ) -> Checkpoint:
     reg = identity.resolve(capture.repo.path, ledger)
     assert reg is not None
@@ -45,7 +46,7 @@ def checkpoint(
     fields = (
         {"target_path": target, "outcome": "ok"}
         if kind == EventKind.FILE_EDITED
-        else {"program": "pytest", "test_scope": target, "outcome": "failed", "exit_code": 1}
+        else {"program": program, "test_scope": target, "outcome": "failed", "exit_code": 1}
     )
     ledger.ingest(
         CapturedEvent(
@@ -255,3 +256,46 @@ def test_source_policy_uses_the_validated_snapshot_if_file_changes(
         # A new boundary must validate the now-malformed file, not reuse an old cache.
         with pytest.raises(ValueError):
             source_policy(ledger, cp.session_id)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest private/test_hidden.py",
+        "python -m pytest private/test_hidden.py",
+        "echo ready && pytest private/test_hidden.py",
+    ],
+)
+def test_narrow_capture_allowlist_withholds_commands_without_verified_scope(
+    capture: Capture, command: str
+) -> None:
+    summary = minimise_command(command)
+    assert summary.test_scope == ("private/test_hidden.py",)
+    policy = CapturePolicy(
+        allowed_fields=CapturePolicy().allowed_fields - {"test_scope"},
+        exclude_globs=("private/**",),
+    )
+    with capture.store() as ledger:
+        cp = checkpoint(
+            capture,
+            ledger,
+            EventKind.COMMAND_FINISHED,
+            encode_scope(summary.test_scope),
+            policy,
+            summary.program,
+        )
+        assert cp.actions[0].test is None
+        payload = json.loads(minimise(cp, CLASSES, policy))
+        assert payload["action_categories"] == payload["results"] == {}
+        assert payload["outcome_summaries"] == []
+        visible = checkpoint(
+            capture,
+            ledger,
+            EventKind.COMMAND_FINISHED,
+            "tests/visible.py",
+            CapturePolicy(),
+            summary.program,
+        )
+        assert json.loads(minimise(visible, CLASSES, policy))["action_categories"] == {
+            "command_finished": 1
+        }
