@@ -193,44 +193,27 @@ def _word_edges(
     return lefts, rights
 
 
-_PATH_WORD = re.compile(r"[\\/]|\.[A-Za-z0-9]{1,8}[.,;:)\]]*$")
-_CLAUSE_END = re.compile(r"[,;.!?:]$")
-_MAX_EXCLUDED_WORDS = 6  # how far an excluded directory may reach across spaces
-
-
 def _extend_excluded(text: str, start: int, end: int, paths: PathPolicy) -> int:
-    """Widen an excluded span over the words that continue its path.
+    """After an excluded *directory*, hide the rest of the line.
 
     A directory exclusion such as ``private/**`` hides everything under it, whether or
-    not it exists, so ``private/customer success files/x.txt`` must not leave
-    ``success files/x.txt``. Prose and folder names with spaces cannot be told apart, so
-    this hides: within ``_MAX_EXCLUDED_WORDS`` words, the span reaches the last word that
-    looks like a path (a separator or a file extension) while it stays excluded, hiding
-    the words between. The only boundary is clause punctuation (a word ending in
-    ``, ; . ! ? :``). A word that names some other real path is not a boundary, because
-    a folder name inside the excluded directory can end in the same word (``customer
-    success docs/x.txt`` next to a top-level ``docs/``). Text such as ``private/x and
-    docs/readme.md`` is therefore over-hidden; writing a comma or full stop after the
-    excluded path keeps what follows.
+    not it exists. In free text nothing reliably marks where such a path ends: spaces,
+    commas, full stops and names of other real folders can all be part of a folder
+    name. The end of the line is the one boundary a path practically never crosses,
+    so the span runs to it. This over-hides prose after the path on the same line, by
+    design; text on the following lines is kept. Excluded *files* (``.env``) are a
+    single word and never widen.
     """
     rel = paths.relativise(text[start:end].rstrip(_TRAILING))
     if rel is None or rel == "." or not paths.is_excluded(rel):
         return end
     if not paths.is_excluded(rel + "/parallax-probe"):
-        return end  # an excluded file (.env), not a directory: nothing continues it
-    _lefts, rights = _word_edges(text, start, end, _MAX_EXCLUDED_WORDS)
-    if _CLAUSE_END.search(text[start:end]):
-        return end
-    for right in rights[1:]:
-        word = text[text.rfind(" ", start, right) + 1 : right]
-        if _PATH_WORD.search(word):
-            wider = paths.relativise(text[start:right].rstrip(_TRAILING))
-            if wider is None or not paths.is_excluded(wider):
-                break
-            end = right
-        if _CLAUSE_END.search(word):
-            break
-    return end
+        return end  # an excluded file (.env), not a directory
+    line_end = text.find("\n", end)
+    line_end = len(text) if line_end == -1 else line_end
+    while line_end > end and text[line_end - 1] in " \t\r":
+        line_end -= 1
+    return line_end
 
 
 def _redact_quoted(text: str, paths: PathPolicy) -> tuple[str, int]:

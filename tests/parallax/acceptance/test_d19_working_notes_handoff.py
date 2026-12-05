@@ -124,7 +124,8 @@ def test_escaped_secret_and_excluded_path_with_spaces_stay_out_of_the_handoff(
     message = (
         'Use password="example \\"quoted\\" fixture-suffix" locally. '
         "Touched private/customer files/fixture.txt and private/customer success "
-        "files/variant.txt, then private/customer success docs/fixture.txt. "
+        "files/variant.txt, then private/customer success docs/fixture.txt.\n"
+        "Also private/customer, success docs/fixture.txt.\n"
         "Next: update tests/test_login.py."
     )
     payload = capture.payload("StopFailure", last_assistant_message=message)
