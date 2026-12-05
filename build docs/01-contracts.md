@@ -431,6 +431,12 @@ class CardStore(Protocol):
     def candidates(self, repo_id: str, anchor_paths: Sequence[str], terms: Sequence[str], limit: int) -> list[str]: ...
 ```
 
+#### Contract v3 (P4 · S01, approved by Aashutosh 2026-12-05; pending Atharva and Dhruv)
+
+- `CardStore.create(repo_id, question, author, source, task_id)`: `repo_id` added, because cards and retrieval are per repository and a card need not belong to a task.
+- `CardStore.revisions(card_id)` added. `revise` raises `RevisionConflictError(current, proposal)` on a stale `expected_revision_no`; nothing is written and the proposal is kept on the error.
+- Schema `003_cards.sql`: immutable `card_revision`, `evidence`, `assumption`, `anchor`; append-only `card_approval`, `applicability_check`, `card_quarantine`; local conflict sets and resolutions; `attempt_budget` holds only per-attempt limits, and spending is summed from the immutable `card_delivery` log; FTS5 `card_text` for lexical lookup. Approval, applicability and quarantine attach to an exact revision, so they never carry over to a new one.
+
 ### 4.2 Hosted jobs (`parallax/contracts/jobs.py`, extended by P5)
 
 ```python
@@ -491,7 +497,7 @@ class SyncState:
 
 ## 5. Local schema v1 (`parallax/contracts/schema/local_v1.sql`)
 
-Wave-1 tables only. Wave-2 phases add `002_cards.sql` (P4), `003_jobs.sql` (P5), `004_sync.sql` (P6) as contracts PRs. Connection settings (`journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout`) are set by the store at connect time, not in the schema.
+Wave-1 tables only. Later migrations are numbered in merge order: `002_checkpoint_ownership.sql` (v2, PR #3), `003_cards.sql` (v3, P4); P5 and P6 take the next free numbers for jobs and sync. Connection settings (`journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout`) are set by the store at connect time, not in the schema.
 
 ```sql
 CREATE TABLE schema_meta (

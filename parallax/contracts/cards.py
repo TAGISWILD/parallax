@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from parallax.contracts._compat import StrEnum
 from parallax.contracts.records import Outcome
+from parallax.contracts.store import ConflictError
 
 
 class EditorialState(StrEnum):
@@ -86,16 +87,43 @@ class CardRevision:
     created_at: str
 
 
+class RevisionConflictError(ConflictError):
+    """``revise`` lost a race: the card moved past ``expected_revision_no``.
+
+    Nothing was written. The submitted proposal is preserved on the error so the
+    caller can show it next to the current revision and resubmit deliberately.
+    """
+
+    def __init__(self, current: CardRevision, proposal: dict[str, Any]) -> None:
+        super().__init__(
+            f"card {current.card_id} is at revision {current.revision_no}; "
+            "the proposal was not applied"
+        )
+        self.current = current
+        self.proposal = proposal
+
+
 class CardStore(Protocol):
     def create(
-        self, question: str, author: str, source: CardSource, task_id: str | None
-    ) -> CardRevision: ...
+        self,
+        repo_id: str,
+        question: str,
+        author: str,
+        source: CardSource,
+        task_id: str | None,
+    ) -> CardRevision:
+        """Revision 1 of a new card, in ``DRAFT``. (v3: ``repo_id`` added.)"""
+        ...
 
-    def revise(self, card_id: str, expected_revision_no: int, **changes: Any) -> CardRevision: ...
+    def revise(self, card_id: str, expected_revision_no: int, **changes: Any) -> CardRevision:
+        """A new immutable revision. Raises ``RevisionConflictError`` on a stale base."""
+        ...
 
     def revision(self, revision_id: str) -> CardRevision: ...
 
     def latest(self, card_id: str) -> CardRevision: ...
+
+    def revisions(self, card_id: str) -> list[CardRevision]: ...
 
     def candidates(
         self, repo_id: str, anchor_paths: Sequence[str], terms: Sequence[str], limit: int
