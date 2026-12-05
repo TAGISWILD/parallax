@@ -290,3 +290,34 @@ index uses existing worktree identity and introduces no ledger migration.
 
 Pinned upstream dependencies: tree-sitter 0.25.2, tree-sitter-typescript 0.23.2,
 tree-sitter-javascript 0.25.0 (MIT). No PRISM code, package or modified API is needed.
+
+## Independent review: tool-payload privacy
+
+Transcript ingestion now narrows tool capture to activity metadata. Raw tool
+arguments are replaced before persistence, and all raw tool results are withheld
+by default, regardless of exclusion matching, call/result correlation, or sync
+boundaries. Tool names are bounded and sanitized. Existing raw tool results are
+excluded from normal reads; existing raw tool calls are rendered as activity
+markers. Text search does not query legacy tool-call payloads, preventing a
+secret-membership oracle even when only a metadata marker would be returned.
+
+This avoids guessing that output is safe merely because it omits a file path.
+The original legacy rows remain private recovery data; they are not silently
+purged. Agent-authored user/assistant/reasoning text still follows explicit capture
+consent and path exclusions; this is not universal secret detection. No schema
+migration or expansion of capture consent is included.
+
+### Capture revocation and local deletion
+
+Capture consent is rechecked for the originating adapter before every transcript
+read, including search and continuation digests. Removing, emptying or corrupting
+the consent file suppresses existing captured text as well as new imports.
+Agent-authored understanding has its separate sharing/withdrawal policy.
+
+`parallax understanding forget --session ID --yes`, `--task ID --yes`, or
+`--all --yes` deletes captured entries and source links atomically. `--all` is
+restricted to the currently registered repository, including its closed tasks.
+It retains payload-free checkpoint/delivery receipts and never deletes app logs.
+Revoke capture before forgetting to prevent subsequent imports; the command does
+not silently alter consent or erase another repository. No periodic retention or
+universal secret detection is claimed by this prototype.

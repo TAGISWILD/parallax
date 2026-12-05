@@ -122,3 +122,63 @@ def serve_mcp() -> None:
     from parallax.understanding.mcp_server import main
 
     raise typer.Exit(main())
+
+
+@app.command("forget")
+def forget(
+    ctx: typer.Context,
+    session: Annotated[str | None, typer.Option("--session")] = None,
+    task: Annotated[str | None, typer.Option("--task")] = None,
+    all_sessions: Annotated[
+        bool, typer.Option("--all", help="All tasks in this repository")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Confirm local transcript deletion")] = False,
+) -> None:
+    """Delete captured transcripts and source links; retain payload-free ledger receipts.
+
+    This removes Parallax's copies only, never the originating app's own logs.
+    Consent is unchanged. Revoke capture first to prevent new capture.
+    """
+    from parallax.handoff.cli_service import Context
+
+    if sum((session is not None, task is not None, all_sessions)) != 1:
+        raise typer.BadParameter("choose exactly one of --session, --task or --all")
+    if not yes:
+        raise typer.BadParameter("pass --yes to confirm irreversible transcript deletion")
+    context = Context(_cwd(ctx))
+    try:
+        reg = context.registration()
+        if session:
+            target = context.store.session(session)
+            context.task(target.task_id)  # checks repository ownership
+            ids = [session]
+        elif task:
+            ids = [s.session_id for s in context.store.sessions(context.task(task).task_id)]
+        else:
+            # Include closed tasks too; --all is restricted to the registered repository.
+            with context.store.read_connection() as conn:
+                ids = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT s.session_id FROM session s JOIN task t ON t.task_id=s.task_id "
+                        "WHERE t.repo_id=?",
+                        (reg.repo.repo_id,),
+                    )
+                ]
+        with context.store.write_transaction() as conn:
+            deleted = 0
+            for sid in ids:
+                deleted += conn.execute(
+                    "DELETE FROM transcript_entry WHERE session_id=?", (sid,)
+                ).rowcount
+                conn.execute("DELETE FROM transcript_source WHERE session_id=?", (sid,))
+        _emit(
+            {
+                "forgotten_sessions": len(ids),
+                "deleted_entries": deleted,
+                "scope": "repository" if all_sessions else "task" if task else "session",
+                "notice": "App logs and consent unchanged. Revoke capture to prevent new copies.",
+            }
+        )
+    finally:
+        context.store.close()

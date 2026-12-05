@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -29,6 +30,13 @@ from parallax.transcripts import READERS, Format, Kind, locate
 
 REASONING_KINDS: tuple[Kind, ...] = ("thinking", "reasoning_summary")
 _COLS = "session_id, line, part, at, kind, tool, text, truncated, withheld"
+TOOL_ACTIVITY = "Tool invoked; arguments and output withheld."
+
+
+def _tool_name(value: object) -> str | None:
+    if value is None:
+        return None
+    return str(value) if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.:-]{0,79}", str(value)) else "tool"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,8 +69,8 @@ def _row(row: Sequence[object]) -> Captured:
         int(str(part)),
         None if at is None else str(at),
         str(kind),  # type: ignore[arg-type]
-        None if tool is None else str(tool),
-        str(text),
+        _tool_name(tool),
+        TOOL_ACTIVITY if kind == "tool_call" else str(text),
         bool(truncated),
         bool(withheld),
     )
@@ -165,7 +173,10 @@ class TranscriptCapture:
         now = clock.now()
         rows = []
         for e in entries:
-            hidden = is_excluded(e.text, self.exclude_globs)
+            # Tool payloads can contain secrets without naming an excluded path.
+            # Results are never searchable; calls retain only activity metadata.
+            hidden = e.kind == "tool_result" or is_excluded(e.text, self.exclude_globs)
+            text = TOOL_ACTIVITY if e.kind == "tool_call" else e.text
             rows.append(
                 (
                     session.session_id,
@@ -173,8 +184,8 @@ class TranscriptCapture:
                     e.part,
                     e.at,
                     e.kind,
-                    e.tool,
-                    WITHHELD_MARK if hidden else e.text,
+                    _tool_name(e.tool),
+                    WITHHELD_MARK if hidden else text,
                     int(e.truncated),
                     int(hidden),
                     now,
@@ -225,25 +236,33 @@ class TranscriptCapture:
         limit: int | None = None,
         newest_first: bool = False,
     ) -> list[Captured]:
+        from parallax.installer import load_capture_consent
+
+        allowed = sorted(load_capture_consent(self.ledger.root.resolve()))
         ids = list(session_ids)
-        if not ids:
+        if not ids or not allowed:
             return []
         # Legacy writers may have imported unrelated text. Preserve those rows
         # for recovery, but never deliver them without a verified source anchor.
         sql = (
             f"SELECT {_COLS} FROM transcript_entry WHERE session_id IN ({','.join('?' * len(ids))}) "
+            "AND kind != 'tool_result' "
             "AND EXISTS (SELECT 1 FROM transcript_source AS source "
             "WHERE source.session_id=transcript_entry.session_id "
             "AND source.file_identity IS NOT NULL AND source.prefix_bytes IS NOT NULL "
             "AND source.prefix_sha256 IS NOT NULL)"
         )
-        args: list[object] = list(ids)
+        sql += (
+            " AND EXISTS (SELECT 1 FROM session AS s WHERE s.session_id = "
+            "transcript_entry.session_id AND s.adapter IN (" + ",".join("?" * len(allowed)) + "))"
+        )
+        args: list[object] = [*ids, *allowed]
         wanted = list(kinds or [])
         if wanted:
             sql += f" AND kind IN ({','.join('?' * len(wanted))})"
             args += wanted
         if query:
-            sql += " AND withheld = 0 AND text LIKE ? ESCAPE '\\'"
+            sql += " AND kind != 'tool_call' AND withheld = 0 AND text LIKE ? ESCAPE '\\'"
             escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             args.append(f"%{escaped}%")
         order = "DESC" if newest_first else "ASC"
