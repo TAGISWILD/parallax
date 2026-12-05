@@ -98,7 +98,9 @@ writes after v5 migration. Tests use throwaway stores; no valuable user store ha
 been upgraded by this development work. M2, real held-out ablations and default
 enablement remain pending.
 
-V5 review hardening freezes the capture instant and expiry in the schema. A
+V5 review hardening freezes the capture instant and expiry in the schema. The
+final origin insert samples a fresh timestamp after card/index/quarantine writes
+and rejects expiry at that instant, rolling back the entire materialization. A
 content-bearing delivery must still have live source/consent authority at its
 final receipt write; expiry or revocation during tokenization skips the entry
 without spending tokens or adding no-repeat state. The accepted receipt retains
@@ -109,7 +111,9 @@ SQL writer intentionally backdating timestamps or tampering with the database.
 Conflict listings redact scopes involving expired sources before lazy purge.
 Resolutions validate surviving members inside their write transaction and enforce
 the final resolution timestamp in SQL. Human re-resolution of a redacted set
-survives refresh by matching source-independent surviving membership. Until
+survives refresh only when all surviving cards still conclude on the same current
+scope. One overlapping card that changed questions cannot pull a different scope
+into the redacted set. Until
 expired members are purged, resolution refuses and requests expiry cleanup rather
 than accepting an unseen member.
 

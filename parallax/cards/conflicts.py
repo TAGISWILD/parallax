@@ -95,9 +95,23 @@ def _member_cards(store: SqliteCardStore, conflict: Conflict) -> set[str]:
 
 
 def _related(store: SqliteCardStore, conflict: Conflict, scope: str, card_ids: set[str]) -> bool:
-    return conflict.scope == scope or (
-        conflict.purge_state in {"needs_review", "reviewed"}
-        and bool(_member_cards(store, conflict) & card_ids)
+    if conflict.scope == scope:
+        return True
+    if conflict.purge_state not in {"needs_review", "reviewed"}:
+        return False
+    members = _member_cards(store, conflict)
+    if not members & card_ids:
+        return False
+    # A single card moving to a different question does not move the old set.
+    # Reconstruct a redacted scope only when every surviving card still agrees
+    # on that current concluded scope; never absorb unrelated contradictions.
+    try:
+        current = [store.latest(card) for card in members]
+    except NotFoundError:
+        return False
+    return all(
+        revision.state is EditorialState.CONCLUDED and scope_of(revision.question) == scope
+        for revision in current
     )
 
 

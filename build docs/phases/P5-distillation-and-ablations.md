@@ -307,3 +307,16 @@ P5 only. Review the contract proposal before using these commands on a real stor
   pass**; isolated contract validation **1084 passed, one optional skip**. Ruff
   check/format and source/test mypy pass for macOS/Linux/Windows typing targets.
   Hosted CI remains blocked at startup by account billing/spending limits.
+
+- Asu review follow-up: the origin trigger rejects timestamps at or after the
+  immutable job deadline. Materialization samples the clock again after its card,
+  index and quarantine writes; expiry at that boundary rolls all of them back.
+  Redacted conflict matching requires every surviving card to remain concluded
+  on the same current question. Moving one survivor to another question creates
+  a separate conflict rather than absorbing it into the old redacted set.
+  Equality/late-expiry rollback and changed-question regressions reproduce the
+  original failures and pass after these fixes; same-scope refresh stays covered.
+  Validation after these fixes: **1116 passed, one optional skip**; **34 M1
+  gate tests pass**; isolated contract suite **1086 passed, one optional skip**.
+  Ruff check/format and source/test mypy pass, including Linux/Windows typing
+  targets. Hosted jobs still refuse startup because of account billing limits.

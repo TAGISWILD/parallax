@@ -237,7 +237,7 @@ class SqliteCardStore:
             )
             conn.execute(
                 "INSERT INTO distill_card_origin VALUES (?,?,?,?)",
-                (job_id, revision.card_id, revision.revision_id, now),
+                (job_id, revision.card_id, revision.revision_id, clock.now()),
             )
             return revision
 

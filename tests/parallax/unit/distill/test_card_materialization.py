@@ -520,3 +520,61 @@ def test_correction_matches_a_migrated_v4_receipt(staged: Any, tmp_path: Path) -
         assert result.text and f"card {card_id} rev 1 [revision {revision_id}]" in result.text
         assert "private old question" not in result.text
         assert budget.spending(ledger, "attempt").tokens == before.tokens
+
+
+@pytest.mark.parametrize("offset_ms", [0, 1])
+def test_materialization_rechecks_expiry_after_writing_revision(
+    staged: Any, monkeypatch: pytest.MonkeyPatch, offset_ms: int
+) -> None:
+    _w, jobs, _cards, job = staged
+    expires = jobs.ledger.conn.execute("SELECT expires_at FROM hosted_job").fetchone()[0]
+    late = clock.format_time(clock.parse_time(expires) + timedelta(milliseconds=offset_ms))
+    original = SqliteCardStore._insert_revision
+
+    def expire_after_revision(*args: Any, **kwargs: Any) -> None:
+        original(*args, **kwargs)
+        monkeypatch.setattr(clock, "now", lambda: late)
+
+    monkeypatch.setattr(SqliteCardStore, "_insert_revision", expire_after_revision)
+    with pytest.raises(ConflictError):
+        jobs.materialize(job, "author", CapturePolicy())
+    for table in ("card", "card_revision", "card_text", "card_quarantine", "distill_card_origin"):
+        assert jobs.ledger.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    assert jobs.ledger.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_changed_question_does_not_merge_distinct_scope_into_redacted_set(staged: Any) -> None:
+    from parallax.cards import conflicts
+
+    _w, jobs, cards, job = staged
+    initial = jobs.materialize(job, "author", CapturePolicy())
+    cards.revise(
+        initial.card_id,
+        1,
+        source=CardSource.HUMAN,
+        state=EditorialState.CONCLUDED,
+        question="original scope",
+        conclusion="first",
+    )
+    repo = cards.repo_of(initial.card_id)
+    survivors = []
+    for conclusion in ("second", "third"):
+        draft = cards.create(repo, "original scope", "human", CardSource.HUMAN, None)
+        survivors.append(
+            cards.revise(draft.card_id, 1, state=EditorialState.CONCLUDED, conclusion=conclusion)
+        )
+    original = conflicts.refresh(cards, repo)[0]
+    jobs.withdraw("fixture")
+    changed = cards.revise(survivors[0].card_id, 2, question="different scope")
+    new = cards.create(repo, "different scope", "human", CardSource.HUMAN, None)
+    new = cards.revise(
+        new.card_id, 1, state=EditorialState.CONCLUDED, conclusion="different conclusion"
+    )
+    current = conflicts.refresh(cards, repo)
+    assert len(current) == 2
+    previous = next(c for c in current if c.conflict_id == original.conflict_id)
+    assert set(previous.members) == {r.revision_id for r in survivors}
+    separate = next(c for c in current if c.conflict_id != original.conflict_id)
+    assert separate.scope == "different scope"
+    assert set(separate.members) == {changed.revision_id, new.revision_id}
+    assert separate.reopens is None
