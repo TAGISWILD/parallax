@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections import deque
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+from parallax.contracts import clock
 from parallax.contracts.store import ConflictError
 from parallax.store.sqlite import SqliteLedgerStore
 from parallax.sync import SyncClient, SyncReadError
@@ -98,7 +100,7 @@ def test_expired_and_unavailable_reads_only_invalidate_team_scope(tmp_path: Path
             db.execute(
                 "INSERT INTO outbox VALUES (?,?,?,?)", (transport.scope, "pending", "later", "{}")
             )
-            db.execute("INSERT INTO sync_state VALUES ('other','c','w','g')")
+            db.execute("INSERT INTO sync_state VALUES ('other','c','w','g',?)", (clock.now(),))
             db.execute("INSERT INTO projection_cache VALUES ('other','private-to-other','r','{}')")
         assert client.pull() == (OLD,)
         assert client.pull() == (NEW,)
@@ -108,3 +110,24 @@ def test_expired_and_unavailable_reads_only_invalidate_team_scope(tmp_path: Path
             assert db.execute("SELECT operation_id FROM outbox").fetchone()[0] == "pending"
             assert [row[0] for row in db.execute("SELECT scope FROM sync_state")] == ["other"]
             assert [row[0] for row in db.execute("SELECT scope FROM projection_cache")] == ["other"]
+
+
+def test_expiry_after_24_hours_rebuilds_without_old_cursor(tmp_path: Path) -> None:
+    transport = Script()
+    transport.snapshots.extend((Snapshot("w1", "g1", (OLD,)), Snapshot("w2", "g1", (NEW,))))
+    transport.pages.extend(
+        (("w1", FeedPage("p1", "g1", (), False)), ("w2", FeedPage("p2", "g1", (), False)))
+    )
+    fake = clock.FakeClock()
+    with clock.use_clock(fake), SqliteLedgerStore(tmp_path / "store") as ledger:
+        client = SyncClient(ledger, transport)
+        assert client.pull() == (OLD,)
+        with ledger.write_transaction() as db:
+            db.execute(
+                "INSERT INTO outbox VALUES (?,?,?,?)", (transport.scope, "pending", "later", "{}")
+            )
+        fake.advance(timedelta(hours=24, seconds=1))
+        assert client.pull() == (NEW,)
+        with ledger.read_connection() as db:
+            assert db.execute("SELECT publication_id FROM projection_cache").fetchone()[0] == "new"
+            assert db.execute("SELECT operation_id FROM outbox").fetchone()[0] == "pending"

@@ -1,0 +1,1020 @@
+diff --git b/apps/web/scripts/parallax-recover.ts b/apps/web/scripts/parallax-recover.ts
+new file mode 100644
+index 0000000..abc3c81
+--- /dev/null
++++ b/apps/web/scripts/parallax-recover.ts
+@@ -0,0 +1,35 @@
++// The target must be isolated and the intact authority's writers fenced.
++// Run with the named maintenance login on both databases, never a service login.
++import pg from "pg";
++
++const sourceUrl = process.env.TANDEM_PARALLAX_AUTHORITY_DATABASE_URL;
++const targetUrl = process.env.TANDEM_PARALLAX_RESTORE_DATABASE_URL;
++const workspace = process.argv[2];
++const backup = process.argv[3];
++if (!sourceUrl || !targetUrl || sourceUrl === targetUrl || !workspace || !backup
++    || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(backup) || !Number.isFinite(Date.parse(backup))) {
++  throw new Error("Supply different authority and restore database URLs, a workspace UUID, and a backup timestamp with timezone.");
++}
++const source = new pg.Client({ connectionString: sourceUrl, statement_timeout: 120_000, connectionTimeoutMillis: 10_000 });
++const target = new pg.Client({ connectionString: targetUrl, statement_timeout: 120_000, connectionTimeoutMillis: 10_000 });
++try {
++  await target.connect();
++  const { rows: [hold] } = await target.query("SELECT parallax.prepare_recovery($1) AS epoch", [workspace]);
++  await source.connect();
++  await source.query("SELECT parallax.prepare_recovery($1)", [workspace]);
++  await source.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
++  const { rows: [captured] } = await source.query<{ evidence: string }>(
++    "SELECT parallax.capture_recovery($1, $2)::text AS evidence", [workspace, hold.epoch],
++  );
++  await source.query("COMMIT");
++  const { rows: [replayed] } = await target.query(
++    "SELECT parallax.finish_recovery($1, $2, $3::jsonb) AS purged", [workspace, backup, captured.evidence],
++  );
++  console.log(JSON.stringify({ workspace, restored: true, purged: replayed.purged }));
++} catch (err) {
++  const code = (err as { code?: string } | null)?.code ?? "unknown";
++  console.error(`Recovery did not reopen the target (${code}). Check the isolated target hold and authoritative recovery point.`);
++  process.exitCode = 1;
++} finally {
++  await Promise.allSettled([source.end(), target.end()]);
++}
+diff --git b/apps/web/test/parallax-recovery-e2e.ts b/apps/web/test/parallax-recovery-e2e.ts
+new file mode 100644
+index 0000000..7e412df
+--- /dev/null
++++ b/apps/web/test/parallax-recovery-e2e.ts
+@@ -0,0 +1,253 @@
++// Local S07 drill. Point TANDEM_S07_TEST_DATABASE_URL at a disposable migrated
++// PostgreSQL cluster. This test creates isolated database copies and a recovery login.
++import assert from "node:assert/strict";
++import { execFile } from "node:child_process";
++import { randomUUID } from "node:crypto";
++import { readFile } from "node:fs/promises";
++import { test, type TestContext } from "node:test";
++import { promisify } from "node:util";
++import { fileURLToPath } from "node:url";
++import pg from "pg";
++
++const exec = promisify(execFile);
++const workspace = "02000000-0000-4000-8000-000000000001";
++const repo = "02000000-0000-4000-8000-000000000021";
++const source = "02000000-0000-4000-8000-000000000031";
++const pub = "02000000-0000-4000-8000-000000000041";
++const surviving = "02000000-0000-4000-8000-000000000043";
++const survivorRevision = "02000000-0000-4000-8000-000000000053";
++const survivorSource = "07000000-0000-4000-8000-000000000031";
++const authorId = "02000000-0000-4000-8000-000000000011";
++const aliceId = "02000000-0000-4000-8000-000000000012";
++const bobId = "02000000-0000-4000-8000-000000000013";
++const author = "s02-projection-publisher-only";
++const alice = "s02-projection-alice";
++type Db = InstanceType<typeof pg.Client>;
++
++function url(database?: string, role?: string) {
++  const address = new URL(process.env.TANDEM_S07_TEST_DATABASE_URL ?? "");
++  if (database) address.pathname = "/" + database;
++  if (role) address.username = role;
++  return address.toString();
++}
++
++async function connect(t: TestContext, database?: string, role?: string) {
++  const db = new pg.Client({ connectionString: url(database, role) });
++  await db.connect();
++  t.after(() => db.end());
++  return db;
++}
++
++async function seed(db: Db, derivatives: boolean) {
++  const fixture = await readFile(new URL("../../../db/tests/parallax_projection_fixtures.sql", import.meta.url), "utf8");
++  await db.query(fixture);
++  await db.query(
++    "INSERT INTO parallax.source_lineage (workspace_id,source_id,repo_id,owner_id) VALUES ($1,$2,$3,$4)",
++    [workspace, survivorSource, repo, authorId],
++  );
++  await db.query("UPDATE parallax.publication SET source_id=$1 WHERE workspace_id=$2 AND publication_id=$3",
++    [survivorSource, workspace, surviving]);
++  const fields = derivatives
++    ? { conclusion: "Independent conclusion", "reference.first": "linked private evidence", "derived.second": "transitive private summary" }
++    : { conclusion: "Independent conclusion" };
++  await db.query("UPDATE parallax.publication_revision SET projection=projection || $1::jsonb WHERE workspace_id=$2 AND revision_id=$3",
++    [fields, workspace, survivorRevision]);
++  if (derivatives) {
++    await db.query(
++      `INSERT INTO parallax.projection_dependency VALUES
++         ($1,$2,$3,'reference.first',$4,'02000000-0000-4000-8000-000000000051','conclusion'),
++         ($1,$2,$3,'derived.second',$2,$3,'reference.first')`,
++      [workspace, surviving, survivorRevision, pub],
++    );
++  }
++  await db.query(
++    `INSERT INTO parallax.audience_grant (workspace_id,publication_id,revision_id,audience,field_name)
++     VALUES ($1,$2,$3,'team','conclusion')`, [workspace, surviving, survivorRevision],
++  );
++  await db.query(
++    `INSERT INTO parallax.moderation (workspace_id,publication_id,revision_id,submitted_by,reviewer_id,decision)
++     VALUES ($1,$2,$3,$4,$5,'approve')`, [workspace, surviving, survivorRevision, authorId, bobId],
++  );
++}
++
++async function ticket(web: Db, token = author) {
++  const { rows: [row] } = await web.query(
++    "SELECT parallax.issue_operation(sha256(convert_to($1,'UTF8')), $2) AS value", [token, repo],
++  );
++  assert.equal(typeof row.value.operation_id, "string", JSON.stringify(row.value));
++  return row.value.operation_id as string;
++}
++
++function request(operation_id: string, action: string, object_id: string, expected_version: number | null,
++                 payload: Record<string, unknown> = {}) {
++  return { operation_id, scope: repo, action, object_id, expected_version, payload,
++    object_type: ["register_source", "delete_source"].includes(action) ? "source" : "publication",
++    protocol_version: 1, depends_on: [] };
++}
++
++async function apply(web: Db, body: ReturnType<typeof request>, token = author) {
++  const { rows: [row] } = await web.query(
++    "SELECT parallax.apply_operation(sha256(convert_to($1,'UTF8')),$2) AS result", [token, body],
++  );
++  return row.result;
++}
++
++async function snapshot(web: Db, token = alice, cursor?: { workspace: string; principal: string; epoch: string; access_generation: string; position: string }) {
++  await web.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
++  try {
++    const { rows: [row] } = await web.query(
++      "SELECT parallax.sync_read(sha256(convert_to($1,'UTF8')),$2,$3,$4,$5,$6,100) AS value",
++      [token, cursor?.workspace, cursor?.principal, cursor?.epoch, cursor?.access_generation, cursor?.position],
++    );
++    await web.query("COMMIT");
++    return row.value;
++  } catch (error) {
++    await web.query("ROLLBACK");
++    throw error;
++  }
++}
++
++async function verifyDeletion(t: TestContext) {
++  const owner = await connect(t, "s07_deletion"), web = await connect(t, "s07_deletion", "tandem_web");
++  const worker = await connect(t, "s07_deletion", "tandem_orch");
++  await seed(owner, true);
++  const stale = request(await ticket(web), "submit", randomUUID(), null, {
++    source_id: source, source_generation: 0, revision_id: randomUUID(), preview_confirmed: true,
++    projection: { title: "stale derivative" }, dependencies: [],
++  });
++  const derivative = {
++    source_id: survivorSource, source_generation: 0, revision_id: randomUUID(), preview_confirmed: true,
++    projection: { "reference.removed": "private conflict payload" }, dependencies: [
++      { field_name: "reference.removed", publication_id: pub,
++        revision_id: "02000000-0000-4000-8000-000000000051", target_field: "conclusion" },
++    ],
++  };
++  // Give this publisher the read scope for its external reference.
++  await owner.query("UPDATE api_token SET scopes = scopes || '{parallax:read}'::text[] WHERE hash=sha256($1)", [author]);
++  assert.equal((await apply(web, request(await ticket(web), "submit", surviving, 42, derivative))).result, "conflict");
++
++  const { rows: [eligible] } = await worker.query(
++    "SELECT parallax.lock_current_source($1,$2,0) AS live", [workspace, source],
++  );
++  assert.equal(eligible.live, true);
++  const sealed = "02000000-0000-4000-8000-000000000042";
++  const bob = "s02-projection-bob";
++  const visible = async (id: string) => (await snapshot(web, bob)).projections
++    .some((item: { publication_id: string }) => item.publication_id === id);
++  assert.ok(await visible(pub));
++  assert.ok(await visible(sealed));
++  const withdrawal = await apply(web, request(await ticket(web), "withdraw", pub, 0,
++    { revision_id: "02000000-0000-4000-8000-000000000051" }));
++  assert.equal(withdrawal.result, "applied");
++  assert.equal(await visible(pub), false);
++  assert.ok(await visible(sealed));
++  const publicationDeletion = await apply(web, request(await ticket(web), "delete", sealed, 0));
++  assert.equal(publicationDeletion.result, "applied");
++  assert.equal(await visible(sealed), false);
++  const deletion = request(await ticket(web), "delete_source", source, 0);
++  const receipt = await apply(web, deletion);
++  assert.equal(receipt.object_version, 1);
++  assert.equal(receipt.result, "applied");
++  assert.deepEqual(await apply(web, deletion), receipt);
++  assert.equal((await apply(web, stale)).error, "source_unavailable");
++  assert.ok((await apply(web, request(await ticket(web), "register_source", source, null))).error);
++  assert.equal((await worker.query("SELECT parallax.lock_current_source($1,$2,0) AS live", [workspace, source])).rows[0].live, false);
++  const suppressed = await snapshot(web);
++  assert.ok(!suppressed.projections.some((item: { publication_id: string }) => item.publication_id === pub));
++  assert.ok((await owner.query(
++    "SELECT projection IS NOT NULL AS retained FROM parallax.publication_revision WHERE workspace_id=$1 AND publication_id=$2",
++    [workspace, pub],
++  )).rows.every((row) => row.retained));
++
++  const { rows: [purge] } = await worker.query("SELECT parallax.maintain_workspace($1) AS count", [workspace]);
++  assert.ok(purge.count > 0);
++  assert.ok((await owner.query(
++    "SELECT projection FROM parallax.publication_revision WHERE workspace_id=$1 AND publication_id=$2", [workspace, pub],
++  )).rows.every((row) => row.projection === null));
++  const { rows: [retained] } = await owner.query(
++    "SELECT projection FROM parallax.publication_revision WHERE workspace_id=$1 AND revision_id=$2", [workspace, survivorRevision],
++  );
++  assert.deepEqual(retained.projection, { title: "Pilot checklist", conclusion: "Independent conclusion" });
++  assert.equal((await owner.query("SELECT count(*)::int AS count FROM parallax.operation_conflict WHERE workspace_id=$1", [workspace])).rows[0].count, 0);
++  // Age fixture metadata past each retention window, then exercise the same worker.
++  await owner.query(`
++    UPDATE parallax.operation_receipt SET recorded_at = now() - interval '9 days', expires_at = now() - interval '2 days';
++    UPDATE parallax.operation_ticket SET expires_at = now() - interval '2 days';
++    UPDATE parallax.feed SET recorded_at = now() - interval '31 days';
++    UPDATE parallax.deletion_generation SET recorded_at = now() - interval '91 days';
++    UPDATE parallax.revocation_marker SET recorded_at = now() - interval '91 days';
++  `);
++  await worker.query("SELECT parallax.maintain_workspace($1)", [workspace]);
++  for (const table of ["operation_receipt", "operation_ticket", "feed", "deletion_generation", "revocation_marker"]) {
++    assert.equal((await owner.query(`SELECT count(*)::int AS count FROM parallax.${table} WHERE workspace_id=$1`, [workspace])).rows[0].count, 0);
++  }
++  assert.equal((await owner.query("SELECT count(*)::int AS count FROM parallax.retired_identity WHERE workspace_id=$1", [workspace])).rows[0].count, 3);
++}
++
++test("purge and isolated restore enforce deletion and acknowledged access restrictions", { timeout: 90_000 }, async (t) => {
++  const setup = await connect(t, "template1");
++  await setup.query("CREATE ROLE s07_operator LOGIN IN ROLE parallax_maintenance");
++  await setup.query("CREATE DATABASE s07_deletion TEMPLATE postgres");
++  await setup.query("CREATE DATABASE s07_authority TEMPLATE postgres");
++  await verifyDeletion(t);
++
++  const sourceOwner = new pg.Client({ connectionString: url("s07_authority") });
++  await sourceOwner.connect();
++  await seed(sourceOwner, false);
++  const passkey = "07000000-0000-4000-8000-000000000044";
++  await sourceOwner.query("INSERT INTO webauthn_credential (id,principal_id,credential_id,public_key,backup_eligible,backup_state) VALUES ($1,$2,'retired-key','fixture-public-key',false,false)",
++    [passkey, aliceId]);
++  await sourceOwner.end();
++  const backup = new Date().toISOString();
++  await setup.query("CREATE DATABASE s07_backup TEMPLATE s07_authority");
++  await setup.query("CREATE DATABASE s07_restored TEMPLATE s07_backup");
++
++  const owner = await connect(t, "s07_authority"), web = await connect(t, "s07_authority", "tandem_web");
++  const targetOwner = await connect(t, "s07_restored"), targetWeb = await connect(t, "s07_restored", "tandem_web");
++  const staleCursor = await snapshot(targetWeb);
++  assert.ok(staleCursor.projections.some((item: { publication_id: string }) => item.publication_id === pub));
++  const staleTicket = await ticket(targetWeb);
++  assert.equal((await apply(web, request(await ticket(web), "delete_source", source, 0))).result, "applied");
++  const missingFromBackup = randomUUID();
++  assert.equal((await apply(web, request(await ticket(web), "register_source", missingFromBackup, null))).result, "applied");
++  assert.equal((await apply(web, request(await ticket(web), "delete_source", missingFromBackup, 0))).result, "applied");
++  await owner.query("UPDATE parallax.audience_grant SET revoked_at=now() WHERE workspace_id=$1 AND publication_id=$2 AND field_name='title'", [workspace, surviving]);
++  await owner.query("DELETE FROM public.membership WHERE workspace_id=$1 AND principal_id=$2", [workspace, bobId]);
++  await owner.query("DELETE FROM webauthn_credential WHERE id=$1", [passkey]);
++
++  const script = new URL("../scripts/parallax-recover.ts", import.meta.url);
++  const options = {
++    env: { ...process.env, TANDEM_PARALLAX_RESTORE_DATABASE_URL: url("s07_restored", "s07_operator"),
++      TANDEM_PARALLAX_AUTHORITY_DATABASE_URL: url("s07_authority", "s07_operator") },
++  };
++  const started = performance.now();
++  await assert.rejects(exec(process.execPath, [fileURLToPath(script), workspace, backup], {
++    env: { ...options.env, TANDEM_PARALLAX_AUTHORITY_DATABASE_URL: "postgres://s07_operator@127.0.0.1:1/s07_unavailable" },
++  }), /Recovery did not reopen/);
++  assert.deepEqual(await snapshot(targetWeb), { error: "unauthorised" });
++  const { stdout } = await exec(process.execPath, [fileURLToPath(script), workspace, backup], options);
++  assert.equal(JSON.parse(stdout).restored, true);
++  assert.deepEqual(await snapshot(targetWeb), { error: "unauthorised" }, "previous CLI sessions stay revoked");
++  const freshAlice = "s07-fresh-alice", freshAuthor = "s07-fresh-author", freshBob = "s07-fresh-bob";
++  await targetOwner.query(
++    `INSERT INTO api_token(workspace_id,principal_id,kind,hash,scopes) VALUES
++      ($1,$2,'cli_session',sha256($5),'{parallax:read}'),
++      ($1,$3,'cli_session',sha256($6),'{parallax:publish}'),
++      ($1,$4,'cli_session',sha256($7),'{parallax:read}')`,
++    [workspace, aliceId, authorId, bobId, freshAlice, freshAuthor, freshBob],
++  );
++  assert.deepEqual(await snapshot(targetWeb, freshAlice, staleCursor), { error: "cursor_expired" });
++  assert.deepEqual(await snapshot(targetWeb, freshBob), { error: "unauthorised" });
++  const current = await snapshot(targetWeb, freshAlice);
++  assert.deepEqual(current.projections.map((item: { publication_id: string }) => item.publication_id), [surviving]);
++  assert.deepEqual(current.projections[0].fields, { conclusion: "Independent conclusion" });
++  assert.equal((await targetOwner.query("SELECT count(*)::int AS count FROM webauthn_credential WHERE id=$1", [passkey])).rows[0].count, 0);
++  assert.ok((await apply(targetWeb, request(await ticket(targetWeb, freshAuthor), "register_source", missingFromBackup, null), freshAuthor)).error);
++  assert.equal((await apply(targetWeb, request(staleTicket, "register_source", randomUUID(), null), freshAuthor)).error, "operation_expired");
++  const { rows: [audit] } = await targetOwner.query(
++    "SELECT operator_login, round(extract(epoch FROM authority_at-backup_at)::numeric, 3)::text AS gap_seconds FROM parallax.recovery_audit WHERE workspace_id=$1",
++    [workspace],
++  );
++  assert.equal(audit.operator_login, "s07_operator");
++  console.log(JSON.stringify({ backupGapSeconds: Number(audit.gap_seconds), reopenMs: Math.round(performance.now() - started) }));
++});
+diff --git a/db/README.md b/db/README.md
+index 5fbfec9..835553a 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -224,4 +224,60 @@ migrated database with `TANDEM_S06_TEST_DATABASE_URL` (fixture-owner URL),
+ From the root run `node --test services/events-gw/src/__tests__/parallax-e2e.ts`.
+
++### Withdrawal, deletion and recovery
++
++Parallax /api/parallax/v1/ops accepts three lifecycle mutations. Use withdraw
++with a publication ID and a payload revision_id, delete with a publication
++ID, or delete_source with a source ID. The expected version for delete_source
++is its source generation. At commit, the
++operation suppresses affected projections, invalidates older access
++generations and records the retired identity. Withdrawn or deleted
++identities remain retired after their receipts and feed entries expire.
++
++The orchestrator starts the Parallax maintenance worker when DATABASE_URL
++is configured for its tandem_orch login. It checks once a minute for purge
++and retention work. It removes suppressed payloads, dependent fields and
++affected queued conflict proposals from the active database. Parallax
++search and export are generated from authorized projections, so those
++surfaces follow transactional suppression. The pilot has no separate
++server search index or vector store. The worker also expires operation
++tickets and receipts and maintains the 30-day feed window and 90-day
++deletion and revocation log windows. The distinct retired identity records
++remain available beyond those windows. Keep the worker running to meet the
++24-hour active-store purge target, and enforce the separate seven-day
++backup window in the hosted database configuration.
++
++Restore procedure for one workspace:
++
++1. Isolate the restored database from all traffic and background writers
++   outside the recovery command. Verify its snapshot timestamp against
++   the backup service and confirm the other database is the surviving
++   authoritative primary. If either fact cannot be established, keep the
++   restore isolated.
++2. Fence authoritative writes for the workspace, including Tandem's
++   identity and access administration, and preserve the primary. Keep the
++   fence in place through cutover. Use operator database logins in
++   parallax_maintenance on both endpoints.
++3. Set TANDEM_PARALLAX_AUTHORITY_DATABASE_URL and
++   TANDEM_PARALLAX_RESTORE_DATABASE_URL. From the Tandem root run:
++
++   `node apps/web/scripts/parallax-recover.ts WORKSPACE_UUID BACKUP_TIMESTAMP_ISO`
++
++   The command holds the target first, then the authoritative workspace.
++   It transfers current authorization and retired identity metadata using
++   direct database connections. The restore stays held until it has
++   reconciled the metadata, purged suppressed payloads and rotated its
++   recovery epoch. Existing access tokens are revoked and clients must
++   authenticate again and rebuild from a fresh snapshot.
++4. Check the restored workspace's recovery audit and access before routing
++   traffic to it. The authoritative workspace stays held. If the command
++   exits with an error, keep the target isolated and resolve the issue
++   before another attempt. A backup gap over 15 minutes or a recovery
++   attempt exceeding two hours leaves the target held.
++
++Run the deletion and restore drill with TANDEM_S07_TEST_DATABASE_URL set
++to the owner URL of a disposable, migrated PostgreSQL instance. The owner
++must be able to create test databases and roles. From the Tandem root run
++`node --test apps/web/test/parallax-recovery-e2e.ts`.
++
+ ## Reading the outbox
+
+diff --git b/db/migrations/20261206160000_parallax_deletion.sql b/db/migrations/20261206160000_parallax_deletion.sql
+new file mode 100644
+index 0000000..5249068
+--- /dev/null
++++ b/db/migrations/20261206160000_parallax_deletion.sql
+@@ -0,0 +1,353 @@
++-- migrate:up
++
++-- Unlike object rows, these fences also survive when the restored backup
++-- predates creation of the retired ID. The actor UUID is historical metadata.
++CREATE TABLE parallax.retired_identity (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  kind text NOT NULL CHECK (kind IN ('source', 'publication', 'revision')),
++  object_id uuid NOT NULL,
++  revision_id uuid,
++  generation bigint NOT NULL CHECK (generation > 0),
++  actor_id uuid NOT NULL,
++  retired_at timestamptz NOT NULL,
++  CHECK ((kind = 'revision') = (revision_id IS NOT NULL)),
++  UNIQUE NULLS NOT DISTINCT (workspace_id, kind, object_id, revision_id)
++);
++ALTER TABLE parallax.retired_identity ENABLE ROW LEVEL SECURITY;
++
++CREATE FUNCTION parallax.record_retirement() RETURNS trigger
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    INSERT INTO parallax.retired_identity (workspace_id, kind, object_id, revision_id, generation, actor_id, retired_at)
++    VALUES (NEW.workspace_id,
++            CASE WHEN NEW.source_id IS NOT NULL THEN 'source' WHEN NEW.revision_id IS NULL THEN 'publication' ELSE 'revision' END,
++            coalesce(NEW.source_id, NEW.publication_id), NEW.revision_id, NEW.generation, NEW.actor_id, NEW.recorded_at)
++    ON CONFLICT (workspace_id, kind, object_id, revision_id) DO NOTHING;
++    RETURN NULL;
++  END
++  $$;
++
++INSERT INTO parallax.retired_identity (workspace_id, kind, object_id, revision_id, generation, actor_id, retired_at)
++SELECT workspace_id, CASE WHEN source_id IS NOT NULL THEN 'source' WHEN revision_id IS NULL THEN 'publication' ELSE 'revision' END,
++       coalesce(source_id, publication_id), revision_id, generation, actor_id, recorded_at
++FROM parallax.deletion_generation
++ORDER BY generation DESC
++ON CONFLICT (workspace_id, kind, object_id, revision_id) DO NOTHING;
++
++CREATE TRIGGER record_retirement AFTER INSERT ON parallax.deletion_generation
++  FOR EACH ROW EXECUTE FUNCTION parallax.record_retirement();
++
++CREATE FUNCTION parallax.reject_retired_identity() RETURNS trigger
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    candidate jsonb := to_jsonb(NEW);
++  BEGIN
++    IF EXISTS (
++      SELECT 1 FROM parallax.retired_identity AS fence
++      WHERE fence.workspace_id = NEW.workspace_id AND fence.kind = TG_ARGV[0]
++        AND fence.object_id = coalesce(candidate->>'publication_id', candidate->>'source_id')::uuid
++        AND fence.revision_id IS NOT DISTINCT FROM (candidate->>'revision_id')::uuid
++    ) THEN
++      RAISE EXCEPTION 'retired Parallax identity' USING ERRCODE = '23514';
++    END IF;
++    RETURN NEW;
++  END
++  $$;
++CREATE TRIGGER source_id_fence BEFORE INSERT ON parallax.source_lineage
++  FOR EACH ROW EXECUTE FUNCTION parallax.reject_retired_identity('source');
++CREATE TRIGGER publication_id_fence BEFORE INSERT ON parallax.publication
++  FOR EACH ROW EXECUTE FUNCTION parallax.reject_retired_identity('publication');
++CREATE TRIGGER revision_id_fence BEFORE INSERT ON parallax.publication_revision
++  FOR EACH ROW EXECUTE FUNCTION parallax.reject_retired_identity('revision');
++
++CREATE TABLE parallax.revocation_marker (
++  marker_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  kind text NOT NULL,
++  subject_id uuid NOT NULL,
++  revision_id uuid,
++  field_digest bytea,
++  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
++);
++ALTER TABLE parallax.revocation_marker ENABLE ROW LEVEL SECURITY;
++CREATE INDEX parallax_revocation_window ON parallax.revocation_marker (workspace_id, recorded_at);
++
++CREATE FUNCTION parallax.record_revocation() RETURNS trigger
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    before_row jsonb := to_jsonb(OLD);
++    after_row jsonb := to_jsonb(NEW);
++    subject jsonb := coalesce(before_row, after_row);
++  BEGIN
++    IF TG_TABLE_NAME = 'moderation' AND after_row->>'decision' = 'approve' THEN RETURN NULL; END IF;
++    IF TG_OP = 'UPDATE' AND (
++      (TG_TABLE_NAME = 'membership' AND before_row->>'role' = after_row->>'role')
++      OR (TG_TABLE_NAME = 'audience_grant' AND
++          (before_row->>'revoked_at' IS NOT NULL OR after_row->>'revoked_at' IS NULL))
++      OR (TG_TABLE_NAME = 'api_token' AND
++          (before_row->>'revoked_at' IS NOT NULL OR
++           (after_row->>'revoked_at' IS NULL AND (after_row->'scopes') @> (before_row->'scopes'))))
++    ) THEN RETURN NULL; END IF;
++    INSERT INTO parallax.revocation_marker (workspace_id, kind, subject_id, revision_id, field_digest)
++    SELECT workspace_id, TG_TABLE_NAME,
++           coalesce(subject->>'publication_id', subject->>'id', subject->>'principal_id')::uuid,
++           (subject->>'revision_id')::uuid, sha256(convert_to(subject->>'field_name', 'UTF8'))
++    FROM parallax.workspace_state WHERE workspace_id = (subject->>'workspace_id')::uuid;
++    RETURN NULL;
++  END
++  $$;
++CREATE TRIGGER parallax_membership_revocation AFTER UPDATE OF role OR DELETE ON public.membership
++  FOR EACH ROW EXECUTE FUNCTION parallax.record_revocation();
++CREATE TRIGGER parallax_token_revocation AFTER UPDATE OF revoked_at, scopes OR DELETE ON public.api_token
++  FOR EACH ROW EXECUTE FUNCTION parallax.record_revocation();
++CREATE TRIGGER parallax_grant_revocation AFTER UPDATE OF revoked_at OR DELETE ON parallax.audience_grant
++  FOR EACH ROW EXECUTE FUNCTION parallax.record_revocation();
++CREATE TRIGGER parallax_moderation_revocation AFTER INSERT ON parallax.moderation
++  FOR EACH ROW EXECUTE FUNCTION parallax.record_revocation();
++
++ALTER FUNCTION parallax.apply_operation(bytea, jsonb) RENAME TO apply_publication_operation;
++REVOKE EXECUTE ON FUNCTION parallax.apply_publication_operation(bytea, jsonb) FROM parallax_request;
++
++CREATE FUNCTION parallax.apply_operation(p_hash bytea, p_request jsonb) RETURNS jsonb
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    actor record;
++    state parallax.workspace_state%ROWTYPE;
++    lineage parallax.source_lineage%ROWTYPE;
++    ticket parallax.operation_ticket%ROWTYPE;
++    receipt parallax.operation_receipt%ROWTYPE;
++    op_id uuid;
++    repo uuid;
++    src uuid;
++    expected bigint;
++    dependencies uuid[];
++    digest bytea;
++    decided_at timestamptz;
++    seq_no bigint;
++    outcome text;
++  BEGIN
++    IF p_request->>'action' IS DISTINCT FROM 'delete_source' THEN
++      RETURN parallax.apply_publication_operation(p_hash, p_request);
++    END IF;
++
++    IF current_setting('transaction_isolation') <> 'read committed' THEN
++      RAISE EXCEPTION 'Parallax writes require read committed isolation' USING ERRCODE = '25001';
++    END IF;
++    IF jsonb_typeof(p_request->'protocol_version') = 'number' AND p_request->'protocol_version' <> '1'::jsonb THEN
++      RETURN jsonb_build_object('error', 'unsupported_protocol', 'supported_protocol_version', 1, 'export_path', '/api/parallax/v1/export');
++    END IF;
++    IF jsonb_typeof(p_request) IS DISTINCT FROM 'object'
++       OR p_request - ARRAY['operation_id','scope','object_id','object_type','action','expected_version',
++                            'protocol_version','depends_on','payload'] <> '{}'::jsonb
++       OR p_request->'protocol_version' IS DISTINCT FROM '1'::jsonb
++       OR p_request->>'object_type' IS DISTINCT FROM 'source'
++       OR p_request->'payload' IS DISTINCT FROM '{}'::jsonb
++       OR jsonb_typeof(p_request->'expected_version') IS DISTINCT FROM 'number'
++       OR jsonb_typeof(p_request->'depends_on') IS DISTINCT FROM 'array'
++       OR jsonb_array_length(p_request->'depends_on') > 64 THEN
++      RETURN jsonb_build_object('error', 'invalid_operation');
++    END IF;
++    op_id := (p_request->>'operation_id')::uuid;
++    repo := (p_request->>'scope')::uuid;
++    src := (p_request->>'object_id')::uuid;
++    expected := (p_request->>'expected_version')::bigint;
++    SELECT coalesce(array_agg(DISTINCT dep ORDER BY dep), '{}') INTO dependencies
++    FROM (SELECT value::uuid AS dep FROM jsonb_array_elements_text(p_request->'depends_on')) AS normalized;
++    IF op_id IS NULL OR repo IS NULL OR src IS NULL OR expected < 0
++       OR array_position(dependencies, NULL) IS NOT NULL OR op_id = ANY(dependencies) THEN
++      RETURN jsonb_build_object('error', 'invalid_operation');
++    END IF;
++
++    SELECT * INTO actor FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT ('parallax:publish' = ANY (actor.scopes)) THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++    SELECT * INTO state FROM parallax.workspace_state WHERE workspace_id = actor.workspace_id FOR UPDATE;
++    SELECT * INTO actor FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT ('parallax:publish' = ANY (actor.scopes)) THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++
++    SELECT * INTO lineage FROM parallax.source_lineage WHERE workspace_id = actor.workspace_id AND source_id = src AND repo_id = repo FOR UPDATE;
++    IF NOT FOUND OR lineage.owner_id <> actor.principal_id THEN RETURN jsonb_build_object('error', 'source_unavailable'); END IF;
++    decided_at := clock_timestamp();
++    SELECT * INTO ticket FROM parallax.operation_ticket WHERE workspace_id = actor.workspace_id AND operation_id = op_id;
++    IF NOT FOUND OR ticket.recovery_epoch <> state.recovery_epoch OR ticket.expires_at <= decided_at THEN
++      RETURN jsonb_build_object('error', 'operation_expired', 'reconcile', true);
++    END IF;
++    IF ticket.actor_id <> actor.principal_id THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++    digest := sha256(convert_to(parallax.canonical_operation_json(jsonb_build_object(
++      'actor', actor.principal_id, 'scope', repo, 'object_id', src, 'object_type', 'source', 'action', 'delete_source',
++      'expected_version', expected, 'protocol_version', 1, 'depends_on', dependencies, 'payload', '{}'::jsonb
++    ))::text, 'UTF8'));
++    IF ticket.repo_id <> repo OR (ticket.request_digest IS NOT NULL AND ticket.request_digest <> digest) THEN
++      RETURN jsonb_build_object('error', 'operation_reused');
++    END IF;
++    SELECT * INTO receipt FROM parallax.operation_receipt WHERE workspace_id = actor.workspace_id AND operation_id = op_id;
++    IF FOUND THEN
++      RETURN jsonb_build_object('operation_id', op_id, 'request_digest', encode(digest, 'hex'),
++                                'result', receipt.result, 'object_version', receipt.object_version);
++    END IF;
++    UPDATE parallax.operation_ticket SET request_digest = digest WHERE workspace_id = actor.workspace_id AND operation_id = op_id;
++    IF EXISTS (
++      SELECT 1 FROM unnest(dependencies) AS dependency(id)
++      WHERE NOT EXISTS (
++        SELECT 1 FROM parallax.operation_receipt AS parent
++        JOIN parallax.operation_ticket AS parent_ticket USING (workspace_id, operation_id)
++        WHERE parent_ticket.recovery_epoch = state.recovery_epoch AND parent.workspace_id = actor.workspace_id
++          AND parent.repo_id = repo AND parent.actor_id = actor.principal_id AND parent.operation_id = dependency.id
++          AND parent.result = 'applied' AND parent.expires_at > decided_at
++      )
++    ) THEN RETURN jsonb_build_object('error', 'dependency_pending'); END IF;
++
++    IF lineage.deleted_at IS NOT NULL THEN RETURN jsonb_build_object('error', 'source_unavailable'); END IF;
++    outcome := 'conflict';
++    IF expected = lineage.generation THEN
++      UPDATE parallax.source_lineage SET generation = generation + 1, deleted_at = decided_at
++      WHERE workspace_id = actor.workspace_id AND source_id = src RETURNING * INTO lineage;
++      INSERT INTO parallax.deletion_generation (workspace_id, source_id, generation, actor_id)
++      VALUES (actor.workspace_id, src, lineage.generation, actor.principal_id);
++      outcome := 'applied';
++    END IF;
++
++    INSERT INTO parallax.operation_receipt (workspace_id, operation_id, actor_id, repo_id, action,
++      request_digest, protocol_version, result, object_version, recorded_at, expires_at)
++    VALUES (actor.workspace_id, op_id, actor.principal_id, repo, 'delete_source', digest, 1,
++      outcome, lineage.generation, decided_at, ticket.expires_at);
++    IF outcome = 'applied' THEN
++      UPDATE parallax.workspace_state SET feed_head = feed_head + 1 WHERE workspace_id = actor.workspace_id
++      RETURNING feed_head INTO seq_no;
++      INSERT INTO parallax.feed (workspace_id, seq, kind, operation_id)
++      VALUES (actor.workspace_id, seq_no, 'access_changed', op_id);
++    END IF;
++    RETURN jsonb_build_object('operation_id', op_id, 'request_digest', encode(digest, 'hex'),
++                              'result', outcome, 'object_version', lineage.generation);
++  EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range OR invalid_parameter_value THEN
++    RETURN jsonb_build_object('error', 'invalid_operation');
++  END
++  $$;
++
++-- Called with the workspace lock held. The recursive set propagates erasure
++-- through exact referenced fields, without erasing unrelated projection values.
++CREATE FUNCTION parallax.purge_workspace(p_workspace uuid) RETURNS integer
++  LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp
++  AS $$
++    WITH RECURSIVE roots AS MATERIALIZED (
++      SELECT revision.publication_id, revision.revision_id
++      FROM parallax.publication_revision AS revision
++      JOIN parallax.publication AS publication USING (workspace_id, publication_id)
++      JOIN parallax.source_lineage AS lineage USING (workspace_id, source_id)
++      WHERE revision.workspace_id = p_workspace
++        AND (revision.withdrawn_at IS NOT NULL OR publication.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL)
++    ), tainted (publication_id, revision_id, field_name) AS (
++      SELECT link.publication_id, link.revision_id, link.field_name
++      FROM parallax.projection_dependency AS link
++      JOIN roots ON (roots.publication_id, roots.revision_id) = (link.target_publication_id, link.target_revision_id)
++      WHERE link.workspace_id = p_workspace
++      UNION
++      SELECT link.publication_id, link.revision_id, link.field_name
++      FROM parallax.projection_dependency AS link JOIN tainted
++        ON (tainted.publication_id, tainted.revision_id, tainted.field_name) =
++           (link.target_publication_id, link.target_revision_id, link.target_field_name)
++      WHERE link.workspace_id = p_workspace
++    ), masks AS (
++      SELECT publication_id, revision_id, array_agg(field_name) AS fields
++      FROM tainted GROUP BY publication_id, revision_id
++    ), affected AS (
++      SELECT publication_id, revision_id, masks.fields, roots.publication_id IS NOT NULL AS removed
++      FROM roots FULL JOIN masks USING (publication_id, revision_id)
++    ), payloads AS (
++      UPDATE parallax.publication_revision AS revision
++      SET projection = CASE WHEN affected.removed THEN NULL ELSE revision.projection - affected.fields END
++      FROM affected
++      WHERE revision.workspace_id = p_workspace AND revision.projection IS NOT NULL
++        AND (revision.publication_id, revision.revision_id) = (affected.publication_id, affected.revision_id)
++      RETURNING 1
++    ), links AS (
++      DELETE FROM parallax.projection_dependency AS link
++      WHERE link.workspace_id = p_workspace AND (
++        EXISTS (SELECT 1 FROM roots WHERE (roots.publication_id, roots.revision_id) IN
++          ((link.publication_id, link.revision_id), (link.target_publication_id, link.target_revision_id)))
++        OR EXISTS (SELECT 1 FROM tainted WHERE (tainted.publication_id, tainted.revision_id, tainted.field_name) =
++          (link.publication_id, link.revision_id, link.field_name))
++      ) RETURNING 1
++    ), grants AS (
++      DELETE FROM parallax.audience_grant AS grant_row
++      WHERE grant_row.workspace_id = p_workspace AND EXISTS (
++        SELECT 1 FROM affected WHERE (affected.publication_id, affected.revision_id) =
++                                     (grant_row.publication_id, grant_row.revision_id)
++          AND (affected.removed OR grant_row.field_name = ANY(affected.fields))
++      ) RETURNING 1
++    ), conflicts AS (
++      DELETE FROM parallax.operation_conflict AS conflict
++      WHERE conflict.workspace_id = p_workspace AND (
++        EXISTS (SELECT 1 FROM parallax.source_lineage WHERE workspace_id = p_workspace
++                AND source_id = conflict.source_id AND deleted_at IS NOT NULL)
++        OR EXISTS (SELECT 1 FROM parallax.publication WHERE workspace_id = p_workspace
++                   AND publication_id = conflict.publication_id AND deleted_at IS NOT NULL)
++        OR EXISTS (SELECT 1 FROM roots WHERE roots.publication_id = conflict.publication_id
++                   AND roots.revision_id::text = conflict.proposal->>'revision_id')
++        OR EXISTS (
++          SELECT 1 FROM jsonb_array_elements(coalesce(conflict.proposal->'dependencies', '[]'::jsonb)) AS target
++          JOIN affected ON (affected.publication_id::text, affected.revision_id::text) =
++                           (target->>'publication_id', target->>'revision_id')
++            AND (affected.removed OR target->>'target_field' = ANY(affected.fields))
++        )
++      ) RETURNING 1
++    )
++    SELECT (SELECT count(*) FROM payloads)::integer + (SELECT count(*) FROM links)::integer
++      + (SELECT count(*) FROM grants)::integer + (SELECT count(*) FROM conflicts)::integer
++  $$;
++
++CREATE FUNCTION parallax.maintenance_workspaces() RETURNS SETOF uuid
++  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$ SELECT workspace_id FROM parallax.workspace_state WHERE NOT serving_suspended ORDER BY workspace_id $$;
++
++CREATE FUNCTION parallax.maintain_workspace(p_workspace uuid) RETURNS integer
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    head bigint;
++    oldest_fresh bigint;
++    purged integer;
++  BEGIN
++    SELECT feed_head INTO head FROM parallax.workspace_state
++    WHERE workspace_id = p_workspace AND NOT serving_suspended FOR UPDATE SKIP LOCKED;
++    IF NOT FOUND THEN RETURN 0; END IF;
++
++    purged := parallax.purge_workspace(p_workspace);
++    DELETE FROM parallax.operation_receipt WHERE workspace_id = p_workspace AND expires_at <= clock_timestamp();
++    DELETE FROM parallax.operation_ticket WHERE workspace_id = p_workspace AND expires_at <= clock_timestamp();
++    SELECT min(seq) INTO oldest_fresh FROM parallax.feed
++    WHERE workspace_id = p_workspace AND recorded_at > statement_timestamp() - interval '30 days';
++    DELETE FROM parallax.feed WHERE workspace_id = p_workspace AND seq <= coalesce(oldest_fresh - 1, head);
++    DELETE FROM parallax.deletion_generation WHERE workspace_id = p_workspace AND recorded_at <= statement_timestamp() - interval '90 days';
++    DELETE FROM parallax.revocation_marker WHERE workspace_id = p_workspace AND recorded_at <= statement_timestamp() - interval '90 days';
++    RETURN purged;
++  END
++  $$;
++
++REVOKE ALL ON FUNCTION parallax.record_retirement(), parallax.reject_retired_identity(), parallax.record_revocation(),
++  parallax.apply_operation(bytea, jsonb), parallax.purge_workspace(uuid), parallax.maintenance_workspaces(),
++  parallax.maintain_workspace(uuid) FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION parallax.apply_operation(bytea, jsonb) TO parallax_request;
++GRANT EXECUTE ON FUNCTION parallax.maintenance_workspaces(), parallax.maintain_workspace(uuid) TO parallax_worker;
++
++-- migrate:down
++DROP FUNCTION parallax.maintain_workspace(uuid), parallax.maintenance_workspaces(), parallax.purge_workspace(uuid);
++DROP FUNCTION parallax.apply_operation(bytea, jsonb);
++ALTER FUNCTION parallax.apply_publication_operation(bytea, jsonb) RENAME TO apply_operation;
++GRANT EXECUTE ON FUNCTION parallax.apply_operation(bytea, jsonb) TO parallax_request;
++DROP TRIGGER parallax_moderation_revocation ON parallax.moderation;
++DROP TRIGGER parallax_grant_revocation ON parallax.audience_grant;
++DROP TRIGGER parallax_token_revocation ON public.api_token;
++DROP TRIGGER parallax_membership_revocation ON public.membership;
++DROP FUNCTION parallax.record_revocation();
++DROP TABLE parallax.revocation_marker;
++DROP TRIGGER revision_id_fence ON parallax.publication_revision;
++DROP TRIGGER publication_id_fence ON parallax.publication;
++DROP TRIGGER source_id_fence ON parallax.source_lineage;
++DROP FUNCTION parallax.reject_retired_identity();
++DROP TRIGGER record_retirement ON parallax.deletion_generation;
++DROP FUNCTION parallax.record_retirement();
++DROP TABLE parallax.retired_identity;
+diff --git b/db/migrations/20261206161000_parallax_recovery.sql b/db/migrations/20261206161000_parallax_recovery.sql
+new file mode 100644
+index 0000000..4c4b02c
+--- /dev/null
++++ b/db/migrations/20261206161000_parallax_recovery.sql
+@@ -0,0 +1,205 @@
++-- migrate:up
++
++CREATE TABLE parallax.recovery_audit (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  recovery_epoch uuid NOT NULL,
++  operator_login name NOT NULL,
++  backup_at timestamptz NOT NULL,
++  authority_at timestamptz NOT NULL,
++  manifest_digest bytea NOT NULL,
++  opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
++  PRIMARY KEY (workspace_id, recovery_epoch)
++);
++ALTER TABLE parallax.recovery_audit ENABLE ROW LEVEL SECURITY;
++
++CREATE FUNCTION parallax.recovery_role_digest() RETURNS text
++  LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
++  AS $$
++    SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(role, scope)
++      ORDER BY role, scope COLLATE "C"), '[]'::jsonb)::text, 'UTF8')), 'hex')
++    FROM public.role_scope WHERE scope LIKE 'parallax:%'
++  $$;
++
++CREATE FUNCTION parallax.prepare_recovery(p_workspace uuid) RETURNS uuid
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE challenge uuid;
++  BEGIN
++    INSERT INTO parallax.workspace_state (workspace_id) VALUES (p_workspace) ON CONFLICT DO NOTHING;
++    PERFORM parallax.suspend_workspace(p_workspace, 'restore');
++    SELECT recovery_epoch INTO challenge FROM parallax.workspace_state WHERE workspace_id = p_workspace;
++    RETURN challenge;
++  END
++  $$;
++
++-- Export from an intact, write-fenced authority. The manifest contains IDs,
++-- restrictions and fingerprints, without bearer secrets or projected fields.
++CREATE FUNCTION parallax.capture_recovery(p_workspace uuid, p_target_epoch uuid) RETURNS jsonb
++  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE evidence jsonb;
++  BEGIN
++    IF current_setting('transaction_isolation') NOT IN ('repeatable read', 'serializable') THEN
++      RAISE EXCEPTION 'recovery capture requires a repeatable snapshot' USING ERRCODE = '25001';
++    END IF;
++    IF p_target_epoch IS NULL OR NOT EXISTS (
++      SELECT 1 FROM parallax.workspace_state WHERE workspace_id = p_workspace
++        AND serving_suspended AND recovery_epoch <> p_target_epoch
++    ) THEN RAISE EXCEPTION 'intact authority must be held separately from the target' USING ERRCODE = '22023'; END IF;
++
++    WITH approved AS MATERIALIZED (
++      SELECT publication.publication_id, publication.version, revision.revision_id, encode(review.approved_digest, 'hex') AS digest
++      FROM parallax.publication AS publication
++      JOIN parallax.source_lineage AS lineage USING (workspace_id, source_id)
++      JOIN parallax.publication_revision AS revision
++        ON revision.workspace_id = publication.workspace_id AND revision.publication_id = publication.publication_id
++        AND revision.revision_id = publication.current_revision_id
++      JOIN LATERAL (
++        SELECT decision, approved_digest FROM parallax.moderation AS decision_row
++        WHERE decision_row.workspace_id = revision.workspace_id AND decision_row.publication_id = revision.publication_id
++          AND decision_row.revision_id = revision.revision_id ORDER BY decision_order DESC LIMIT 1
++      ) AS review ON review.decision = 'approve' AND review.approved_digest =
++        parallax.projection_review_digest(revision.workspace_id, revision.publication_id, revision.revision_id)
++      WHERE publication.workspace_id = p_workspace AND publication.deleted_at IS NULL AND lineage.deleted_at IS NULL
++        AND revision.withdrawn_at IS NULL AND revision.projection IS NOT NULL
++    ), live_members AS MATERIALIZED (
++      SELECT principal_id, role FROM public.membership WHERE workspace_id = p_workspace
++    )
++    SELECT jsonb_build_object(
++      'version', 1, 'workspace', p_workspace, 'target_epoch', p_target_epoch,
++      'authority_at', statement_timestamp(), 'role_digest', parallax.recovery_role_digest(),
++      'retired', coalesce((SELECT jsonb_agg(to_jsonb(fence) - 'workspace_id')
++        FROM parallax.retired_identity AS fence WHERE workspace_id = p_workspace), '[]'::jsonb),
++      'revocations', coalesce((SELECT jsonb_agg(to_jsonb(marker) - 'workspace_id')
++        FROM parallax.revocation_marker AS marker WHERE workspace_id = p_workspace), '[]'::jsonb),
++      'members', coalesce((SELECT jsonb_agg(to_jsonb(member)) FROM live_members AS member), '[]'::jsonb),
++      'credentials', coalesce((SELECT jsonb_agg(jsonb_build_object(
++        'id', credential.id, 'principal_id', credential.principal_id, 'sign_count', credential.sign_count,
++        'fingerprint', encode(sha256(credential.credential_id || credential.public_key), 'hex')
++      )) FROM public.webauthn_credential AS credential JOIN live_members USING (principal_id)), '[]'::jsonb),
++      'approved', coalesce((SELECT jsonb_agg(to_jsonb(approved)) FROM approved), '[]'::jsonb),
++      'grants', coalesce((SELECT jsonb_agg(jsonb_build_object(
++        'publication_id', grant_row.publication_id, 'revision_id', grant_row.revision_id, 'field_name', grant_row.field_name,
++        'grantee_id', grant_row.grantee_id
++      )) FROM parallax.audience_grant AS grant_row JOIN approved USING (publication_id, revision_id)
++      WHERE grant_row.workspace_id = p_workspace AND grant_row.revoked_at IS NULL), '[]'::jsonb)
++    ) INTO evidence;
++    RETURN evidence;
++  END
++  $$;
++
++-- The named recovery operator obtains evidence directly from the fenced
++-- authority. Restore is deliberately an intersection with the backup:
++-- missing positive grants and missing content are never synthesized.
++CREATE FUNCTION parallax.finish_recovery(p_workspace uuid, p_backup_at timestamptz, p_manifest jsonb) RETURNS integer
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    challenge uuid;
++    authority_at timestamptz;
++    sealed_at timestamptz;
++    purged integer;
++  BEGIN
++    SELECT recovery_epoch INTO challenge FROM parallax.workspace_state
++    WHERE workspace_id = p_workspace AND serving_suspended FOR UPDATE;
++    IF NOT FOUND OR p_manifest->'version' IS DISTINCT FROM '1'::jsonb
++       OR (p_manifest->>'workspace')::uuid IS DISTINCT FROM p_workspace
++       OR (p_manifest->>'target_epoch')::uuid IS DISTINCT FROM challenge
++       OR p_manifest->>'role_digest' IS DISTINCT FROM parallax.recovery_role_digest()
++       OR EXISTS (SELECT 1 FROM unnest(ARRAY['retired','revocations','members','credentials','approved','grants']) AS field(name)
++                  WHERE jsonb_typeof(p_manifest->field.name) IS DISTINCT FROM 'array') THEN
++      RAISE EXCEPTION 'recovery evidence does not match the held target' USING ERRCODE = '22023';
++    END IF;
++    authority_at := (p_manifest->>'authority_at')::timestamptz;
++    sealed_at := clock_timestamp();
++    IF p_backup_at IS NULL OR authority_at IS NULL OR authority_at < p_backup_at
++       OR authority_at - p_backup_at > interval '15 minutes'
++       OR authority_at > sealed_at OR sealed_at - authority_at > interval '2 hours' THEN
++      RAISE EXCEPTION 'recovery evidence is outside the permitted recovery window' USING ERRCODE = '22023';
++    END IF;
++
++    INSERT INTO parallax.retired_identity (workspace_id, kind, object_id, revision_id, generation, actor_id, retired_at)
++    SELECT p_workspace, kind, object_id, revision_id, generation, actor_id, retired_at
++    FROM jsonb_to_recordset(p_manifest->'retired') AS copy(kind text, object_id uuid, revision_id uuid,
++      generation bigint, actor_id uuid, retired_at timestamptz)
++    ON CONFLICT (workspace_id, kind, object_id, revision_id) DO NOTHING;
++    INSERT INTO parallax.revocation_marker (marker_id, workspace_id, kind, subject_id, revision_id, field_digest, recorded_at)
++    SELECT marker_id, p_workspace, kind, subject_id, revision_id, field_digest, recorded_at
++    FROM jsonb_to_recordset(p_manifest->'revocations') AS copy(marker_id uuid, kind text, subject_id uuid,
++      revision_id uuid, field_digest bytea, recorded_at timestamptz)
++    ON CONFLICT (marker_id) DO NOTHING;
++
++    UPDATE parallax.source_lineage AS lineage SET deleted_at = coalesce(lineage.deleted_at, fence.retired_at),
++      generation = greatest(lineage.generation, fence.generation)
++    FROM parallax.retired_identity AS fence WHERE fence.workspace_id = p_workspace AND fence.kind = 'source'
++      AND lineage.workspace_id = p_workspace AND lineage.source_id = fence.object_id;
++    UPDATE parallax.publication AS publication SET deleted_at = coalesce(publication.deleted_at, fence.retired_at),
++      version = greatest(publication.version, fence.generation), current_revision_id = NULL
++    FROM parallax.retired_identity AS fence WHERE fence.workspace_id = p_workspace AND fence.kind = 'publication'
++      AND publication.workspace_id = p_workspace AND publication.publication_id = fence.object_id;
++    UPDATE parallax.publication_revision AS revision SET withdrawn_at = coalesce(revision.withdrawn_at, fence.retired_at)
++    FROM parallax.retired_identity AS fence WHERE fence.workspace_id = p_workspace AND fence.kind = 'revision'
++      AND revision.workspace_id = p_workspace AND revision.publication_id = fence.object_id AND revision.revision_id = fence.revision_id;
++
++    -- Downgrades, removals, and role changes do not retain the backup role.
++    DELETE FROM public.membership AS member WHERE member.workspace_id = p_workspace AND NOT EXISTS (
++      SELECT 1 FROM jsonb_to_recordset(p_manifest->'members') AS live(principal_id uuid, role public.ws_role)
++      WHERE (live.principal_id, live.role) = (member.principal_id, member.role)
++    );
++    UPDATE public.api_token SET revoked_at = sealed_at WHERE workspace_id = p_workspace AND revoked_at IS NULL;
++    DELETE FROM public.cli_auth_request WHERE workspace_id = p_workspace;
++    DELETE FROM public.principal_invite WHERE workspace_id = p_workspace;
++    DELETE FROM public.webauthn_challenge AS challenge_row WHERE challenge_row.principal_id IS NULL OR EXISTS (
++      SELECT 1 FROM public.membership AS member WHERE member.workspace_id = p_workspace AND member.principal_id = challenge_row.principal_id
++    );
++    DELETE FROM public.webauthn_credential AS credential
++    WHERE EXISTS (SELECT 1 FROM public.membership AS member
++                  WHERE member.workspace_id = p_workspace AND member.principal_id = credential.principal_id)
++      AND NOT EXISTS (
++        SELECT 1 FROM jsonb_to_recordset(p_manifest->'credentials') AS live(id uuid, principal_id uuid, fingerprint text)
++        WHERE (live.id, live.principal_id, live.fingerprint) = (credential.id, credential.principal_id,
++          encode(sha256(credential.credential_id || credential.public_key), 'hex'))
++      );
++    UPDATE public.webauthn_credential AS credential SET sign_count = greatest(credential.sign_count, live.sign_count)
++    FROM jsonb_to_recordset(p_manifest->'credentials') AS live(id uuid, principal_id uuid, sign_count bigint, fingerprint text)
++    WHERE (live.id, live.principal_id, live.fingerprint) = (credential.id, credential.principal_id,
++      encode(sha256(credential.credential_id || credential.public_key), 'hex'));
++
++    UPDATE parallax.publication AS publication SET current_revision_id = NULL
++    WHERE publication.workspace_id = p_workspace AND publication.current_revision_id IS NOT NULL
++      AND NOT EXISTS (
++        SELECT 1 FROM jsonb_to_recordset(p_manifest->'approved') AS live(publication_id uuid, revision_id uuid, digest text)
++        WHERE (live.publication_id, live.revision_id, live.digest) =
++              (publication.publication_id, publication.current_revision_id,
++               encode(parallax.projection_review_digest(p_workspace, publication.publication_id, publication.current_revision_id), 'hex'))
++      );
++    UPDATE parallax.publication AS publication SET version = greatest(publication.version, live.version)
++    FROM jsonb_to_recordset(p_manifest->'approved') AS live(publication_id uuid, version bigint)
++    WHERE publication.workspace_id = p_workspace AND publication.publication_id = live.publication_id;
++    UPDATE parallax.audience_grant AS grant_row SET revoked_at = sealed_at
++    WHERE grant_row.workspace_id = p_workspace AND grant_row.revoked_at IS NULL AND NOT EXISTS (
++      SELECT 1 FROM jsonb_to_recordset(p_manifest->'grants') AS live(publication_id uuid, revision_id uuid, field_name text, grantee_id uuid)
++      WHERE (live.publication_id, live.revision_id, live.field_name) =
++            (grant_row.publication_id, grant_row.revision_id, grant_row.field_name)
++        AND live.grantee_id IS NOT DISTINCT FROM grant_row.grantee_id
++    );
++
++    purged := parallax.purge_workspace(p_workspace);
++    INSERT INTO parallax.recovery_audit (workspace_id, recovery_epoch, operator_login, backup_at, authority_at, manifest_digest)
++    VALUES (p_workspace, challenge, session_user, p_backup_at, authority_at, sha256(convert_to(p_manifest::text, 'UTF8')));
++    UPDATE parallax.workspace_state
++    SET serving_suspended = false, access_generation = access_generation + 1, recovery_epoch = gen_random_uuid()
++    WHERE workspace_id = p_workspace;
++    RETURN purged;
++  END
++  $$;
++
++REVOKE ALL ON FUNCTION parallax.recovery_role_digest(), parallax.prepare_recovery(uuid),
++  parallax.capture_recovery(uuid, uuid), parallax.finish_recovery(uuid, timestamptz, jsonb) FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION parallax.prepare_recovery(uuid), parallax.capture_recovery(uuid, uuid),
++  parallax.finish_recovery(uuid, timestamptz, jsonb) TO parallax_maintenance;
++
++-- migrate:down
++DROP FUNCTION parallax.finish_recovery(uuid, timestamptz, jsonb), parallax.capture_recovery(uuid, uuid),
++  parallax.prepare_recovery(uuid), parallax.recovery_role_digest();
++DROP TABLE parallax.recovery_audit;
+diff --git a/services/orchestrator/src/lib.rs b/services/orchestrator/src/lib.rs
+index 11ddf48..33b9146 100644
+--- a/services/orchestrator/src/lib.rs
++++ b/services/orchestrator/src/lib.rs
+@@ -5,4 +5,5 @@
+ pub mod genesis;
+ pub mod git;
++pub mod parallax_maintenance;
+ pub mod queue;
+ pub mod sandbox;
+diff --git a/services/orchestrator/src/main.rs b/services/orchestrator/src/main.rs
+index 9a5f446..410ce57 100644
+--- a/services/orchestrator/src/main.rs
++++ b/services/orchestrator/src/main.rs
+@@ -3,5 +3,5 @@
+ //! `orchestrator genesis` provisions the self-tracking workspace (PLAN.md §7).
+
+-use orchestrator::{genesis, queue, upstream};
++use orchestrator::{genesis, parallax_maintenance, queue, upstream};
+
+ use std::{env, net::SocketAddr};
+@@ -29,6 +29,12 @@ async fn main() -> anyhow::Result<()> {
+
+     let mut webhook_pool = None;
+-    match env::var("DATABASE_URL") {
+-        Ok(url) if env::var("TANDEM_MERGE_QUEUE").as_deref() != Ok("off") => {
++    let database_url = env::var("DATABASE_URL");
++    let database_pool = database_url.as_ref().ok().map(|url| tandem_pg::pool(url)).transpose()?;
++    if let Some(pool) = database_pool.clone() {
++        tokio::spawn(parallax_maintenance::run(pool));
++    }
++
++    match (database_url, database_pool) {
++        (Ok(url), Some(pool)) if env::var("TANDEM_MERGE_QUEUE").as_deref() != Ok("off") => {
+             let cfg = queue::Config::from_env(url.clone())?;
+             let upstream_cfg = upstream::Config {
+@@ -37,5 +43,4 @@ async fn main() -> anyhow::Result<()> {
+                 poll: std::time::Duration::from_secs(1),
+             };
+-            let pool = tandem_pg::pool(&url)?;
+             webhook_pool = Some(pool.clone());
+             tokio::spawn(async move {
+diff --git b/services/orchestrator/src/parallax_maintenance.rs b/services/orchestrator/src/parallax_maintenance.rs
+new file mode 100644
+index 0000000..94f993f
+--- /dev/null
++++ b/services/orchestrator/src/parallax_maintenance.rs
+@@ -0,0 +1,37 @@
++//! Periodic Parallax payload purge and replay retention through narrow worker routines.
++
++use std::time::Duration;
++use tandem_pg::Pool;
++
++pub async fn run(pool: Pool) {
++    let mut interval = tokio::time::interval(Duration::from_secs(60));
++    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++    loop {
++        interval.tick().await;
++        if let Err(error) = maintain(&pool).await {
++            tracing::error!(%error, "Parallax maintenance pass failed");
++        }
++    }
++}
++
++async fn maintain(pool: &Pool) -> anyhow::Result<()> {
++    let mut connection = pool.get().await?;
++    let scopes = connection
++        .query("SELECT scope::text AS scope FROM parallax.maintenance_workspaces() AS result(scope)", &[])
++        .await?;
++    for row in scopes {
++        let scope: String = row.try_get("scope")?;
++        let result = async {
++            let tx = connection.transaction().await?;
++            tx.batch_execute("SET LOCAL statement_timeout = '30s'").await?;
++            tx.query_one("SELECT parallax.maintain_workspace($1::text::uuid)", &[&scope]).await?;
++            tx.commit().await?;
++            Ok::<(), anyhow::Error>(())
++        }
++        .await;
++        if let Err(error) = result {
++            tracing::error!(%scope, %error, "Parallax workspace maintenance failed");
++        }
++    }
++    Ok(())
++}

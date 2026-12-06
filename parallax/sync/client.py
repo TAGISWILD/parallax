@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import timedelta
 
+from parallax.contracts import clock
 from parallax.contracts.sync import SyncState
 from parallax.store.lock import FileLock
 from parallax.store.sqlite import SqliteLedgerStore
@@ -27,6 +29,7 @@ class SyncClient:
     def pull(self) -> tuple[Projection, ...]:
         """Return team content only after a successful online authorization check."""
         with FileLock(self._ledger.root / "sync-reconcile.lock", 5000):
+            self._expire_cache()
             try:
                 state = self._state()
                 if state is not None:
@@ -42,7 +45,13 @@ class SyncClient:
     def rebuild(self) -> tuple[Projection, ...]:
         """Replace only this credential's team projections from a fresh snapshot."""
         with FileLock(self._ledger.root / "sync-reconcile.lock", 5000):
+            self._expire_cache()
             return self._rebuild()
+
+    def _expire_cache(self) -> None:
+        cutoff = clock.format_time(clock.parse_time(clock.now()) - timedelta(hours=24))
+        with self._ledger.write_transaction() as db:
+            db.execute("DELETE FROM sync_state WHERE validated_at<=?", (cutoff,))
 
     def _state(self) -> SyncState | None:
         with self._ledger.read_connection() as db:
@@ -91,7 +100,8 @@ class SyncClient:
                     else:
                         self._upsert(db, entry)
                 db.execute(
-                    "UPDATE sync_state SET cursor=? WHERE scope=?", (page.cursor, self._scope)
+                    "UPDATE sync_state SET cursor=?,validated_at=? WHERE scope=?",
+                    (page.cursor, clock.now(), self._scope),
                 )
             if not page.has_more:
                 with self._ledger.read_connection() as db:
@@ -124,8 +134,15 @@ class SyncClient:
                 continue
             with self._ledger.write_transaction() as db:
                 db.execute(
-                    "INSERT INTO sync_state(scope,cursor,snapshot_watermark,access_generation) VALUES (?,?,?,?)",
-                    (self._scope, cursor, snapshot.watermark, snapshot.access_generation),
+                    "INSERT INTO sync_state(scope,cursor,snapshot_watermark,access_generation,validated_at) "
+                    "VALUES (?,?,?,?,?)",
+                    (
+                        self._scope,
+                        cursor,
+                        snapshot.watermark,
+                        snapshot.access_generation,
+                        clock.now(),
+                    ),
                 )
                 for item in contents.values():
                     self._upsert(db, item)

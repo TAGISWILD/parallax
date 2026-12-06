@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 through S06 implemented. |
+| **Status** | D9–D12 approved. S01 through S07 implemented. |
 
 ## Goal
 
@@ -164,12 +164,16 @@ The [S06 Tandem patch](../patches/P6-S06-tandem-wake-and-advisory-claims.patch) 
 
 Local Windows test with PostgreSQL 16.16, one Tandem web process, and two independent event gateway processes without Redis. Four online observers watched two active sessions in one workspace and repository. The test made 40 alternating updates at 1.92 updates/s and measured from the start of each HTTP write until each observer received its wake and fetched the new generation. All **160 of 160** observations completed within 5 seconds. **p95 was 593 ms** and the maximum was **682 ms**. The test also verified publication wakes, repository and workspace isolation, revocation before delivery, and expiry without deleting the claim record. This run connected directly to the gateways. Hosted ingress and latency remain part of the phase gate.
 
-### S07 · Withdrawal, deletion and restore  [ ]
+### S07 · Withdrawal, deletion and restore  [x]
 
 - Three operations, each with scope, actor and deletion generation: revision withdrawal, publication deletion, source-content deletion.
 - Suppress reads transactionally first; then purge titles, bodies, search entries, vectors, queues and managed caches to the D10 targets. Workers check deletion generations before committing output; stale jobs cannot mint a new publication ID.
 - Deletion markers are kept long enough to cover replay and restore windows. Before exposing a restored backup, apply deletion and revocation records up to the recovery point; if they cannot be recovered, keep affected serving paths down.
 - **Tests:** `C · Offline stale edit, deleted source, new job/publication ID`; `C · Expired cursor and backup restore` (server half).
+
+The [S07 Tandem patch](../patches/P6-S07-tandem-withdrawal-deletion-recovery.patch) adds source deletion, durable retired identities, scheduled purge and retention, and the workspace recovery command and runbook. The orchestrator removes managed payloads and transitive derivatives after transactional suppression. Parallax SQLite schema version 6 records the last successful validation and sweeps team projections older than 24 hours before pull or rebuild. Pending writes and private drafts survive the sweep.
+
+The local PostgreSQL 16.16 drill restored a backup with a 6.318-second gap to the authoritative recovery point. The restore workflow, including an initial failed attempt with the authority unavailable, took 1.089 seconds through the verification queries. The target stayed closed until reconciliation, preserved the tested deletions and access revocations, and rejected old tokens, cursors and operation tickets. The hosted Neon recovery window, data loss and reopening targets remain staging gates.
 
 ### S08 · Client sync  [ ]
 
