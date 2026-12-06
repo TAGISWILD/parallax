@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | S00 plan updated. S01 awaits D9–D12. |
+| **Status** | D9–D12 approved. S01 implementation recorded as a Tandem patch. |
 
 ## Goal
 
@@ -86,12 +86,14 @@ The local role definitions are in `db/dev-init/10-roles.sh` and `docker-compose.
 
 **Manual discovery prerequisites.** The current MCP registry has `tandem_ping`, `tandem_get_design_tokens`, `tandem_get_component`, and `tandem_claim_entity`. `tandem_release_entity` and `tandem_renew_lease` exist as database routines. Manual discovery requires a valid Tandem CLI session for the selected workspace and publication read permission. It requires no existing MCP tool, including `tandem_ping` or any lease tool.
 
-### S01 · Server schema and roles  [ ]
+### S01 · Server schema and roles  [x]
 
 - Tables: `publication`, `publication_revision` (approved field projection per audience), `audience_grant`, `moderation`, `conflict_set` / `conflict_member`, `deletion_generation`, `operation_receipt`, `feed`, `advisory_claim`.
 - Use tenant-scoped foreign keys, including `(workspace_id, repo_id)` for repository references. Validate active actor membership in the server request transaction and preserve historical actor IDs when membership is removed.
 - Runtime roles (request, MCP, worker) do not own protected tables and have no superuser or `BYPASSRLS`. Privileged maintenance roles are separate and audited (v5 §8).
 - **Tests:** extend `db/tests/` and `scripts/test-db.sh` to exercise the real request, MCP, and worker login grants and policies. Check effective role memberships, protected-table ownership, and tenant isolation across two workspaces.
+
+The [S01 Tandem patch](../patches/P6-S01-tandem-publication.patch) contains the migration, database tests, and CLI scope allowlist. Apply it from the root of `tandem-core`. The schema uses routine-only request and worker grants, denies MCP direct table access, and provides a separate audited maintenance hold. S02 adds projection serving.
 
 ### S02 · Viewer-specific projections  [ ]
 
@@ -162,6 +164,8 @@ Automatic team reuse and team-level applicability enforcement (Stage D); globall
 ## Notes for the next slice
 
 <!-- Each PR appends one or two lines here. -->
+
+- S01 was validated on PostgreSQL 16 against the Tandem source snapshot identified above. Apply the Tandem patch to the tracked server checkout before stacking S02. Verify the hosted role bindings during deployment and run the full access matrix in S09.
 
 ## Kickoff prompt (first session of P6, run inside tandem-core)
 
