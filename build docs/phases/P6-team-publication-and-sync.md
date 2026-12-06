@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 and S02 implemented in Tandem patches. |
+| **Status** | D9–D12 approved. S01 through S03 implemented in Tandem patches. |
 
 ## Goal
 
@@ -42,6 +42,7 @@ Fill in `decisions.md` D9 (publication and review roles), D10 (deletion scope an
 HTTP routes are relative to `/api/parallax/v1` and served by `apps/web`. Nginx routes the exact `/api/parallax/v1/wake` upgrade path to `services/events-gw`.
 
 ```
+POST /ops/ticket               { scope } → { operation_id, expires_at, protocol_version }
 POST /ops                      wire operation fields + payload → Receipt
 GET  /feed?cursor=…&limit=…    → { entries: [projection | tombstone], cursor, access_generation }
 GET  /snapshot                 → { projections[], watermark, access_generation }
@@ -105,12 +106,14 @@ The [S01 Tandem patch](../patches/P6-S01-tandem-publication.patch) contains the 
 
 The [S02 Tandem patch](../patches/P6-S02-tandem-viewer-projections.patch) adds one database read policy shared by HTTP and MCP, with an explicit current revision, a digest of the reviewed fields and dependencies, and an access generation read from the same database snapshot. List, search and export page through authorised projections. Delayed reads resolve a retained publication ID against current grants. S05 and S06 wire durable pull and wake-up delivery.
 
-### S03 · Mutations, receipts and replay  [ ]
+### S03 · Mutations, receipts and replay  [x]
 
 - Each operation ID is bound to authenticated actor and scope, action and canonical request digest. Exact retry → minimal receipt after current authorisation. Same ID, different input → rejected. Receipts hold no private response bodies.
 - Expected-version conflicts keep the submitted proposal and never silently replace the current one.
 - Receipt, object mutation and feed entry commit together. Dependencies between operations are enforced. Unsupported protocol versions fail with an upgrade or export path. Operations older than the dedupe horizon are rejected and require reconciliation.
 - **Tests:** `C · Operation ID reused with changed payload or expired horizon`; server half of `B2/C · Timeout after external/server commit`.
+
+The [S03 Tandem patch](../patches/P6-S03-tandem-mutations-and-replay.patch) adds seven-day operation tickets bound to the actor, repository, and recovery epoch. It implements source registration, submission, moderation, grant revocation, withdrawal, and publication deletion with metadata-only receipts. Version conflicts preserve the proposal separately. Applied mutations allocate feed positions while holding the workspace feed-head lock. S04 verifies commit ordering and throughput. S07 implements source deletion, physical purge, and scheduled retention cleanup.
 
 ### S04 · Commit-safe feed  [ ]
 

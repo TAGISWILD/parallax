@@ -1,0 +1,810 @@
+diff --git b/apps/web/app/api/parallax/v1/ops/route.ts b/apps/web/app/api/parallax/v1/ops/route.ts
+new file mode 100644
+index 0000000..6c2ca51
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/ops/route.ts
+@@ -0,0 +1,4 @@
++import { handler } from "@/lib/http";
++import { applyOperation } from "@/lib/parallax/operations";
++
++export const POST = handler(applyOperation);
+diff --git b/apps/web/app/api/parallax/v1/ops/ticket/route.ts b/apps/web/app/api/parallax/v1/ops/ticket/route.ts
+new file mode 100644
+index 0000000..ad00752
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/ops/ticket/route.ts
+@@ -0,0 +1,4 @@
++import { handler } from "@/lib/http";
++import { issueOperation } from "@/lib/parallax/operations";
++
++export const POST = handler(issueOperation);
+diff --git b/apps/web/lib/parallax/operations.ts b/apps/web/lib/parallax/operations.ts
+new file mode 100644
+index 0000000..19d75f7
+--- /dev/null
++++ b/apps/web/lib/parallax/operations.ts
+@@ -0,0 +1,57 @@
++import { tx } from "@/lib/db";
++import { HttpError, json, readJson } from "@/lib/http";
++import { sha256 } from "@/lib/secrets";
++
++const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
++const ERROR_STATUS: Record<string, number> = {
++  unauthorised: 401,
++  not_found: 404,
++  operation_reused: 409,
++  dependency_pending: 409,
++  source_unavailable: 409,
++  operation_expired: 410,
++  invalid_operation: 400,
++  invalid_proposal: 400,
++  unsupported_protocol: 400,
++};
++
++type OperationResult = {
++  error?: string;
++  result?: string;
++};
++
++function bearerHash(req: Request): Buffer {
++  const bearer = /^Bearer ([^\s,]+)$/i.exec(req.headers.get("authorization") ?? "");
++  if (!bearer) throw new HttpError(401, "unauthorised", "Publication writes require a Tandem CLI session.");
++  return sha256(bearer[1]);
++}
++
++function mutationResponse(result: OperationResult, appliedStatus = 200): Response {
++  if (result.error) return json(result, { status: ERROR_STATUS[result.error] ?? 500 });
++  return json(result, { status: result.result === "conflict" ? 409 : appliedStatus });
++}
++
++export async function issueOperation(req: Request): Promise<Response> {
++  const hash = bearerHash(req);
++  const body = await readJson<{ scope?: unknown } | null>(req);
++  if (typeof body?.scope !== "string" || !UUID.test(body.scope) || Object.keys(body).length !== 1) {
++    throw new HttpError(400, "invalid_operation", "A repository scope is required.");
++  }
++  const result = await tx(async (db) => db.query<{ body: OperationResult }>(
++    "SELECT parallax.issue_operation($1, $2) AS body", [hash, body.scope],
++  ));
++  return mutationResponse(result.rows[0].body, 201);
++}
++
++export async function applyOperation(req: Request): Promise<Response> {
++  const hash = bearerHash(req);
++  const body = await readJson<{ expected_version?: unknown; protocol_version?: unknown } | null>(req);
++  if (!body || !Number.isSafeInteger(body.protocol_version)
++      || (body.expected_version !== null && !Number.isSafeInteger(body.expected_version))) {
++    throw new HttpError(400, "invalid_operation", "An operation version and an expected object version are required.");
++  }
++  const result = await tx(async (db) => db.query<{ body: OperationResult }>(
++    "SELECT parallax.apply_operation($1, $2::jsonb) AS body", [hash, JSON.stringify(body)],
++  ));
++  return mutationResponse(result.rows[0].body);
++}
+diff --git b/apps/web/test/parallax-operations-e2e.ts b/apps/web/test/parallax-operations-e2e.ts
+new file mode 100644
+index 0000000..e423aa3
+--- /dev/null
++++ b/apps/web/test/parallax-operations-e2e.ts
+@@ -0,0 +1,138 @@
++// Run against a disposable migrated database and a live Tandem web service.
++// Set PARALLAX_TEST_DATABASE_URL to the fixture-owner connection and
++// PARALLAX_TEST_WEB_ORIGIN to the service origin.
++import assert from "node:assert/strict";
++import { randomUUID } from "node:crypto";
++import { readFile } from "node:fs/promises";
++import { test } from "node:test";
++import pg from "pg";
++
++const workspace = "02000000-0000-4000-8000-000000000001";
++const scope = "02000000-0000-4000-8000-000000000021";
++const author = "s02-projection-publisher-only";
++const reviewer = "s02-projection-bob";
++const reader = "s02-projection-alice";
++
++test("publication mutations preserve one committed result across replay", async (t) => {
++  const db = new pg.Client({ connectionString: process.env.PARALLAX_TEST_DATABASE_URL });
++  const base = new URL("/api/parallax/v1/", process.env.PARALLAX_TEST_WEB_ORIGIN);
++  await db.connect();
++  t.after(() => db.end());
++  await db.query(await readFile(new URL("../../../db/tests/parallax_projection_fixtures.sql", import.meta.url), "utf8"));
++  await db.query("UPDATE api_token SET scopes = scopes || '{parallax:review}'::text[] WHERE hash IN (sha256($1), sha256($2))",
++    [author, reviewer]);
++  await db.query("UPDATE membership SET role = 'admin' WHERE workspace_id = $1 AND principal_id = $2",
++    [workspace, "02000000-0000-4000-8000-000000000011"]);
++
++  async function post(path: string, token: string, body: object, status: number) {
++    const response = await fetch(new URL(path, base), {
++      method: "POST",
++      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
++      body: JSON.stringify(body),
++    });
++    const value = await response.json();
++    assert.equal(response.status, status, JSON.stringify(value));
++    assert.equal(response.headers.get("cache-control"), "no-store");
++    return value;
++  }
++  async function ticket(token: string) {
++    const issued = await post("ops/ticket", token, { scope }, 201);
++    assert.equal(issued.protocol_version, 1);
++    assert.ok(Date.parse(issued.expires_at) > Date.now() + 6 * 86400_000);
++    return issued.operation_id;
++  }
++  async function get(id: string, status = 200) {
++    const response = await fetch(new URL("publications/" + id, base), { headers: { authorization: "Bearer " + reader } });
++    const body = await response.json();
++    assert.equal(response.status, status, JSON.stringify(body));
++    return body;
++  }
++  const source = randomUUID(), publication = randomUUID(), revision = randomUUID();
++  const registerId = await ticket(author), submitId = await ticket(author);
++  const envelope = (operation_id: string, action: string, object_id: string, expected_version: number | null,
++                    payload: object, depends_on: string[] = []) => ({
++    operation_id, action, scope, object_type: action === "register_source" ? "source" : "publication",
++    object_id, expected_version, payload, depends_on, protocol_version: 1,
++  });
++  const proposal = { source_id: source, source_generation: 0, revision_id: revision, preview_confirmed: true,
++    projection: { title: "S03 trial", conclusion: "approved result" }, dependencies: [] };
++  const submit = envelope(submitId, "submit", publication, null, proposal, [registerId]);
++  assert.equal((await post("ops", author, submit, 409)).error, "dependency_pending");
++  assert.equal((await post("ops", author, { ...submit, payload: { ...proposal, revision_id: randomUUID() } }, 409)).error,
++    "operation_reused");
++  assert.equal((await post("ops", author, envelope(registerId, "register_source", source, null, {}), 200)).result, "applied");
++
++  // Leave the committed response body unread. Retrying the same ID recovers it.
++  const lost = await fetch(new URL("ops", base), {
++    method: "POST", headers: { authorization: "Bearer " + author, "content-type": "application/json" },
++    body: JSON.stringify(submit),
++  });
++  assert.equal(lost.status, 200);
++  await lost.body?.cancel();
++  const replay = await post("ops", author, { ...submit, payload: { ...proposal, projection: {
++    conclusion: "approved result", title: "S03 trial",
++  } } }, 200);
++  assert.equal(replay.object_version, 1);
++  assert.equal(replay.result, "applied");
++  assert.deepEqual(Object.keys(replay).sort(), ["object_version", "operation_id", "request_digest", "result"]);
++  assert.match(replay.request_digest, /^[a-f0-9]{64}$/);
++  assert.equal((await post("ops", reviewer, submit, 401)).error, "unauthorised");
++  await get(publication, 404);
++
++  const grants = [{ field_name: "title" }, { field_name: "conclusion" }];
++  const selfApproval = envelope(await ticket(author), "approve", publication, 1, { revision_id: revision, grants });
++  assert.equal((await post("ops", author, selfApproval, 401)).error, "unauthorised");
++  const approval = envelope(await ticket(reviewer), "approve", publication, 1, { revision_id: revision, grants });
++  const approvals = await Promise.all([post("ops", reviewer, approval, 200), post("ops", reviewer, approval, 200)]);
++  assert.deepEqual(approvals[0], approvals[1]);
++  assert.equal(approvals[0].object_version, 2);
++  assert.equal((await get(publication)).revision_id, revision);
++
++  const competing = { ...proposal, revision_id: randomUUID(), projection: { title: "private conflict" } };
++  const stale = envelope(await ticket(author), "submit", publication, 1, competing);
++  const conflict = await post("ops", author, stale, 409);
++  assert.equal(conflict.result, "conflict");
++  assert.equal(conflict.object_version, 2);
++  assert.deepEqual(await post("ops", author, stale, 409), conflict);
++  assert.doesNotMatch(JSON.stringify(conflict), /private conflict/);
++  assert.equal((await get(publication)).fields.title, "S03 trial");
++  const stored = await db.query("SELECT proposal FROM parallax.operation_conflict WHERE workspace_id = $1 AND operation_id = $2",
++    [workspace, stale.operation_id]);
++  assert.deepEqual(stored.rows[0].proposal, competing);
++  const feed = await db.query(
++    "SELECT operation_id, count(*)::int AS count FROM parallax.feed WHERE operation_id = ANY($1::uuid[]) GROUP BY operation_id",
++    [[submitId, approval.operation_id, stale.operation_id]],
++  );
++  assert.equal(feed.rows.length, 2);
++  assert.ok(feed.rows.every((row) => row.count === 1));
++
++  const unsupported = await post("ops", author, { ...submit, protocol_version: 88 }, 400);
++  assert.equal(unsupported.supported_protocol_version, 1);
++  assert.equal(unsupported.export_path, "/api/parallax/v1/export");
++  const revoke = envelope(await ticket(reviewer), "revoke_grant", publication, 2, { revision_id: revision, field_name: "title" });
++  assert.equal((await post("ops", reviewer, revoke, 200)).object_version, 3);
++  assert.deepEqual((await get(publication)).fields, { conclusion: "approved result" });
++  const withdrawal = envelope(await ticket(author), "withdraw", publication, 3, { revision_id: revision });
++  const withdrawn = await post("ops", author, withdrawal, 200);
++  assert.equal(withdrawn.object_version, 4);
++  assert.deepEqual(await post("ops", author, withdrawal, 200), withdrawn);
++  await get(publication, 404);
++  const deletion = envelope(await ticket(author), "delete", publication, 4, {});
++  const deleted = await post("ops", author, deletion, 200);
++  assert.equal(deleted.object_version, 5);
++  assert.deepEqual(await post("ops", author, deletion, 200), deleted);
++  assert.equal((await db.query("SELECT count(*)::int AS count FROM parallax.deletion_generation WHERE publication_id = $1",
++    [publication])).rows[0].count, 2);
++
++  await db.query("UPDATE parallax.operation_ticket SET expires_at = now() - interval '1 second' WHERE operation_id = $1",
++    [submitId]);
++  await db.query("UPDATE parallax.operation_receipt SET recorded_at = now() - interval '2 seconds', expires_at = now() - interval '1 second' WHERE operation_id = $1",
++    [submitId]);
++  assert.deepEqual(await post("ops", author, submit, 410), { error: "operation_expired", reconcile: true });
++  await ticket(author);
++  assert.equal((await db.query("SELECT count(*)::int AS count FROM parallax.operation_receipt WHERE operation_id = $1", [submitId])).rows[0].count, 0);
++  assert.equal((await post("ops", author, submit, 410)).error, "operation_expired");
++  await db.query("UPDATE membership SET role = 'viewer' WHERE workspace_id = $1 AND principal_id = $2",
++    [workspace, "02000000-0000-4000-8000-000000000013"]);
++  assert.equal((await post("ops", reviewer, approval, 401)).error, "unauthorised");
++});
+diff --git a/db/README.md b/db/README.md
+index 5a919d8..a2b731d 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -107,6 +107,42 @@ Publication writers must take the workspace feed-head lock before changing
+ visibility rows so the access-generation update shares the same lock order.
+
+
++### Mutation and replay
++
++Authenticate with a Tandem CLI bearer token. POST `{ "scope": "<repo UUID>" }`
++to `/api/parallax/v1/ops/ticket` to reserve one server-generated operation ID
++for the calling principal and repository. The ticket expires after seven days
++and belongs to the current recovery epoch. Save the ID with the local outbox
++item before submitting or retrying it.
++
++POST `/api/parallax/v1/ops` with `operation_id`, `scope`, `object_type`,
++`object_id`, `action`, `expected_version`, `protocol_version` (1), `depends_on`
++(an array of operation UUIDs), and `payload`. The server supplies actor and
++request digest. Use `null` as the expected version when creating an object.
++An existing publication needs its exact version. Dependencies must have applied
++under the same principal and repository. An unavailable dependency leaves the
++bound request retryable without a receipt. Reorder equivalent dependencies or
++JSON object keys freely, and resend the same semantic payload on a retry.
++
++| Action | Object | Payload |
++|---|---|---|
++| `register_source` | `source` | Empty object. Returns generation 0. |
++| `submit` | `publication` | `source_id`, `source_generation`, `revision_id`, `preview_confirmed: true`, flat scalar `projection`, and `dependencies` (each has `field_name`, target `publication_id`, target `revision_id`, and `target_field`). |
++| `approve` | `publication` | `revision_id` and `grants`. Each grant has `field_name` and an optional `principal_id`. Omit the principal for a team grant. |
++| `reject`, `quarantine`, `withdraw` | `publication` | `revision_id`. |
++| `revoke_grant` | `publication` | `revision_id`, `field_name`, and optional `principal_id`. |
++| `delete` | `publication` | Empty object. |
++
++An exact retry is authorised again and returns the original minimal receipt.
++A version conflict preserves the proposed payload in the protected conflict
++table and returns a conflict receipt with the observed version. HTTP 409 may
++instead be a protocol error such as ID reuse or an unavailable dependency. HTTP
++410 requires reconciliation. An unsupported protocol returns the supported
++version and export path. Approved projections remain available through the read
++API. Suppression is transactional. Source deletion, physical purge, and
++scheduled retention cleanup are covered by S07.
++
++
+ ## Reading the outbox
+
+ `seq` is assigned before commit, so under concurrency a lower `seq` can commit after a higher one. A `WHERE seq > $last` cursor would skip it permanently. Cursor on `(tx, seq)` instead, using `tandem_events_since(last_tx, last_seq, limit)`. It returns only events below the current snapshot's xmin, a prefix that can no longer change. Within one stream, order by `stream_version`.
+diff --git b/db/migrations/20261206120000_parallax_operations.sql b/db/migrations/20261206120000_parallax_operations.sql
+new file mode 100644
+index 0000000..65b68a7
+--- /dev/null
++++ b/db/migrations/20261206120000_parallax_operations.sql
+@@ -0,0 +1,430 @@
++-- migrate:up
++
++CREATE TABLE parallax.operation_ticket (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  operation_id uuid NOT NULL DEFAULT gen_random_uuid(),
++  repo_id uuid NOT NULL,
++  actor_id uuid NOT NULL REFERENCES public.principal(id),
++  recovery_epoch uuid NOT NULL,
++  expires_at timestamptz NOT NULL,
++  request_digest bytea CHECK (octet_length(request_digest) = 32),
++  PRIMARY KEY (workspace_id, operation_id),
++  FOREIGN KEY (workspace_id, repo_id) REFERENCES public.repo (workspace_id, id)
++);
++CREATE INDEX operation_ticket_expiry ON parallax.operation_ticket (workspace_id, expires_at);
++CREATE INDEX operation_receipt_expiry ON parallax.operation_receipt (workspace_id, expires_at);
++
++-- Proposals have their own retention and lineage. Receipts only carry result metadata.
++CREATE TABLE parallax.operation_conflict (
++  workspace_id uuid NOT NULL,
++  operation_id uuid NOT NULL,
++  repo_id uuid NOT NULL,
++  source_id uuid NOT NULL,
++  actor_id uuid NOT NULL REFERENCES public.principal(id),
++  publication_id uuid NOT NULL,
++  action text NOT NULL,
++  expected_version bigint,
++  actual_version bigint,
++  proposal jsonb NOT NULL CHECK (jsonb_typeof(proposal) = 'object'),
++  recorded_at timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (workspace_id, operation_id),
++  FOREIGN KEY (workspace_id, repo_id, source_id)
++    REFERENCES parallax.source_lineage (workspace_id, repo_id, source_id)
++);
++
++ALTER TABLE parallax.operation_ticket ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.operation_conflict ENABLE ROW LEVEL SECURITY;
++REVOKE ALL ON parallax.operation_ticket, parallax.operation_conflict FROM PUBLIC;
++
++CREATE FUNCTION parallax.canonical_operation_json(p_value jsonb) RETURNS jsonb
++  LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp
++  AS $$
++    SELECT CASE jsonb_typeof(p_value)
++      WHEN 'object' THEN (SELECT coalesce(jsonb_object_agg(key, parallax.canonical_operation_json(value)), '{}')
++                          FROM jsonb_each(p_value))
++      WHEN 'array' THEN (SELECT coalesce(jsonb_agg(parallax.canonical_operation_json(value) ORDER BY pos), '[]')
++                         FROM jsonb_array_elements(p_value) WITH ORDINALITY AS item(value, pos))
++      WHEN 'number' THEN to_jsonb(trim_scale((p_value #>> '{}')::numeric))
++      ELSE p_value
++    END
++  $$;
++
++CREATE FUNCTION parallax.issue_operation(p_hash bytea, p_repo uuid) RETURNS jsonb
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    actor record;
++    state parallax.workspace_state%ROWTYPE;
++    ticket parallax.operation_ticket%ROWTYPE;
++  BEGIN
++    SELECT * INTO actor FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT (actor.scopes && ARRAY['parallax:publish', 'parallax:review']) THEN
++      RETURN jsonb_build_object('error', 'unauthorised');
++    END IF;
++    IF NOT EXISTS (SELECT 1 FROM public.repo WHERE id = p_repo AND workspace_id = actor.workspace_id) THEN
++      RETURN jsonb_build_object('error', 'not_found');
++    END IF;
++
++    INSERT INTO parallax.workspace_state (workspace_id) VALUES (actor.workspace_id) ON CONFLICT DO NOTHING;
++    SELECT * INTO state FROM parallax.workspace_state WHERE workspace_id = actor.workspace_id FOR UPDATE;
++    SELECT * INTO actor FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT (actor.scopes && ARRAY['parallax:publish', 'parallax:review']) THEN
++      RETURN jsonb_build_object('error', 'unauthorised');
++    END IF;
++
++    -- Expired authorizations can never be minted again, even after dedupe records are removed.
++    DELETE FROM parallax.operation_receipt WHERE workspace_id = actor.workspace_id AND expires_at <= clock_timestamp();
++    DELETE FROM parallax.operation_ticket WHERE workspace_id = actor.workspace_id AND expires_at <= clock_timestamp();
++    INSERT INTO parallax.operation_ticket (workspace_id, repo_id, actor_id, recovery_epoch, expires_at)
++    VALUES (actor.workspace_id, p_repo, actor.principal_id, state.recovery_epoch, clock_timestamp() + interval '7 days')
++    RETURNING * INTO ticket;
++    RETURN jsonb_build_object('operation_id', ticket.operation_id, 'expires_at', ticket.expires_at, 'protocol_version', 1);
++  END
++  $$;
++
++-- A proposal's structured references must resolve either inside the proposal
++-- or to an exact field already visible to the submitter.
++CREATE FUNCTION parallax.check_submission(
++  p_workspace uuid, p_actor uuid, p_can_read boolean, p_publication uuid, p_revision uuid, p_payload jsonb
++) RETURNS boolean LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    fields jsonb := p_payload->'projection';
++    links jsonb := p_payload->'dependencies';
++  BEGIN
++    IF p_payload - ARRAY['source_id', 'source_generation', 'revision_id', 'projection', 'dependencies',
++                         'preview_confirmed'] <> '{}'::jsonb
++       OR p_payload->'preview_confirmed' IS DISTINCT FROM 'true'::jsonb
++       OR jsonb_typeof(fields) IS DISTINCT FROM 'object' OR fields = '{}'::jsonb
++       OR jsonb_typeof(links) IS DISTINCT FROM 'array' OR jsonb_array_length(links) > 256
++       OR EXISTS (SELECT 1 FROM jsonb_each(fields) AS field
++                  WHERE length(field.key) > 200 OR field.key !~ '^[a-z_]+(\.[a-zA-Z0-9_-]+)*$'
++                    OR jsonb_typeof(field.value) NOT IN ('string', 'boolean', 'number', 'null'))
++       OR EXISTS (SELECT 1 FROM jsonb_array_elements(links) AS link
++                  WHERE jsonb_typeof(link) <> 'object'
++                     OR link - ARRAY['field_name', 'publication_id', 'revision_id', 'target_field'] <> '{}'::jsonb) THEN
++      RETURN false;
++    END IF;
++
++    RETURN NOT EXISTS (
++      SELECT 1 FROM jsonb_to_recordset(links) AS link(field_name text, publication_id uuid, revision_id uuid, target_field text)
++      WHERE NOT coalesce(fields ? link.field_name, false)
++         OR link.publication_id IS NULL OR link.revision_id IS NULL OR link.target_field IS NULL
++         OR CASE WHEN (link.publication_id, link.revision_id) = (p_publication, p_revision)
++                 THEN NOT (fields ? link.target_field)
++                 ELSE NOT p_can_read OR NOT EXISTS (
++                   SELECT 1 FROM parallax.viewer_fields(p_workspace, p_actor) AS field
++                   WHERE (field.publication_id, field.revision_id, field.field_name) =
++                         (link.publication_id, link.revision_id, link.target_field)
++                 ) END
++    ) AND NOT EXISTS (
++      SELECT 1 FROM jsonb_object_keys(fields) AS field(name)
++      WHERE field.name ~ '^(reference|derived)\.'
++        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(links) AS link WHERE link->>'field_name' = field.name)
++    );
++  END
++  $$;
++
++CREATE FUNCTION parallax.apply_operation(p_hash bytea, p_request jsonb) RETURNS jsonb
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    actor record;
++    actor_role public.ws_role;
++    state parallax.workspace_state%ROWTYPE;
++    ticket parallax.operation_ticket%ROWTYPE;
++    receipt parallax.operation_receipt%ROWTYPE;
++    publication parallax.publication%ROWTYPE;
++    revision parallax.publication_revision%ROWTYPE;
++    source parallax.source_lineage%ROWTYPE;
++    operation uuid;
++    target_repo uuid;
++    object_id uuid;
++    object_type text;
++    action text;
++    expected bigint;
++    payload jsonb;
++    dependencies uuid[];
++    requested_revision uuid;
++    requested_source uuid;
++    requested_generation bigint;
++    digest bytea;
++    next_version bigint;
++    next_sequence bigint;
++    result text := 'applied';
++    feed_kind text;
++    decision_timestamp timestamptz;
++  BEGIN
++    IF current_setting('transaction_isolation') <> 'read committed' THEN
++      RAISE EXCEPTION 'Parallax writes require read committed isolation' USING ERRCODE = '25001';
++    END IF;
++    IF jsonb_typeof(p_request) IS DISTINCT FROM 'object' OR
++       p_request - ARRAY['operation_id', 'scope', 'object_id', 'object_type', 'action', 'expected_version',
++                         'protocol_version', 'depends_on', 'payload'] <> '{}'::jsonb OR
++       jsonb_typeof(p_request->'protocol_version') IS DISTINCT FROM 'number' OR
++       NOT p_request ? 'expected_version' OR
++       jsonb_typeof(p_request->'depends_on') IS DISTINCT FROM 'array' OR
++       jsonb_typeof(p_request->'payload') IS DISTINCT FROM 'object' THEN
++      RETURN jsonb_build_object('error', 'invalid_operation');
++    END IF;
++    IF p_request->'protocol_version' <> '1'::jsonb THEN
++      RETURN jsonb_build_object('error', 'unsupported_protocol', 'supported_protocol_version', 1, 'export_path', '/api/parallax/v1/export');
++    END IF;
++
++    operation := (p_request->>'operation_id')::uuid;
++    target_repo := (p_request->>'scope')::uuid;
++    object_id := (p_request->>'object_id')::uuid;
++    object_type := p_request->>'object_type';
++    action := p_request->>'action';
++    expected := (p_request->>'expected_version')::bigint;
++    payload := p_request->'payload';
++
++    IF operation IS NULL OR target_repo IS NULL OR object_id IS NULL OR object_type IS NULL OR action IS NULL
++       OR expected < 0 OR action NOT IN ('register_source', 'submit', 'approve', 'reject', 'quarantine',
++                                        'revoke_grant', 'withdraw', 'delete')
++       OR object_type <> (CASE WHEN action = 'register_source' THEN 'source' ELSE 'publication' END)
++       OR jsonb_array_length(p_request->'depends_on') > 64 THEN
++      RETURN jsonb_build_object('error', 'invalid_operation');
++    END IF;
++    SELECT coalesce(array_agg(DISTINCT dep ORDER BY dep), '{}') INTO dependencies
++    FROM (SELECT value::uuid AS dep FROM jsonb_array_elements_text(p_request->'depends_on')) AS normalized;
++    IF array_position(dependencies, NULL) IS NOT NULL OR operation = ANY(dependencies) THEN
++      RETURN jsonb_build_object('error', 'invalid_operation');
++    END IF;
++
++    SELECT * INTO actor FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++    SELECT * INTO state FROM parallax.workspace_state WHERE workspace_id = actor.workspace_id FOR UPDATE;
++    SELECT * INTO actor FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++    SELECT membership.role INTO actor_role FROM public.membership
++    WHERE workspace_id = actor.workspace_id AND principal_id = actor.principal_id;
++    IF NOT FOUND THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++    actor.scopes := ARRAY(
++      SELECT requested.scope FROM unnest(actor.scopes) AS requested(scope)
++      WHERE EXISTS (SELECT 1 FROM public.role_scope AS cap
++                    WHERE cap.role = actor_role AND cap.scope = requested.scope)
++    );
++
++    IF NOT EXISTS (SELECT 1 FROM public.repo WHERE id = target_repo AND workspace_id = actor.workspace_id) THEN
++      RETURN jsonb_build_object('error', 'not_found');
++    END IF;
++    SELECT * INTO publication FROM parallax.publication AS existing
++    WHERE existing.workspace_id = actor.workspace_id AND existing.repo_id = target_repo AND existing.publication_id = object_id;
++    IF action IN ('submit', 'register_source') THEN
++      IF NOT ('parallax:publish' = ANY(actor.scopes)) OR
++         (publication.publication_id IS NOT NULL AND publication.publisher_id <> actor.principal_id) THEN
++        RETURN jsonb_build_object('error', 'unauthorised');
++      END IF;
++    ELSIF action IN ('approve', 'reject', 'quarantine', 'revoke_grant') THEN
++      IF NOT ('parallax:review' = ANY(actor.scopes)) THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++    ELSIF (('parallax:publish' = ANY(actor.scopes) AND publication.publisher_id = actor.principal_id)
++               OR ('parallax:review' = ANY(actor.scopes) AND actor_role IN ('owner', 'admin'))) IS NOT TRUE THEN
++      RETURN jsonb_build_object('error', 'unauthorised');
++    END IF;
++
++    decision_timestamp := clock_timestamp();
++    SELECT * INTO ticket FROM parallax.operation_ticket AS issued
++    WHERE issued.workspace_id = actor.workspace_id AND issued.operation_id = operation;
++    IF NOT FOUND OR ticket.recovery_epoch <> state.recovery_epoch OR ticket.expires_at <= decision_timestamp THEN
++      RETURN jsonb_build_object('error', 'operation_expired', 'reconcile', true);
++    END IF;
++    IF ticket.actor_id <> actor.principal_id THEN RETURN jsonb_build_object('error', 'unauthorised'); END IF;
++    IF ticket.repo_id <> target_repo THEN RETURN jsonb_build_object('error', 'operation_reused'); END IF;
++    digest := sha256(convert_to(parallax.canonical_operation_json(jsonb_build_object(
++      'actor', actor.principal_id, 'scope', target_repo, 'object_id', object_id, 'object_type', object_type,
++      'action', action, 'expected_version', expected, 'protocol_version', 1,
++      'depends_on', dependencies, 'payload', payload
++    ))::text, 'UTF8'));
++
++    IF ticket.request_digest IS NOT NULL AND ticket.request_digest <> digest THEN
++      RETURN jsonb_build_object('error', 'operation_reused');
++    END IF;
++    SELECT * INTO receipt FROM parallax.operation_receipt AS replay
++    WHERE replay.workspace_id = actor.workspace_id AND replay.operation_id = operation;
++    IF FOUND THEN
++      RETURN jsonb_build_object('operation_id', receipt.operation_id, 'request_digest', encode(receipt.request_digest, 'hex'),
++                                'result', receipt.result, 'object_version', receipt.object_version);
++    END IF;
++    UPDATE parallax.operation_ticket AS issued SET request_digest = digest
++    WHERE issued.workspace_id = actor.workspace_id AND issued.operation_id = operation;
++    IF EXISTS (
++      SELECT 1 FROM unnest(dependencies) AS dependency(id)
++      WHERE NOT EXISTS (
++        SELECT 1 FROM parallax.operation_receipt AS parent
++        JOIN parallax.operation_ticket AS parent_ticket USING (workspace_id, operation_id)
++        WHERE parent_ticket.recovery_epoch = state.recovery_epoch AND parent.workspace_id = actor.workspace_id AND parent.repo_id = target_repo AND parent.actor_id = actor.principal_id
++          AND parent.operation_id = dependency.id AND parent.result = 'applied' AND parent.expires_at > decision_timestamp
++      )
++    ) THEN
++      RETURN jsonb_build_object('error', 'dependency_pending');
++    END IF;
++
++    IF action = 'register_source' THEN
++      IF expected IS NOT NULL OR payload <> '{}'::jsonb THEN
++        RETURN jsonb_build_object('error', 'invalid_operation');
++      END IF;
++      INSERT INTO parallax.source_lineage (workspace_id, source_id, repo_id, owner_id)
++      VALUES (actor.workspace_id, object_id, target_repo, actor.principal_id)
++      ON CONFLICT (workspace_id, source_id) DO NOTHING;
++      IF NOT FOUND THEN RETURN jsonb_build_object('error', 'source_unavailable'); END IF;
++      next_version := 0;
++      feed_kind := 'access_changed';
++    ELSE
++      IF action <> 'submit' AND publication.publication_id IS NULL THEN
++        RETURN jsonb_build_object('error', 'not_found');
++      END IF;
++      IF publication.deleted_at IS NOT NULL THEN RETURN jsonb_build_object('error', 'not_found'); END IF;
++
++      requested_revision := (payload->>'revision_id')::uuid;
++      IF action = 'submit' THEN
++        requested_source := (payload->>'source_id')::uuid;
++        requested_generation := (payload->>'source_generation')::bigint;
++      ELSE
++        requested_source := publication.source_id;
++      END IF;
++      SELECT * INTO source FROM parallax.source_lineage AS lineage
++      WHERE lineage.workspace_id = actor.workspace_id AND lineage.repo_id = target_repo AND lineage.source_id = requested_source;
++      IF NOT FOUND OR source.deleted_at IS NOT NULL THEN RETURN jsonb_build_object('error', 'source_unavailable'); END IF;
++
++      IF action = 'submit' THEN
++        IF source.owner_id <> actor.principal_id OR requested_generation IS DISTINCT FROM source.generation
++           OR (publication.source_id IS NOT NULL AND publication.source_id <> source.source_id) THEN
++          RETURN jsonb_build_object('error', 'source_unavailable');
++        END IF;
++        IF requested_revision IS NULL OR NOT parallax.check_submission(
++             actor.workspace_id, actor.principal_id, 'parallax:read' = ANY(actor.scopes), object_id, requested_revision, payload) THEN
++          RETURN jsonb_build_object('error', 'invalid_proposal');
++        END IF;
++      ELSIF action <> 'delete' THEN
++        SELECT * INTO revision FROM parallax.publication_revision AS candidate
++        WHERE candidate.workspace_id = actor.workspace_id AND candidate.publication_id = object_id
++          AND candidate.revision_id = requested_revision AND candidate.withdrawn_at IS NULL;
++        IF NOT FOUND THEN RETURN jsonb_build_object('error', 'not_found'); END IF;
++        IF action IN ('approve', 'reject', 'quarantine') AND revision.submitted_by = actor.principal_id THEN
++          RETURN jsonb_build_object('error', 'unauthorised');
++        END IF;
++        IF action = 'approve' THEN
++          IF payload - ARRAY['revision_id', 'grants'] <> '{}'::jsonb
++             OR jsonb_typeof(payload->'grants') IS DISTINCT FROM 'array'
++             OR jsonb_array_length(payload->'grants') NOT BETWEEN 1 AND 256
++             OR EXISTS (SELECT 1 FROM jsonb_array_elements(payload->'grants') AS grant_row
++                        WHERE jsonb_typeof(grant_row) <> 'object'
++                           OR grant_row - ARRAY['field_name', 'principal_id'] <> '{}'::jsonb)
++             OR EXISTS (
++               SELECT 1 FROM jsonb_to_recordset(payload->'grants') AS grant_row(field_name text, principal_id uuid)
++               WHERE NOT coalesce(revision.projection ? grant_row.field_name, false)
++                  OR (grant_row.principal_id IS NOT NULL AND NOT EXISTS (
++                    SELECT 1 FROM public.membership AS member
++                    WHERE member.workspace_id = actor.workspace_id AND member.principal_id = grant_row.principal_id))
++             ) THEN RETURN jsonb_build_object('error', 'invalid_proposal'); END IF;
++        ELSIF action = 'revoke_grant' THEN
++          IF payload - ARRAY['revision_id', 'field_name', 'principal_id'] <> '{}'::jsonb
++             OR nullif(payload->>'field_name', '') IS NULL THEN
++            RETURN jsonb_build_object('error', 'invalid_operation');
++          END IF;
++        ELSIF payload - 'revision_id' <> '{}'::jsonb THEN
++          RETURN jsonb_build_object('error', 'invalid_operation');
++        END IF;
++      ELSIF payload <> '{}'::jsonb THEN
++        RETURN jsonb_build_object('error', 'invalid_operation');
++      END IF;
++
++      IF expected IS DISTINCT FROM publication.version THEN
++        INSERT INTO parallax.operation_conflict
++          (workspace_id, operation_id, repo_id, source_id, actor_id, publication_id, action,
++           expected_version, actual_version, proposal)
++        VALUES (actor.workspace_id, operation, target_repo, source.source_id, actor.principal_id, object_id, action,
++                expected, publication.version, payload);
++        result := 'conflict';
++        next_version := publication.version;
++      ELSE
++        next_version := coalesce(publication.version, 0) + 1;
++        feed_kind := 'publication';
++        IF action = 'submit' THEN
++          IF publication.publication_id IS NULL THEN
++            INSERT INTO parallax.publication (workspace_id, publication_id, repo_id, source_id, publisher_id)
++            VALUES (actor.workspace_id, object_id, target_repo, source.source_id, actor.principal_id);
++          END IF;
++          INSERT INTO parallax.publication_revision
++            (workspace_id, publication_id, revision_id, submitted_by, audience, projection)
++          VALUES (actor.workspace_id, object_id, requested_revision, actor.principal_id, 'team', payload->'projection');
++          INSERT INTO parallax.projection_dependency
++            (workspace_id, publication_id, revision_id, field_name, target_publication_id, target_revision_id, target_field_name)
++          SELECT DISTINCT actor.workspace_id, object_id, requested_revision, link.field_name, link.publication_id,
++                          link.revision_id, link.target_field
++          FROM jsonb_to_recordset(payload->'dependencies') AS link(field_name text, publication_id uuid, revision_id uuid, target_field text);
++        ELSIF action IN ('approve', 'reject', 'quarantine') THEN
++          INSERT INTO parallax.moderation (workspace_id, publication_id, revision_id, submitted_by, reviewer_id, decision)
++          VALUES (actor.workspace_id, object_id, requested_revision, revision.submitted_by, actor.principal_id, action);
++          IF action = 'approve' THEN
++            UPDATE parallax.audience_grant AS existing SET revoked_at = decision_timestamp
++            WHERE existing.workspace_id = actor.workspace_id AND existing.publication_id = object_id
++              AND existing.revision_id = requested_revision AND existing.revoked_at IS NULL
++              AND NOT EXISTS (
++                SELECT 1 FROM jsonb_to_recordset(payload->'grants') AS grant_row(field_name text, principal_id uuid)
++                WHERE existing.field_name = grant_row.field_name AND existing.grantee_id IS NOT DISTINCT FROM grant_row.principal_id
++              );
++            INSERT INTO parallax.audience_grant (workspace_id, publication_id, revision_id, audience, field_name, grantee_id)
++            SELECT DISTINCT actor.workspace_id, object_id, requested_revision, 'team', grant_row.field_name, grant_row.principal_id
++            FROM jsonb_to_recordset(payload->'grants') AS grant_row(field_name text, principal_id uuid)
++            ON CONFLICT (workspace_id, publication_id, revision_id, field_name, grantee_id)
++              DO UPDATE SET revoked_at = NULL WHERE audience_grant.revoked_at IS NOT NULL;
++            UPDATE parallax.publication SET current_revision_id = requested_revision
++            WHERE workspace_id = actor.workspace_id AND publication_id = object_id;
++          END IF;
++        ELSIF action = 'revoke_grant' THEN
++          UPDATE parallax.audience_grant SET revoked_at = decision_timestamp
++          WHERE workspace_id = actor.workspace_id AND publication_id = object_id AND revision_id = requested_revision
++            AND field_name = payload->>'field_name' AND revoked_at IS NULL
++            AND grantee_id IS NOT DISTINCT FROM (payload->>'principal_id')::uuid;
++          IF NOT FOUND THEN RETURN jsonb_build_object('error', 'not_found'); END IF;
++        ELSE
++          feed_kind := 'tombstone';
++          IF action = 'withdraw' THEN
++            UPDATE parallax.publication_revision SET withdrawn_at = decision_timestamp
++            WHERE workspace_id = actor.workspace_id AND publication_id = object_id AND revision_id = requested_revision;
++          ELSE
++            UPDATE parallax.publication SET deleted_at = decision_timestamp
++            WHERE workspace_id = actor.workspace_id AND publication_id = object_id;
++          END IF;
++          INSERT INTO parallax.deletion_generation (workspace_id, publication_id, revision_id, generation, actor_id)
++          VALUES (actor.workspace_id, object_id, requested_revision, next_version, actor.principal_id);
++        END IF;
++        UPDATE parallax.publication SET version = next_version
++        WHERE workspace_id = actor.workspace_id AND publication_id = object_id;
++      END IF;
++    END IF;
++
++    INSERT INTO parallax.operation_receipt (workspace_id, operation_id, actor_id, repo_id, action,
++                                          request_digest, protocol_version, result, object_version, recorded_at, expires_at)
++    VALUES (actor.workspace_id, operation, actor.principal_id, target_repo, action, digest, 1,
++            result, next_version, decision_timestamp, ticket.expires_at);
++    IF result = 'applied' THEN
++      UPDATE parallax.workspace_state SET feed_head = feed_head + 1 WHERE workspace_id = actor.workspace_id
++      RETURNING feed_head INTO next_sequence;
++      INSERT INTO parallax.feed (workspace_id, seq, kind, operation_id, publication_id, revision_id)
++      VALUES (actor.workspace_id, next_sequence, feed_kind, operation,
++              CASE WHEN action <> 'register_source' THEN object_id END, requested_revision);
++    END IF;
++    RETURN jsonb_build_object('operation_id', operation, 'request_digest', encode(digest, 'hex'),
++                              'result', result, 'object_version', next_version);
++  EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range OR unique_violation
++                 OR check_violation OR foreign_key_violation OR invalid_parameter_value THEN
++    RETURN jsonb_build_object('error', 'invalid_operation');
++  END
++  $$;
++
++REVOKE ALL ON FUNCTION parallax.canonical_operation_json(jsonb) FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.check_submission(uuid, uuid, boolean, uuid, uuid, jsonb) FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.issue_operation(bytea, uuid) FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.apply_operation(bytea, jsonb) FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION parallax.issue_operation(bytea, uuid), parallax.apply_operation(bytea, jsonb) TO parallax_request;
++
++-- migrate:down
++DROP FUNCTION parallax.apply_operation(bytea, jsonb);
++DROP FUNCTION parallax.check_submission(uuid, uuid, boolean, uuid, uuid, jsonb);
++DROP FUNCTION parallax.issue_operation(bytea, uuid);
++DROP FUNCTION parallax.canonical_operation_json(jsonb);
++DROP INDEX parallax.operation_receipt_expiry;
++DROP TABLE parallax.operation_conflict, parallax.operation_ticket;
+diff --git b/db/tests/parallax_operations.sql b/db/tests/parallax_operations.sql
+new file mode 100644
+index 0000000..8d73411
+--- /dev/null
++++ b/db/tests/parallax_operations.sql
+@@ -0,0 +1,70 @@
++-- Run after parallax_projection_fixtures.sql in a read-committed transaction.
++\set ON_ERROR_STOP 1
++\set scope_id '02000000-0000-4000-8000-000000000021'
++\set workspace_id '02000000-0000-4000-8000-000000000001'
++\set source_id '03000000-0000-4000-8000-000000000031'
++
++SELECT pg_temp.ok(
++  parallax.canonical_operation_json('{"b":[2.00],"a":1.0}') =
++    '{"a":1,"b":[2]}'::jsonb
++  AND parallax.canonical_operation_json('{"b":[2.00],"a":1.0}')::text =
++    parallax.canonical_operation_json('{"a":1,"b":[2]}')::text,
++  'canonical digest input normalizes object keys and numeric scale');
++
++SET SESSION AUTHORIZATION tandem_web;
++SELECT parallax.issue_operation(sha256('s02-projection-publisher-only'), :'scope_id')->>'operation_id' AS operation_id \gset
++RESET SESSION AUTHORIZATION;
++SELECT jsonb_build_object('operation_id', :'operation_id', 'scope', :'scope_id', 'object_id', :'source_id',
++  'object_type', 'source', 'action', 'register_source', 'expected_version', NULL,
++  'protocol_version', 1, 'depends_on', '[]'::jsonb, 'payload', '{}'::jsonb) AS operation_body \gset
++
++CREATE FUNCTION pg_temp.parallax_fail_feed() RETURNS trigger LANGUAGE plpgsql AS $body$
++BEGIN
++  RAISE EXCEPTION 'forced feed error' USING ERRCODE = 'XX001';
++END
++$body$;
++CREATE TRIGGER parallax_test_feed_failure BEFORE INSERT ON parallax.feed
++FOR EACH ROW EXECUTE FUNCTION pg_temp.parallax_fail_feed();
++
++SET SESSION AUTHORIZATION tandem_web;
++SELECT pg_temp.expect_error(format('SELECT parallax.apply_operation(sha256(%L), %L)',
++  's02-projection-publisher-only', :'operation_body'), 'XX001');
++RESET SESSION AUTHORIZATION;
++
++SELECT pg_temp.ok(
++  NOT EXISTS (SELECT 1 FROM parallax.source_lineage WHERE source_id = :'source_id')
++  AND NOT EXISTS (SELECT 1 FROM parallax.operation_receipt WHERE operation_id = :'operation_id')
++  AND (SELECT feed_head = 1 FROM parallax.workspace_state WHERE workspace_id = :'workspace_id'),
++  'feed failure rolls back the mutation, receipt, and sequence allocation');
++DROP TRIGGER parallax_test_feed_failure ON parallax.feed;
++
++SET SESSION AUTHORIZATION tandem_web;
++SELECT parallax.apply_operation(sha256('s02-projection-publisher-only'), :'operation_body') AS first_receipt \gset
++SELECT pg_temp.ok(
++  :'first_receipt'::jsonb->>'result' = 'applied'
++  AND parallax.apply_operation(sha256('s02-projection-publisher-only'), :'operation_body') = :'first_receipt'::jsonb,
++  'a lost response can be retried without another mutation');
++RESET SESSION AUTHORIZATION;
++SELECT pg_temp.ok(
++  (SELECT count(*) = 1 FROM parallax.feed WHERE operation_id = :'operation_id')
++  AND (SELECT count(*) = 1 FROM parallax.operation_receipt WHERE operation_id = :'operation_id'),
++  'one feed entry and one receipt survive a successful replay');
++
++UPDATE parallax.workspace_state SET recovery_epoch = gen_random_uuid() WHERE workspace_id = :'workspace_id';
++SET SESSION AUTHORIZATION tandem_web;
++SELECT pg_temp.ok(
++  parallax.apply_operation(sha256('s02-projection-publisher-only'), :'operation_body')->>'error' = 'operation_expired',
++  'a new recovery epoch invalidates an old operation ticket');
++SELECT parallax.issue_operation(sha256('s02-projection-publisher-only'), :'scope_id')->>'operation_id' AS new_operation_id \gset
++SELECT pg_temp.ok(
++  parallax.apply_operation(sha256('s02-projection-publisher-only'),
++    :'operation_body'::jsonb || jsonb_build_object('operation_id', :'new_operation_id',
++      'object_id', gen_random_uuid(), 'depends_on', jsonb_build_array(:'operation_id')))->>'error' = 'dependency_pending',
++  'a restored receipt from an old epoch cannot satisfy a fresh dependency');
++RESET SESSION AUTHORIZATION;
++
++SET SESSION AUTHORIZATION tandem_orch;
++SELECT pg_temp.expect_error('SELECT parallax.issue_operation(sha256(''s02-projection-publisher-only''), gen_random_uuid())', '42501');
++RESET SESSION AUTHORIZATION;
++ROLLBACK;
++\echo parallax_operations.sql: all assertions passed
+diff --git a/db/tests/parallax_projection_fixtures.sql b/db/tests/parallax_projection_fixtures.sql
+index 967ea78..cbb6e5a 100644
+--- a/db/tests/parallax_projection_fixtures.sql
++++ b/db/tests/parallax_projection_fixtures.sql
+@@ -105,3 +105,6 @@ WHERE review.workspace_id = '02000000-0000-4000-8000-000000000001'
+ INSERT INTO parallax.feed (workspace_id, seq, kind, publication_id, revision_id)
+ VALUES ('02000000-0000-4000-8000-000000000001', 1, 'publication', '02000000-0000-4000-8000-000000000041',
+         '02000000-0000-4000-8000-000000000051');
++
++UPDATE parallax.workspace_state SET feed_head = 1
++WHERE workspace_id = '02000000-0000-4000-8000-000000000001';
+diff --git a/scripts/test-db.sh b/scripts/test-db.sh
+index 0a1bad3..8610a01 100644
+--- a/scripts/test-db.sh
++++ b/scripts/test-db.sh
+@@ -31,6 +31,8 @@ echo "migrations: up/down/up ok ($n files)"
+   cat db/tests/phase2.sql db/tests/genesis.sql db/tests/merge_queue.sql db/tests/upstream.sql db/tests/parallax_publication.sql
+   printf 'BEGIN ISOLATION LEVEL REPEATABLE READ;\n'
+   cat db/tests/parallax_projection_fixtures.sql db/tests/parallax_projections.sql
++  printf 'BEGIN;\n'
++  cat db/tests/parallax_projection_fixtures.sql db/tests/parallax_operations.sql
+ } | docker exec -i "$PG" psql -U owner -d tandem -X -q 2>&1 \
+   | sed 's/^psql:<stdin>:[0-9]*: //; s/^NOTICE:  /  /'
+ bash db/tests/lease_race.sh
