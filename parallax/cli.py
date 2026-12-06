@@ -675,5 +675,21 @@ def serve_control(
     serve(Path(ctx.find_root().obj), store_root(), port)
 
 
+@app.command("convert-experimental-store")
+def convert_experimental_store(
+    source: Annotated[Path, typer.Option(help="Preserved experimental v6/v7 store")],
+    destination: Annotated[Path, typer.Option(help="New store in a private existing parent")],
+    yes: Annotated[bool, typer.Option("--yes", help="Confirm copy-only conversion")] = False,
+) -> None:
+    """Copy a known experimental store into contract v9; never switch apps or overwrite."""
+    from parallax.store.convert import convert
+
+    if not yes:
+        raise typer.BadParameter(
+            "review the source/destination and pass --yes; stop old clients first"
+        )
+    typer.echo(json.dumps(convert(source, destination), sort_keys=True))
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
