@@ -11,7 +11,7 @@ from parallax.contracts.store import ConflictError
 from parallax.store.sqlite import SqliteLedgerStore
 from parallax.sync import credentials
 from parallax.sync.outbox import Outbox
-from parallax.sync.transport import Receipt, SyncReadError, Ticket
+from parallax.sync.transport import Receipt, Scalar, SyncReadError, Ticket
 
 
 class Tandem:
@@ -53,7 +53,7 @@ def test_outbox_retries_exact_ticket_and_never_submits_before_registration(tmp_p
         assert outbox.operation(operation)["state"] == "applied"
         with ledger.read_connection() as db:
             assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 0
-        fields = {"conclusion": "Updated"}
+        fields: dict[str, Scalar] = {"conclusion": "Updated"}
         conflict = outbox.publish("repo", "card", "revision-two", fields, version=0)
         outbox.flush()
         assert outbox.operation(conflict)["result"] == "conflict"

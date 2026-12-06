@@ -17,11 +17,11 @@ from urllib.request import urlopen
 from uuid import uuid4
 
 import pytest
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from parallax.cli import app
 from parallax.sync import auth
-from parallax.sync.transport import RebuildRequired, SyncReadError, TandemTransport
+from parallax.sync.transport import RebuildRequired, Receipt, SyncReadError, TandemTransport
 from tests.parallax.unit.cards.conftest import Cards
 from tests.parallax.unit.cards.conftest import cards as cards
 
@@ -71,7 +71,7 @@ def test_cli_withdrawal_deletion_and_restore(
     def sql(statement: str, database: str = target) -> str:
         return _run([str(psql), "-d", database, "-XAtq", "-v", "ON_ERROR_STOP=1"], statement)
 
-    def cli(*args: str, text: str | None = None, code: int = 0):
+    def cli(*args: str, text: str | None = None, code: int = 0) -> Result:
         result = CliRunner().invoke(app, ["--cwd", str(git_path), "sync", *args], input=text)
         assert result.exit_code == code, (result.output, result.exception)
         return result
@@ -143,7 +143,7 @@ def test_cli_withdrawal_deletion_and_restore(
     original_apply = TandemTransport.apply
     submitted: list[dict[str, object]] = []
 
-    def lose_response(client: TandemTransport, request: dict[str, object]):
+    def lose_response(client: TandemTransport, request: dict[str, object]) -> Receipt:
         receipt = original_apply(client, request)
         if request["action"] == "submit":
             assert receipt.result == "applied"
@@ -267,6 +267,14 @@ def test_cli_withdrawal_deletion_and_restore(
 
     monkeypatch.setenv("PARALLAX_HOME", str(reader_home))
     assert source_pub not in projections()
+    assert PUBLICATION in projections()
+    with monkeypatch.context() as context:
+
+        def unavailable_read(*args: object) -> None:
+            raise SyncReadError("simulated offline validation")
+
+        context.setattr(TandemTransport, "pull", unavailable_read)
+        assert not cli("pull", code=2).stdout
     assert PUBLICATION in projections()
     pre_restore = TandemTransport(origin, ALICE).snapshot().watermark
     # The test endpoint is isolated. Allow its idle HTTP pool to disconnect
