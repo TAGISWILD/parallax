@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 through S05 implemented. |
+| **Status** | D9–D12 approved. S01 through S06 implemented. |
 
 ## Goal
 
@@ -50,6 +50,8 @@ GET  /publications/{id}        → current viewer projection (fresh authorisatio
 GET  /publications             → { projections[], total, access_generation }
 GET  /search?q=…               → grants applied before matching, snippets, ranking, counts
 GET  /export                   → downloadable JSON page of current viewer projections
+GET  /claims?repo_id=…         → active advisory claims and server time
+PUT  /claims                   → create or renew a session/task advisory claim
 WS   /wake                     → opaque wake-ups only (no content)
 ```
 
@@ -149,12 +151,18 @@ The [S05 Tandem patch](../patches/P6-S05-tandem-pull-snapshot-rebuild.patch) add
 
 Run `tests/parallax/acceptance/test_c_sync_rebuild.py` against a disposable migrated Tandem stack. Set `TANDEM_S05_TEST_WEB_ORIGIN`, `TANDEM_S05_TEST_DATABASE_URL`, `TANDEM_S05_TEST_PSQL`, and `TANDEM_S05_TEST_TANDEM_SOURCE` to its web origin, fixture-owner database URL, `psql` executable, and Tandem checkout respectively.
 
-### S06 · Live wake-ups and advisory claims  [ ]
+### S06 · Live wake-ups and advisory claims  [x]
 
 - WebSocket wake-ups are opaque, scoped to authorised subscriptions, and only trigger a pull. Delayed entries are reauthorised at delivery.
 - Add the dedicated upgrade path in the event gateway. Keep publication fields out of Tandem's general event envelopes and Redis fan-out. Recheck current workspace membership and publication read permission before sending each wake-up.
 - Advisory claims: session/task, repository scope, claim generation, server expiry. Expiry removes presence only, never history or edit rights.
 - Measure visibility latency: at least 95% of online claim updates visible within 5 seconds under the declared workload (v5 Stage C).
+
+The [S06 Tandem patch](../patches/P6-S06-tandem-wake-and-advisory-claims.patch) adds the dedicated bearer-authenticated socket and repository claim endpoints. Both initial connection and reconnect produce an opaque `wake`. The gateway samples the dedicated committed Tandem outbox stream and active presence every 500 ms, with current authorization on each delivery. Clients pull the durable publication feed and current claims over HTTP. The main event and Redis dispatchers drop Parallax wake records before fan-out.
+
+#### Online claim visibility
+
+Local Windows test with PostgreSQL 16.16, one Tandem web process, and two independent event gateway processes without Redis. Four online observers watched two active sessions in one workspace and repository. The test made 40 alternating updates at 1.92 updates/s and measured from the start of each HTTP write until each observer received its wake and fetched the new generation. All **160 of 160** observations completed within 5 seconds. **p95 was 593 ms** and the maximum was **682 ms**. The test also verified publication wakes, repository and workspace isolation, revocation before delivery, and expiry without deleting the claim record. This run connected directly to the gateways. Hosted ingress and latency remain part of the phase gate.
 
 ### S07 · Withdrawal, deletion and restore  [ ]
 
