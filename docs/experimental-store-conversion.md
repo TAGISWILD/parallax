@@ -66,9 +66,13 @@ historical fixture files, not the converter's reference builder.
    refusal of an existing empty destination (macOS `renamex_np`, Linux libc
    `renameat2`, Windows `rename`). Unsupported platforms refuse. This is atomic
    visibility, not a claim of power-loss durability on every filesystem.
-   Failed staging is retained with `.conversion-incomplete`; normal opening
-   refuses that marker. It can contain original private recovery payloads from
-   the snapshot. Never use it as a store or share it.
+   Handled failures remove only the fresh staging directory created by that
+   invocation, including a failure before sanitisation. The source and destination
+   are never removed. A kill/power loss or cleanup failure can leave staging with
+   `.conversion-incomplete`; normal opening refuses that marker. Such remnants can
+   hold original private payloads: never share them. Keep writers stopped, verify
+   the failed attempt's exact sibling directory and marker, then remove only that
+   generated staging directory. Never delete the original store to clean a retry.
 9. `conversion.json` reports version, identity, original table counts, sanitised
    tool-row count and `clients_switched=false`, without transcript content. Inspect
    the destination with the current runtime before scheduling cutover. Successful

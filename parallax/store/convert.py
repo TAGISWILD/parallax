@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import sys
@@ -389,8 +390,8 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
         with manifest.open("rb") as manifest_stream:
             os.fsync(manifest_stream.fileno())
         marker.unlink()
-        # Publication is all-or-nothing. Failed staging remains private and is
-        # intentionally retained for diagnosis; it is never a client store.
+        # Publication is all-or-nothing; handled failures remove our temporary
+        # private snapshot so raw pre-sanitisation data is not duplicated.
         _publish(staging, destination)
         return report
     finally:
@@ -398,7 +399,7 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
             target.close()
         original.close()
         if staging is not None and staging.exists():
-            # Keep failed staging unopenable even if final publication failed.
-            failed_marker = staging / INCOMPLETE
-            failed_marker.write_text("Incomplete or unpublished conversion; do not use.\n")
-            failed_marker.chmod(0o600)
+            # Only the fresh directory created by this invocation is removed.
+            # Never remove the original store or a published destination.
+            _private(staging, directory=True)
+            shutil.rmtree(staging)

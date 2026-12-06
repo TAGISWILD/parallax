@@ -247,9 +247,7 @@ def test_failed_conversion_is_unpublished_and_staging_refused(
     assert not (tmp_path / "new").exists()
     if failure != "write":
         assert (source / "ledger.db").read_bytes() == original
-    for staging in tmp_path.glob(".parallax-conversion-*"):
-        with pytest.raises(IncompatibleStoreError, match="incomplete"):
-            SqliteLedgerStore(staging)
+    assert not list(tmp_path.glob(".parallax-conversion-*"))
 
 
 @pytest.mark.parametrize(
@@ -320,3 +318,28 @@ def test_current_version_nine_not_accepted_as_experimental(tmp_path: Path) -> No
         pass
     with pytest.raises(ValueError, match="known experimental"):
         converter.convert(source, tmp_path / "new")
+
+
+def test_failure_before_sanitisation_removes_raw_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, _ = historical(tmp_path)
+    original = (source / "ledger.db").read_bytes()
+
+    def fail(*args: Any) -> None:
+        raise ValueError("simulated failure before sanitisation")
+
+    monkeypatch.setattr(converter, "_rebuild_understanding", fail)
+    with pytest.raises(ValueError, match="before sanitisation"):
+        converter.convert(source, tmp_path / "new")
+    assert not list(tmp_path.glob(".parallax-conversion-*"))
+    assert not (tmp_path / "new").exists()
+    assert (source / "ledger.db").read_bytes() == original
+
+
+def test_interrupted_staging_is_not_openable(tmp_path: Path) -> None:
+    staging = tmp_path / ".parallax-conversion-interrupted"
+    staging.mkdir(mode=0o700)
+    private_file(staging / converter.INCOMPLETE, b"interrupted snapshot")
+    with pytest.raises(IncompatibleStoreError, match="incomplete"):
+        SqliteLedgerStore(staging)
