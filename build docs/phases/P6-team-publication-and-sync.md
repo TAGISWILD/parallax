@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 implementation recorded as a Tandem patch. |
+| **Status** | D9–D12 approved. S01 and S02 implemented in Tandem patches. |
 
 ## Goal
 
@@ -46,7 +46,9 @@ POST /ops                      wire operation fields + payload → Receipt
 GET  /feed?cursor=…&limit=…    → { entries: [projection | tombstone], cursor, access_generation }
 GET  /snapshot                 → { projections[], watermark, access_generation }
 GET  /publications/{id}        → current viewer projection (fresh authorisation)
+GET  /publications             → { projections[], total, access_generation }
 GET  /search?q=…               → grants applied before matching, snippets, ranking, counts
+GET  /export                   → downloadable JSON page of current viewer projections
 WS   /wake                     → opaque wake-ups only (no content)
 ```
 
@@ -95,11 +97,13 @@ The local role definitions are in `db/dev-init/10-roles.sh` and `docker-compose.
 
 The [S01 Tandem patch](../patches/P6-S01-tandem-publication.patch) contains the migration, database tests, and CLI scope allowlist. Apply it from the root of `tandem-core`. The schema uses routine-only request and worker grants, denies MCP direct table access, and provides a separate audited maintenance hold. S02 adds projection serving.
 
-### S02 · Viewer-specific projections  [ ]
+### S02 · Viewer-specific projections  [x]
 
 - Every read returns the server's current projection for the viewer, with publication revision and access generation.
 - Grants are applied **before** matching, snippets, ranking, counts and export. References and derived output get the same treatment; an inaccessible reference reveals no label or existence beyond policy.
 - **Tests:** `C · Private evidence behind a public conclusion`; `C · Field-only revocation before cursor catch-up` (direct read, MCP, list, title-only search, snippets, counts, export, delayed events).
+
+The [S02 Tandem patch](../patches/P6-S02-tandem-viewer-projections.patch) adds one database read policy shared by HTTP and MCP, with an explicit current revision, a digest of the reviewed fields and dependencies, and an access generation read from the same database snapshot. List, search and export page through authorised projections. Delayed reads resolve a retained publication ID against current grants. S05 and S06 wire durable pull and wake-up delivery.
 
 ### S03 · Mutations, receipts and replay  [ ]
 
@@ -165,7 +169,8 @@ Automatic team reuse and team-level applicability enforcement (Stage D); globall
 
 <!-- Each PR appends one or two lines here. -->
 
-- S01 was validated on PostgreSQL 16 against the Tandem source snapshot identified above. Apply the Tandem patch to the tracked server checkout before stacking S02. Verify the hosted role bindings during deployment and run the full access matrix in S09.
+- S01 and S02 were validated on PostgreSQL 16 against the Tandem source snapshot identified above. Apply the patches in order to the tracked server checkout. Verify the hosted role bindings during deployment and run the full access matrix in S09.
+- S02 builds on S01. S03 writers must store flat projection fields and exact revision-field dependencies before recording approval, select the current revision explicitly, and acquire the workspace feed-head lock before changing visibility rows.
 
 ## Kickoff prompt (first session of P6, run inside tandem-core)
 
