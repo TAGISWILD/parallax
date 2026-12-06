@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 through S03 implemented in Tandem patches. |
+| **Status** | D9–D12 approved. S01 through S04 implemented in Tandem patches. |
 
 ## Goal
 
@@ -115,11 +115,28 @@ The [S02 Tandem patch](../patches/P6-S02-tandem-viewer-projections.patch) adds o
 
 The [S03 Tandem patch](../patches/P6-S03-tandem-mutations-and-replay.patch) adds seven-day operation tickets bound to the actor, repository, and recovery epoch. It implements source registration, submission, moderation, grant revocation, withdrawal, and publication deletion with metadata-only receipts. Version conflicts preserve the proposal separately. Applied mutations allocate feed positions while holding the workspace feed-head lock. S04 verifies commit ordering and throughput. S07 implements source deletion, physical purge, and scheduled retention cleanup.
 
-### S04 · Commit-safe feed  [ ]
+### S04 · Commit-safe feed  [x]
 
 - Pilot protocol (D11): every feed-producing transaction takes a transaction-held workspace feed lock, allocates the next sequence and writes the entry under it. Measure the throughput ceiling and record it.
 - A cursor must never pass a lower sequence that commits later; a bare sequence allocation is not enough (v5 §8).
 - **Tests:** `C · Opposite commit order and dependent operations`.
+
+The [S04 Tandem patch](../patches/P6-S04-tandem-commit-safe-feed.patch) enforces a transaction-local reservation for each feed position and rejects an advance without its entry at commit. The private `parallax.feed_window` routine reads the head and ordered positions from one database snapshot. S05 owns public cursor validation and viewer-specific delivery.
+
+#### Workspace throughput
+
+Local PostgreSQL 16.16 on Windows, Intel Core Ultra 7 155H, with `fsync` and `synchronous_commit` enabled. Two runs of 800 distinct two-field submissions per writer count used one workspace, one repo, and the `tandem_web` login. Tickets and connections were prepared ahead of time. The timed workload included database authentication, mutation, receipt, and feed commit. HTTP and ticket issuance were outside the timed workload. All 9,600 timed submissions committed, and each run verified matching durable receipt and feed counts.
+
+| Concurrent writers | Committed submissions per second | p95 database round trip (ms) |
+|---:|---:|---:|
+| 1 | 88–111 | 13.00–15.40 |
+| 2 | 141–142 | 19.40–19.91 |
+| 4 | 134–148 | 36.53–42.48 |
+| 8 | 152–213 | 53.38–87.36 |
+| 16 | 120–135 | 158.85–194.02 |
+| 32 | 135–150 | 286.94–323.57 |
+
+The best observed rate was **213 committed submissions/s** at eight concurrent writers. Higher concurrency increased tail latency without increasing the measured rate. Hosted capacity still needs a staging measurement.
 
 ### S05 · Pull, snapshot and rebuild  [ ]
 

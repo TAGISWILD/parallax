@@ -1,0 +1,529 @@
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 988dba0..0de1a22 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -6,7 +6,9 @@
+     "dev": "next dev",
+     "build": "next build",
+     "start": "next start",
+-    "typecheck": "tsc --noEmit"
++    "typecheck": "tsc --noEmit",
++    "test:parallax-feed": "node --test test/parallax-feed.test.ts",
++    "bench:parallax-feed": "node test/parallax-feed-bench.ts"
+   },
+   "dependencies": {
+     "@simplewebauthn/browser": "14.0.0",
+diff --git b/apps/web/test/parallax-feed-bench.ts b/apps/web/test/parallax-feed-bench.ts
+new file mode 100644
+index 0000000..8361828
+--- /dev/null
++++ b/apps/web/test/parallax-feed-bench.ts
+@@ -0,0 +1,73 @@
++// Run with the same disposable database URLs as parallax-feed.test.ts.
++import assert from "node:assert/strict";
++import { randomUUID } from "node:crypto";
++import { apply, connect, expectApplied, sourceOperation, ticket, window, workspace, type Db, type Operation } from "./parallax-feed-fixture.ts";
++
++const repetitions = 2;
++const samples = 800;
++const concurrencies = [1, 2, 4, 8, 16, 32];
++const clients: Db[] = [];
++try {
++  const owner = await connect("owner");
++  clients.push(owner);
++  const web = await connect("web");
++  clients.push(web);
++  const { rows: [settings] } = await owner.query(
++    "SELECT version(), current_setting('fsync') AS fsync, current_setting('synchronous_commit') AS synchronous_commit",
++  );
++  console.log(JSON.stringify({ workload: "distinct two-field publication submissions", samples, repetitions, ...settings }));
++  for (const concurrency of concurrencies) {
++    const workers: Db[] = [];
++    for (let index = 0; index < concurrency; index++) {
++      const worker = await connect("web");
++      clients.push(worker);
++      workers.push(worker);
++    }
++    for (let run = 1; run <= repetitions; run++) {
++      const scope = await workspace(owner);
++      const source = await sourceOperation(web, scope);
++      expectApplied(await apply(web, scope, source));
++      const requests: Operation[] = [];
++      for (let index = 0; index < samples + concurrency; index++) {
++        requests.push({
++          operation_id: await ticket(web, scope), scope: scope.repo, object_id: randomUUID(),
++          object_type: "publication", action: "submit", expected_version: null, protocol_version: 1,
++          depends_on: [],
++          payload: {
++            source_id: source.object_id, source_generation: 0, revision_id: randomUUID(), preview_confirmed: true,
++            projection: { title: "Feed benchmark", conclusion: "A reviewable result." }, dependencies: [],
++          },
++        });
++      }
++      const warm = requests.splice(0, concurrency);
++      await Promise.all(workers.map(async (worker, index) => expectApplied(await apply(worker, scope, warm[index]))));
++
++      const durations: number[] = [];
++      const start = performance.now();
++      await Promise.all(workers.map(async (worker, index) => {
++        for (let position = index; position < requests.length; position += concurrency) {
++          const began = performance.now();
++          expectApplied(await apply(worker, scope, requests[position]));
++          durations.push(performance.now() - began);
++        }
++      }));
++      const seconds = (performance.now() - start) / 1000;
++      durations.sort((left, right) => left - right);
++      const expected = 1 + concurrency + samples;
++      assert.equal((await window(owner, scope, "0", 1)).head, String(expected));
++      const { rows: [counts] } = await owner.query(
++        `SELECT (SELECT count(*) FROM parallax.operation_receipt WHERE workspace_id = $1)::int AS receipts,
++                (SELECT count(*) FROM parallax.feed WHERE workspace_id = $1)::int AS feed`, [scope.id],
++      );
++      assert.deepEqual(counts, { receipts: expected, feed: expected });
++      console.log(JSON.stringify({
++        concurrency, run, operationsPerSecond: Math.round(samples / seconds),
++        p95Milliseconds: Number(durations[Math.ceil(samples * 0.95) - 1].toFixed(2)),
++      }));
++    }
++    await Promise.all(workers.map((worker) => worker.end()));
++    clients.splice(clients.length - workers.length, workers.length);
++  }
++} finally {
++  await Promise.all(clients.map((client) => client.end()));
++}
+diff --git b/apps/web/test/parallax-feed-fixture.ts b/apps/web/test/parallax-feed-fixture.ts
+new file mode 100644
+index 0000000..b5fca6c
+--- /dev/null
++++ b/apps/web/test/parallax-feed-fixture.ts
+@@ -0,0 +1,91 @@
++import assert from "node:assert/strict";
++import { randomBytes, randomUUID } from "node:crypto";
++import pg from "pg";
++
++export type Db = InstanceType<typeof pg.Client>;
++export type Workspace = { id: string; repo: string; token: string };
++export type Receipt = {
++  operation_id: string;
++  request_digest: string;
++  result: "applied" | "conflict";
++  object_version: number | null;
++};
++export type OperationResult = Receipt | { error: string };
++export type Operation = {
++  operation_id: string;
++  scope: string;
++  object_id: string;
++  object_type: "source" | "publication";
++  action: "register_source" | "submit";
++  expected_version: null;
++  protocol_version: 1;
++  depends_on: string[];
++  payload: Record<string, unknown>;
++};
++
++export async function connect(role: "owner" | "web"): Promise<Db> {
++  const url = role === "owner" ? process.env.PARALLAX_TEST_DATABASE_URL : process.env.PARALLAX_TEST_WEB_DATABASE_URL;
++  assert.ok(url, "Set both PARALLAX_TEST database URLs to a disposable migrated database.");
++  const client = new pg.Client({ connectionString: url, statement_timeout: 15_000 });
++  await client.connect();
++  try {
++    const { rows: [identity] } = await client.query("SELECT current_user AS name");
++    if (role === "web") assert.equal(identity.name, "tandem_web");
++    else assert.notEqual(identity.name, "tandem_web");
++    return client;
++  } catch (error) {
++    await client.end();
++    throw error;
++  }
++}
++
++export async function workspace(owner: Db): Promise<Workspace> {
++  const id = randomUUID(), repo = randomUUID(), actor = randomUUID(), token = randomBytes(32).toString("hex");
++  await owner.query("INSERT INTO workspace (id, slug, name) VALUES ($1, $2, 'Feed fixture')", [id, "p6-feed-" + id]);
++  await owner.query("INSERT INTO repo (id, workspace_id, name) VALUES ($1, $2, 'core')", [repo, id]);
++  await owner.query("INSERT INTO principal (id, kind, display_name) VALUES ($1, 'human', 'Feed fixture')", [actor]);
++  await owner.query("INSERT INTO membership (workspace_id, principal_id, role) VALUES ($1, $2, 'maintainer')", [id, actor]);
++  await owner.query(
++    `INSERT INTO api_token (workspace_id, principal_id, kind, hash, scopes, last_used_at)
++     VALUES ($1, $2, 'cli_session', sha256(convert_to($3, 'UTF8')), '{parallax:publish}', now())`,
++    [id, actor, token],
++  );
++  return { id, repo, token };
++}
++
++export async function ticket(web: Db, scope: Workspace): Promise<string> {
++  const { rows: [row] } = await web.query(
++    "SELECT parallax.issue_operation(sha256(convert_to($1, 'UTF8')), $2) AS value", [scope.token, scope.repo],
++  );
++  assert.equal(typeof row.value.operation_id, "string", JSON.stringify(row.value));
++  return row.value.operation_id;
++}
++
++export async function sourceOperation(web: Db, scope: Workspace, dependsOn: string[] = []): Promise<Operation> {
++  return {
++    operation_id: await ticket(web, scope), scope: scope.repo, object_id: randomUUID(),
++    object_type: "source", action: "register_source", expected_version: null, protocol_version: 1,
++    depends_on: dependsOn, payload: {},
++  };
++}
++
++export async function apply(web: Db, scope: Workspace, body: Operation): Promise<OperationResult> {
++  const { rows: [row] } = await web.query(
++    "SELECT parallax.apply_operation(sha256(convert_to($1, 'UTF8')), $2) AS value", [scope.token, body],
++  );
++  return row.value;
++}
++
++export function expectApplied(result: OperationResult): asserts result is Receipt {
++  assert.ok("result" in result && result.result === "applied", JSON.stringify(result));
++}
++
++export async function window(owner: Db, scope: Workspace, after = "0", limit = 100) {
++  const result = await owner.query<{
++    head: string;
++    scanned_through: string;
++    entries: { seq: string; kind: string; publication_id: string | null; revision_id: string | null }[];
++  }>("SELECT * FROM parallax.feed_window($1, $2, $3)", [scope.id, after, limit]);
++  assert.equal(result.rowCount, 1);
++  return result.rows[0];
++}
+diff --git b/apps/web/test/parallax-feed.test.ts b/apps/web/test/parallax-feed.test.ts
+new file mode 100644
+index 0000000..edd7920
+--- /dev/null
++++ b/apps/web/test/parallax-feed.test.ts
+@@ -0,0 +1,160 @@
++// Run on a disposable migrated database with the owner and real tandem_web logins.
++import assert from "node:assert/strict";
++import { test, type TestContext } from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { apply, connect, expectApplied, sourceOperation, window, workspace, type Db } from "./parallax-feed-fixture.ts";
++
++async function connections(t: TestContext) {
++  const channels: Db[] = [];
++  t.after(async () => { await Promise.all(channels.map((channel) => channel.end())); });
++  const open = async (role: "owner" | "web") => {
++    const channel = await connect(role);
++    channels.push(channel);
++    return channel;
++  };
++  const owner = await open("owner");
++  const first = await open("web"), next = await open("web");
++  const [{ rows: [firstBackend] }, { rows: [nextBackend] }] = await Promise.all([
++    first.query<{ pid: number }>("SELECT pg_backend_pid() AS pid"),
++    next.query<{ pid: number }>("SELECT pg_backend_pid() AS pid"),
++  ]);
++  return { owner, reader: await open("owner"), first, next, firstPid: firstBackend.pid,
++    nextPid: nextBackend.pid, other: await open("web") };
++}
++
++async function expectBlocked(owner: Db, waiter: number, holder: number) {
++  const until = performance.now() + 5_000;
++  while (performance.now() < until) {
++    const { rows: [row] } = await owner.query("SELECT $1 = ANY(pg_blocking_pids($2)) AS blocked", [
++      holder, waiter,
++    ]);
++    if (row.blocked) return;
++    await delay(15);
++  }
++  assert.fail("The later operation never waited for the first workspace writer.");
++}
++
++test("a later commit cannot overtake the earlier feed position or its dependency", { timeout: 25_000 }, async (t) => {
++  const { owner, reader, first, next, firstPid, nextPid, other } = await connections(t);
++  const alpha = await workspace(owner), beta = await workspace(owner);
++  const initial = await sourceOperation(first, alpha);
++  const dependent = await sourceOperation(next, alpha, [initial.operation_id]);
++  const contender = await sourceOperation(next, alpha);
++  const independent = await sourceOperation(other, beta);
++
++  assert.deepEqual(await apply(next, alpha, dependent), { error: "dependency_pending" });
++  assert.deepEqual(await window(owner, alpha), { head: "0", scanned_through: "0", entries: [] });
++  await first.query("BEGIN");
++  const receipt = await apply(first, alpha, initial);
++  expectApplied(receipt);
++  const later = apply(next, alpha, contender);
++  void later.catch(() => {});
++  await expectBlocked(owner, nextPid, firstPid);
++
++  await reader.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
++  const old = await window(reader, alpha, "0", 1);
++  assert.deepEqual(old, { head: "0", scanned_through: "0", entries: [] });
++  expectApplied(await apply(other, beta, independent));
++  assert.equal((await window(owner, beta)).head, "1");
++  assert.equal((await window(owner, alpha)).head, "0");
++
++  await first.query("COMMIT");
++  expectApplied(await later);
++  expectApplied(await apply(next, alpha, dependent));
++  assert.deepEqual(await window(reader, alpha), old);
++  await reader.query("COMMIT");
++  const page1 = await window(reader, alpha, old.scanned_through, 1);
++  assert.equal(page1.head, "3");
++  assert.deepEqual(page1.entries.map((entry) => entry.seq), ["1"]);
++  const page2 = await window(reader, alpha, page1.scanned_through, 1);
++  assert.equal(page2.scanned_through, "2");
++  assert.deepEqual(page2.entries.map((entry) => entry.seq), ["2"]);
++  const page3 = await window(reader, alpha, page2.scanned_through, 1);
++  assert.equal(page3.scanned_through, "3");
++  assert.deepEqual(page3.entries.map((entry) => entry.seq), ["3"]);
++  assert.deepEqual((await window(reader, alpha, page3.scanned_through)).entries, []);
++  assert.deepEqual(await apply(next, alpha, initial), receipt);
++  const { rows } = await owner.query(
++    `SELECT feed.seq, feed.operation_id FROM parallax.feed AS feed
++     JOIN parallax.operation_receipt AS receipt USING (workspace_id, operation_id)
++     WHERE feed.workspace_id = $1 ORDER BY feed.seq`,
++    [alpha.id],
++  );
++  assert.deepEqual(rows, [
++    { seq: "1", operation_id: initial.operation_id },
++    { seq: "2", operation_id: contender.operation_id },
++    { seq: "3", operation_id: dependent.operation_id },
++  ]);
++});
++
++test("rollback releases its position without leaving a receipt or satisfying a dependency", { timeout: 25_000 }, async (t) => {
++  const { owner, first, next, firstPid, nextPid } = await connections(t);
++  const scope = await workspace(owner);
++  const abandoned = await sourceOperation(first, scope);
++  const dependent = await sourceOperation(next, scope, [abandoned.operation_id]);
++  const replacement = await sourceOperation(next, scope);
++  await first.query("BEGIN");
++  expectApplied(await apply(first, scope, abandoned));
++  const later = apply(next, scope, dependent);
++  void later.catch(() => {});
++  await expectBlocked(owner, nextPid, firstPid);
++  await first.query("ROLLBACK");
++  assert.deepEqual(await later, { error: "dependency_pending" });
++  assert.equal((await window(owner, scope)).head, "0");
++  expectApplied(await apply(next, scope, replacement));
++  const { rows } = await owner.query(
++    `SELECT source_id FROM parallax.source_lineage WHERE workspace_id = $1`, [scope.id],
++  );
++  assert.deepEqual(rows, [{ source_id: replacement.object_id }]);
++  const receipts = await owner.query(
++    "SELECT operation_id FROM parallax.operation_receipt WHERE workspace_id = $1", [scope.id],
++  );
++  assert.deepEqual(receipts.rows, [{ operation_id: replacement.operation_id }]);
++  assert.deepEqual((await window(owner, scope)).entries.map((entry) => entry.seq), ["1"]);
++});
++
++test("concurrent exact replay yields one durable receipt and feed entry", { timeout: 25_000 }, async (t) => {
++  const { owner, first, next, firstPid, nextPid } = await connections(t);
++  const scope = await workspace(owner);
++  const operation = await sourceOperation(first, scope);
++  await first.query("BEGIN");
++  const before = await apply(first, scope, operation);
++  expectApplied(before);
++  const replay = apply(next, scope, operation);
++  void replay.catch(() => {});
++  await expectBlocked(owner, nextPid, firstPid);
++  await first.query("COMMIT");
++  assert.deepEqual(await replay, before);
++  const { rows } = await owner.query(
++    "SELECT operation_id FROM parallax.operation_receipt WHERE workspace_id = $1", [scope.id],
++  );
++  assert.deepEqual(rows, [{ operation_id: operation.operation_id }]);
++  assert.deepEqual((await window(owner, scope)).entries.map((entry) => entry.seq), ["1"]);
++});
++
++test("feed guards reject skipped positions, orphan head updates, and backfilling old positions", async (t) => {
++  const { owner, first } = await connections(t);
++  const scope = await workspace(owner);
++  const operation = await sourceOperation(first, scope);
++  await assert.rejects(
++    owner.query("UPDATE parallax.workspace_state SET feed_head = 2 WHERE workspace_id = $1", [scope.id]),
++    { code: "23514", message: "feed head must advance by one" },
++  );
++  await assert.rejects(
++    owner.query("UPDATE parallax.workspace_state SET feed_head = 1 WHERE workspace_id = $1", [scope.id]),
++    { code: "23514", message: "feed position cannot commit without its entry" },
++  );
++  await assert.rejects(
++    owner.query("INSERT INTO parallax.feed (workspace_id, seq, kind) VALUES ($1, 1, 'access_changed')", [scope.id]),
++    { code: "23514" },
++  );
++  assert.equal((await window(owner, scope)).head, "0");
++  expectApplied(await apply(first, scope, operation));
++  // Retention can remove the old row, but cannot make its position writable again.
++  await owner.query("DELETE FROM parallax.feed WHERE workspace_id = $1", [scope.id]);
++  await assert.rejects(
++    owner.query("INSERT INTO parallax.feed (workspace_id, seq, kind) VALUES ($1, 1, 'access_changed')", [scope.id]),
++    { code: "23514" },
++  );
++  await assert.rejects(first.query("SELECT * FROM parallax.feed_window($1, 0, 1)", [scope.id]), { code: "42501" });
++});
+diff --git a/db/README.md b/db/README.md
+index a2b731d..6ad8cc6 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -143,6 +143,36 @@ API. Suppression is transactional. Source deletion, physical purge, and
+ scheduled retention cleanup are covered by S07.
+
+
++### Commit-safe publication feed
++
++The workspace state row serializes feed writers. Allocate the next position
++while holding that row lock, then insert the entry in the same transaction.
++Database triggers reject gaps, inserts without a reservation in the current
++transaction, and reservations without an entry at commit. A rollback frees
++the position for reuse. The mutation and receipt commit with the entry.
++
++The private `parallax.feed_window(workspace, after, limit)` helper reads the
++committed head and an ordered page from one database snapshot. It advances
++`scanned_through` only over rows returned by the scan. Public pull must validate
++the cursor's workspace, epoch, retention and access generation, and reproject
++entries for the current viewer before delivery. Use a single repeatable-read
++transaction for scanning and projection. The page's JSON sequence positions
++are strings to preserve bigint precision.
++
++On a disposable migrated database, set `PARALLAX_TEST_DATABASE_URL` to the
++fixture owner connection and `PARALLAX_TEST_WEB_DATABASE_URL` to the
++`tandem_web` login connection. Run these from `apps/web`:
++
++```sh
++pnpm test:parallax-feed
++pnpm bench:parallax-feed
++```
++
++The tests use independent sessions and PostgreSQL's wait graph to verify
++writer ordering. The benchmark excludes ticket issuance and HTTP and reports
++committed submissions per second and p95 database round-trip latency.
++
++
+ ## Reading the outbox
+
+ `seq` is assigned before commit, so under concurrency a lower `seq` can commit after a higher one. A `WHERE seq > $last` cursor would skip it permanently. Cursor on `(tx, seq)` instead, using `tandem_events_since(last_tx, last_seq, limit)`. It returns only events below the current snapshot's xmin, a prefix that can no longer change. Within one stream, order by `stream_version`.
+diff --git b/db/migrations/20261206130000_parallax_feed.sql b/db/migrations/20261206130000_parallax_feed.sql
+new file mode 100644
+index 0000000..6e23053
+--- /dev/null
++++ b/db/migrations/20261206130000_parallax_feed.sql
+@@ -0,0 +1,108 @@
++-- migrate:up
++
++ALTER TABLE parallax.workspace_state ADD COLUMN feed_reservation_xid xid8;
++
++CREATE FUNCTION parallax.reserve_feed_position() RETURNS trigger
++  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    IF TG_OP = 'INSERT' THEN
++      IF NEW.feed_head <> 0 OR NEW.feed_reservation_xid IS NOT NULL THEN
++        RAISE EXCEPTION 'a new workspace feed must start at zero' USING ERRCODE = '23514';
++      END IF;
++    ELSIF NEW.feed_head IS DISTINCT FROM OLD.feed_head THEN
++      IF NEW.feed_head <> OLD.feed_head + 1 THEN
++        RAISE EXCEPTION 'feed head must advance by one' USING ERRCODE = '23514';
++      END IF;
++      NEW.feed_reservation_xid := pg_current_xact_id();
++    END IF;
++    RETURN NEW;
++  END
++  $$;
++
++CREATE TRIGGER workspace_reserve_feed_position
++  BEFORE INSERT OR UPDATE OF feed_head ON parallax.workspace_state
++  FOR EACH ROW EXECUTE FUNCTION parallax.reserve_feed_position();
++
++CREATE FUNCTION parallax.check_feed_insert() RETURNS trigger
++  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    reserved_head bigint;
++    reservation_xid xid8;
++  BEGIN
++    SELECT state.feed_head, state.feed_reservation_xid INTO reserved_head, reservation_xid
++    FROM parallax.workspace_state AS state
++    WHERE state.workspace_id = NEW.workspace_id
++    FOR UPDATE;
++
++    IF reserved_head IS DISTINCT FROM NEW.seq OR reservation_xid IS DISTINCT FROM pg_current_xact_id() THEN
++      RAISE EXCEPTION 'feed position must be reserved by the inserting transaction' USING ERRCODE = '23514';
++    END IF;
++    RETURN NEW;
++  END
++  $$;
++
++CREATE TRIGGER feed_require_reservation
++  BEFORE INSERT ON parallax.feed
++  FOR EACH ROW EXECUTE FUNCTION parallax.check_feed_insert();
++
++CREATE FUNCTION parallax.check_committed_feed_position() RETURNS trigger
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    IF NOT EXISTS (
++      SELECT 1 FROM parallax.feed AS entry WHERE entry.workspace_id = NEW.workspace_id AND entry.seq = NEW.feed_head
++    ) THEN
++      RAISE EXCEPTION 'feed position cannot commit without its entry' USING ERRCODE = '23514';
++    END IF;
++    RETURN NULL;
++  END
++  $$;
++
++CREATE CONSTRAINT TRIGGER workspace_feed_position_has_entry
++  AFTER UPDATE ON parallax.workspace_state
++  DEFERRABLE INITIALLY DEFERRED
++  FOR EACH ROW WHEN (OLD.feed_head IS DISTINCT FROM NEW.feed_head)
++  EXECUTE FUNCTION parallax.check_committed_feed_position();
++
++-- Internal only. The caller must authenticate the workspace, check cursor
++-- epoch and retention, and authorize projections before returning any entries.
++-- Use the same repeatable-read transaction when resolving related projections.
++CREATE FUNCTION parallax.feed_window(p_workspace uuid, p_after bigint, p_limit int)
++  RETURNS TABLE (head bigint, scanned_through bigint, entries jsonb)
++  LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, pg_temp
++  AS $$
++    SELECT state.feed_head, coalesce(page.last_seq, p_after), coalesce(page.entries, '[]'::jsonb)
++    FROM parallax.workspace_state AS state
++    CROSS JOIN LATERAL (
++      SELECT max(entry.seq) AS last_seq,
++             jsonb_agg(jsonb_build_object(
++               'seq', entry.seq::text, 'kind', entry.kind,
++               'publication_id', entry.publication_id, 'revision_id', entry.revision_id
++             ) ORDER BY entry.seq) AS entries
++      FROM (
++        SELECT feed.seq, feed.kind, feed.publication_id, feed.revision_id
++        FROM parallax.feed
++        WHERE feed.workspace_id = state.workspace_id AND feed.seq > p_after AND feed.seq <= state.feed_head
++        ORDER BY feed.seq
++        LIMIT greatest(0, least(p_limit, 1000))
++      ) AS entry
++    ) AS page
++    WHERE state.workspace_id = p_workspace AND p_after BETWEEN 0 AND state.feed_head AND p_limit BETWEEN 1 AND 1000
++  $$;
++
++REVOKE ALL ON FUNCTION parallax.reserve_feed_position() FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.check_feed_insert() FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.check_committed_feed_position() FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.feed_window(uuid, bigint, int) FROM PUBLIC;
++
++-- migrate:down
++DROP FUNCTION parallax.feed_window(uuid, bigint, int);
++DROP TRIGGER workspace_feed_position_has_entry ON parallax.workspace_state;
++DROP TRIGGER feed_require_reservation ON parallax.feed;
++DROP TRIGGER workspace_reserve_feed_position ON parallax.workspace_state;
++DROP FUNCTION parallax.check_committed_feed_position();
++DROP FUNCTION parallax.check_feed_insert();
++DROP FUNCTION parallax.reserve_feed_position();
++ALTER TABLE parallax.workspace_state DROP COLUMN feed_reservation_xid;
+diff --git a/db/tests/parallax_projection_fixtures.sql b/db/tests/parallax_projection_fixtures.sql
+index cbb6e5a..1cb0e52 100644
+--- a/db/tests/parallax_projection_fixtures.sql
++++ b/db/tests/parallax_projection_fixtures.sql
+@@ -102,9 +102,9 @@ FROM parallax.moderation AS review
+ WHERE review.workspace_id = '02000000-0000-4000-8000-000000000001'
+   AND (review.workspace_id, review.publication_id) = (publication.workspace_id, publication.publication_id);
+
++UPDATE parallax.workspace_state SET feed_head = 1
++WHERE workspace_id = '02000000-0000-4000-8000-000000000001';
++
+ INSERT INTO parallax.feed (workspace_id, seq, kind, publication_id, revision_id)
+ VALUES ('02000000-0000-4000-8000-000000000001', 1, 'publication', '02000000-0000-4000-8000-000000000041',
+         '02000000-0000-4000-8000-000000000051');
+-
+-UPDATE parallax.workspace_state SET feed_head = 1
+-WHERE workspace_id = '02000000-0000-4000-8000-000000000001';
