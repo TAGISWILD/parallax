@@ -59,6 +59,7 @@ from parallax.store import codec
 from parallax.store.connect import connect
 from parallax.store.errors import (
     CorruptStoreError,
+    IncompatibleStoreError,
     StoreBusyError,
     StoreError,
     StoreFullError,
@@ -115,6 +116,10 @@ class SqliteLedgerStore:
         A store written by a newer contract version opens only with ``read_only=True``.
         """
         self.root = ensure_store_root(root, fs_type=fs_type)
+        if (self.root / ".conversion-incomplete").exists():
+            raise IncompatibleStoreError(
+                "copy-only conversion is incomplete; preserve this directory"
+            )
         self.path = self.root / DB_FILENAME
         self.mode: Mode = mode
         self.read_only = read_only
