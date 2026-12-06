@@ -24,6 +24,18 @@ class RebuildRequired(SyncReadError):
 
 
 @dataclass(frozen=True, slots=True)
+class Ticket:
+    operation_id: str
+    expires_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class Receipt:
+    result: str
+    object_version: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Projection:
     publication_id: str
     revision_id: str
@@ -66,6 +78,29 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def tandem_origin(origin: str) -> str:
+    parts = urlsplit(origin)
+    if (
+        not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("Use a Tandem origin without a path or credentials.")
+    if parts.scheme == "http":
+        try:
+            loopback = ipaddress.ip_address(parts.hostname).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            raise ValueError("Tandem HTTP is restricted to literal loopback addresses.")
+    elif parts.scheme != "https":
+        raise ValueError("Use HTTPS for Tandem sync.")
+    return f"{parts.scheme}://{parts.netloc.lower()}"
+
+
 def _object(value: object) -> dict[str, object]:
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
         raise SyncReadError("Invalid Tandem object.")
@@ -101,30 +136,12 @@ class TandemTransport:
     def __init__(
         self, origin: str, token: str, *, timeout: float = 15, page_size: int = 100
     ) -> None:
-        parts = urlsplit(origin)
-        if (
-            not parts.hostname
-            or parts.username is not None
-            or parts.password is not None
-            or parts.path not in ("", "/")
-            or parts.query
-            or parts.fragment
-        ):
-            raise ValueError("Use a Tandem origin without a path or credentials.")
-        if parts.scheme == "http":
-            try:
-                loopback = ipaddress.ip_address(parts.hostname).is_loopback
-            except ValueError:
-                loopback = False
-            if not loopback:
-                raise ValueError("Tandem HTTP is restricted to literal loopback addresses.")
-        elif parts.scheme != "https":
-            raise ValueError("Use HTTPS for Tandem sync.")
         if not token or any(char.isspace() or ord(char) < 32 for char in token):
             raise ValueError("A Tandem CLI bearer token is required.")
         if not 1 <= page_size <= 100:
             raise ValueError("Tandem feed page size must be between 1 and 100.")
-        base = f"{parts.scheme}://{parts.netloc.lower()}"
+        base = tandem_origin(origin)
+        self.origin = base
         self._base = base + "/api/parallax/v1/"
         self._token = token
         self._scope = hashlib.sha256((base + "\0" + token).encode()).hexdigest()
@@ -136,18 +153,62 @@ class TandemTransport:
     def scope(self) -> str:
         return self._scope
 
-    def _read(self, path: str) -> dict[str, object]:
-        request = Request(self._base + path, headers={"Authorization": f"Bearer {self._token}"})
+    def _request(
+        self, path: str, body: dict[str, object] | None = None
+    ) -> tuple[int, dict[str, object]]:
+        headers = {"Authorization": f"Bearer {self._token}"}
+        raw = None
+        if body is not None:
+            raw = json.dumps(body, allow_nan=False).encode()
+            headers["Content-Type"] = "application/json"
+        request = Request(self._base + path, data=raw, headers=headers)
         try:
             with self._opener.open(request, timeout=self._timeout) as response:
-                return _object(json.load(response))
+                return response.status, _object(json.load(response))
         except HTTPError as exc:
-            exc.close()
-            if exc.code in (409, 410):
-                raise RebuildRequired("Tandem requires a fresh snapshot.") from None
-            raise SyncReadError(f"Tandem sync returned HTTP {exc.code}.") from None
+            with exc:
+                try:
+                    return exc.code, _object(json.load(exc))
+                except (ValueError, SyncReadError):
+                    return exc.code, {}
         except (URLError, OSError, ValueError):
-            raise SyncReadError("Could not read a current Tandem projection.") from None
+            raise SyncReadError("Could not verify a response from Tandem.") from None
+
+    def _read(self, path: str) -> dict[str, object]:
+        status, result = self._request(path)
+        if status in (409, 410):
+            raise RebuildRequired("Tandem requires a fresh snapshot.")
+        if status != 200:
+            raise SyncReadError(f"Tandem sync returned HTTP {status}.")
+        return result
+
+    def ticket(self, repo: str) -> Ticket:
+        status, body = self._request("ops/ticket", {"scope": repo})
+        if status != 201 or body.get("protocol_version") != 1:
+            raise SyncReadError(f"Could not obtain a Tandem operation ticket (HTTP {status}).")
+        return Ticket(_text(body.get("operation_id")), _text(body.get("expires_at")))
+
+    def apply(self, operation: dict[str, object]) -> Receipt:
+        status, body = self._request("ops", operation)
+        result = body.get("result")
+        if (status, result) in ((200, "applied"), (409, "conflict")):
+            version = body.get("object_version")
+            if body.get("operation_id") != operation["operation_id"] or type(version) is not int:
+                raise SyncReadError("Invalid Tandem operation receipt.")
+            return Receipt(_text(result), version)
+        error = body.get("error")
+        if (status, error) in (
+            (400, "invalid_operation"),
+            (400, "invalid_proposal"),
+            (400, "unsupported_protocol"),
+            (404, "not_found"),
+            (409, "dependency_pending"),
+            (409, "operation_reused"),
+            (409, "source_unavailable"),
+            (410, "operation_expired"),
+        ):
+            return Receipt(_text(error))
+        raise SyncReadError(f"Tandem did not confirm the queued operation (HTTP {status}).")
 
     def snapshot(self) -> Snapshot:
         page = self._read("snapshot")

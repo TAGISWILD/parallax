@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 through S07 implemented. |
+| **Status** | D9–D12 approved. S01 through S08 implemented. |
 
 ## Goal
 
@@ -175,12 +175,22 @@ The [S07 Tandem patch](../patches/P6-S07-tandem-withdrawal-deletion-recovery.pat
 
 The local PostgreSQL 16.16 drill restored a backup with a 6.318-second gap to the authoritative recovery point. The restore workflow, including an initial failed attempt with the authority unavailable, took 1.089 seconds through the verification queries. The target stayed closed until reconciliation, preserved the tested deletions and access revocations, and rejected old tokens, cursors and operation tickets. The hosted Neon recovery window, data loss and reopening targets remain staging gates.
 
-### S08 · Client sync  [ ]
+### S08 · Client sync  [x]
 
 - `parallax sync login` (Tandem token stored with OS keyring if available, otherwise owner-only file), `status`, `publish REVISION --audience A` (shows P4 preview, requires confirmation), `withdraw`, `pull`, `rebuild`.
 - Local mutation and outbox entry commit together. Outbox respects operation dependencies.
 - Cached team projections: render only fresh authorised fields; evict superseded fields; on access-generation mismatch, invalidate before displaying anything. Offline or failed validation hides team display; private local material stays usable.
 - **Tests:** `C · Revoked membership or unavailable online validation`.
+
+Use `parallax sync login --origin https://YOUR-TANDEM --workspace WORKSPACE` to sign in with Tandem's browser passkey flow. An existing Tandem CLI token can be imported with `--token-stdin`. Parallax stores the token in the OS keyring or in a file accessible only to the current user. SQLite uses a session fingerprint for cache and queue scoping.
+
+Use `parallax sync publish REVISION --audience team --repo TANDEM_REPO_UUID` to review the P4 preview and submit it for independent approval. An updated revision uses the same publication ID and requires `--expected-version`. The `withdraw` and `delete` commands take the current publication version. `delete-source CARD --expected-generation GENERATION --repo TANDEM_REPO_UUID` retires the registered source lineage. Pass the Tandem repository UUID explicitly so the confirmation names the destination.
+
+`sync status` reports online read authorization, operation state and the last version Tandem returned. `sync pull` retries queued envelopes with their original tickets before returning current authorized projections. `sync rebuild` replaces the cache and preserves pending writes. A version conflict, rejected dependency or expired ticket leaves the queued entry for review. A confirmed retry after a version conflict uses the version returned by Tandem and a new ticket. After restore, authenticate again and rebuild. Entries from the old session remain local and are counted by status so the user can reconcile them.
+
+Run `tests/parallax/acceptance/test_c_sync_cli.py` with a disposable migrated target and a loopback Tandem web process pointed at it. Use database names starting with `s08_` in the same PostgreSQL cluster. The test creates the authority as a clone of the target. Provide an existing recovery operator login and leave the authority database name unused. The remaining environment settings are listed in the test. The drill exercises the real HTTP API, a Tandem CLI PKCE grant, and the S07 recovery command. The test substitutes a one-use grant for the interactive browser passkey assertion.
+
+The local PostgreSQL 16.16 and Tandem web drill verified exact replay after a lost response, field eviction after approval of an updated revision, all three deletion scopes, and rejection of a stale submission to a new publication ID. After the restore, the CLI rejected the old session and cursor, preserved the private draft and queued writes, and rebuilt under a fresh session with the acknowledged deletion enforced.
 
 ### S09 · Two-client CI and access matrix  [ ]
 
