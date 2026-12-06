@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 through S08 implemented. |
+| **Status** | D9–D12 approved. S01 through S09 implemented. |
 
 ## Goal
 
@@ -192,10 +192,18 @@ Run `tests/parallax/acceptance/test_c_sync_cli.py` with a disposable migrated ta
 
 The local PostgreSQL 16.16 and Tandem web drill verified exact replay after a lost response, field eviction after approval of an updated revision, all three deletion scopes, and rejection of a stale submission to a new publication ID. After the restore, the CLI rejected the old session and cursor, preserved the private draft and queued writes, and rebuilt under a fresh session with the acknowledged deletion enforced.
 
-### S09 · Two-client CI and access matrix  [ ]
+### S09 · Two-client CI and access matrix  [x]
 
 - `docker-compose.parallax.yml`: Tandem Postgres, web and event gateway, plus two client containers. Loopback only, so the socket blocker stays meaningful for unit tests; acceptance runs in a separate CI job.
 - Access matrix tests over request, MCP, search, export, live-event and worker paths with real role privileges: `C · Production roles and tenant boundaries`.
+
+Run `TANDEM_SOURCE=/path/to/patched/tandem bash scripts/parallax-s09.sh` with Docker Compose and the Parallax development dependencies installed. Use a checkout with S01–S07 applied. The runner builds Tandem's web, MCP and event gateway images from that source, boots PostgreSQL with the Tandem login roles, applies migrations, and brings up two Parallax containers with separate SQLite volumes. It allocates loopback ports for web, MCP and wake-up traffic and probes PostgreSQL from within the stack. The runner removes its disposable Compose project at exit.
+
+The separate `parallax-acceptance-s09` CI job checks out `TAGISWILD/tandem-core` at the commit specified by the `TANDEM_P6_BASE_SHA` repository variable and applies the phase patches in order. Use the 40-character Tandem commit before S01. Set `TANDEM_SOURCE_TOKEN` to a credential with read access if the Tandem repository is private. The job runs on trusted repository refs. Fork pull requests continue to run the existing CI jobs without private source access.
+
+The access matrix exercises two workspaces, reader-specific fields and dependencies, discovery and export, MCP, and dedicated WebSocket delivery. It verifies direct SQL denials and scoped worker access under the actual Tandem service logins. Its two clients observe a field revocation independently, and the revoked client then loses its membership and local projection cache.
+
+The local Docker run passed against the patched Tandem source. The revoked socket closed before it delivered another wake. The other workspace retained its approved publication and received no wake for the first workspace's mutations.
 
 ### S10 · Run M3  [ ]
 

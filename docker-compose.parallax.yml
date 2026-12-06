@@ -1,0 +1,108 @@
+name: parallax-s09
+
+x-tandem-build: &tandem-build
+  context: ${TANDEM_SOURCE:?set TANDEM_SOURCE to the patched Tandem checkout}
+
+x-runtime: &runtime
+  network_mode: service:postgres
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+x-client: &client
+  <<: *runtime
+  image: parallax-s09-client:local
+  build:
+    context: .
+    dockerfile: tests/parallax/acceptance/s09/Dockerfile
+  environment:
+    PARALLAX: "1"
+    PARALLAX_HOME: /state
+    PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+  command: ["sleep", "infinity"]
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tandem
+      POSTGRES_DB: tandem
+      POSTGRES_PASSWORD: s09-fixture-owner
+      TANDEM_WEB_DB_PASSWORD: s09-fixture-web
+      TANDEM_RELAY_DB_PASSWORD: s09-fixture-events
+      TANDEM_MCP_DB_PASSWORD: s09-fixture-mcp
+      TANDEM_GIT_DB_PASSWORD: s09-fixture-git
+      TANDEM_ORCH_DB_PASSWORD: s09-fixture-orch
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "tandem", "-d", "tandem"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - "${TANDEM_SOURCE}/db/dev-init:/docker-entrypoint-initdb.d:ro"
+    ports:
+      - "127.0.0.1::3000"
+      - "127.0.0.1::8090"
+      - "127.0.0.1::8080"
+
+  migrate:
+    image: ghcr.io/amacneil/dbmate:2.29.3
+    network_mode: service:postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://tandem:s09-fixture-owner@127.0.0.1:5432/tandem?sslmode=disable
+    command: ["--migrations-dir", "/db/migrations", "--no-dump-schema", "--wait", "up"]
+    volumes:
+      - "${TANDEM_SOURCE}/db/migrations:/db/migrations:ro"
+
+  web:
+    <<: *runtime
+    build:
+      <<: *tandem-build
+      dockerfile: apps/web/Dockerfile
+    environment:
+      DATABASE_URL: postgres://tandem_web:s09-fixture-web@127.0.0.1:5432/tandem?sslmode=disable
+      TANDEM_PARALLAX_CURSOR_KEY: ${TANDEM_PARALLAX_CURSOR_KEY:?set an ephemeral 64-digit hex cursor key}
+
+  mcp:
+    <<: *runtime
+    build:
+      <<: *tandem-build
+      dockerfile: infra/docker/node.Dockerfile
+      args:
+        PKG: "@tandem/mcp"
+        ENTRY: apps/mcp/src/server.ts
+    environment:
+      DATABASE_URL: postgres://tandem_mcp:s09-fixture-mcp@127.0.0.1:5432/tandem?sslmode=disable
+      TANDEM_PARALLAX_WEB_ORIGIN: http://127.0.0.1:3000
+      PORT: "8090"
+
+  events-gw:
+    <<: *runtime
+    build:
+      <<: *tandem-build
+      dockerfile: infra/docker/node.Dockerfile
+      args:
+        PKG: "@tandem/events-gw"
+        ENTRY: services/events-gw/src/server.ts
+    environment:
+      DATABASE_URL: postgres://tandem_events:s09-fixture-events@127.0.0.1:5432/tandem?sslmode=disable
+      TANDEM_BOOTSTRAP_TOKEN: s09-fixture-bootstrap-token-not-for-deployment
+      PORT: "8080"
+
+  client-a:
+    <<: *client
+    volumes:
+      - client-a-state:/state
+
+  client-b:
+    <<: *client
+    volumes:
+      - client-b-state:/state
+
+volumes:
+  client-a-state:
+  client-b-state:

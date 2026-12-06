@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.8"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.8", "websockets>=15,<16"]
 
 [project.scripts]
 parallax = "parallax.cli:main"
