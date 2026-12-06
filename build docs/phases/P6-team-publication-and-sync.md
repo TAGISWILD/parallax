@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 through S04 implemented in Tandem patches. |
+| **Status** | D9–D12 approved. S01 through S05 implemented. |
 
 ## Goal
 
@@ -29,7 +29,7 @@ Fill in `decisions.md` D9 (publication and review roles), D10 (deletion scope an
 
 ## Owned paths
 
-- `prism`: `parallax/sync/`, `parallax/contracts/schema/004_sync.sql` (via contracts PR), `tests/parallax/unit/sync/`, `tests/parallax/acceptance/test_c_*.py`, `docker-compose.parallax.yml` for CI.
+- Parallax: `parallax/sync/`, `parallax/contracts/schema/005_sync.sql` (contract v5, after P5's `004_jobs.sql`), `tests/parallax/unit/sync/`, `tests/parallax/acceptance/test_c_*.py`, `docker-compose.parallax.yml` for CI.
 - `tandem-core`: HTTP handlers in `apps/web/app/api/parallax/v1/`, publication logic in `apps/web/lib/parallax/`, and tests in `apps/web/test/`. Use `db/migrations/` and `db/tests/` for schema and role tests, `apps/mcp/` for projection adapters, and `services/events-gw/` plus `infra/nginx/templates/tandem.conf.template` for wake-ups. Pin the sync contract in `contracts/parallax/` (02-git-workflow §9).
 
 ## Provides / consumes
@@ -44,7 +44,7 @@ HTTP routes are relative to `/api/parallax/v1` and served by `apps/web`. Nginx r
 ```
 POST /ops/ticket               { scope } → { operation_id, expires_at, protocol_version }
 POST /ops                      wire operation fields + payload → Receipt
-GET  /feed?cursor=…&limit=…    → { entries: [projection | tombstone], cursor, access_generation }
+GET  /feed?cursor=…&limit=…    → { entries, cursor, access_generation, has_more }
 GET  /snapshot                 → { projections[], watermark, access_generation }
 GET  /publications/{id}        → current viewer projection (fresh authorisation)
 GET  /publications             → { projections[], total, access_generation }
@@ -138,12 +138,16 @@ Local PostgreSQL 16.16 on Windows, Intel Core Ultra 7 155H, with `fsync` and `sy
 
 The best observed rate was **213 committed submissions/s** at eight concurrent writers. Higher concurrency increased tail latency without increasing the measured rate. Hosted capacity still needs a staging measurement.
 
-### S05 · Pull, snapshot and rebuild  [ ]
+### S05 · Pull, snapshot and rebuild  [x]
 
-- Client applies each pulled page and its cursor atomically (local `004_sync.sql`: `sync_state`, `projection_cache`, `outbox`).
+- Client applies each pulled page and its cursor atomically (local `005_sync.sql`: `sync_state`, `projection_cache`, `outbox`).
 - Snapshot rebuild returns an authorised, consistent snapshot with a watermark from the same feed boundary; replay strictly after it. If the access generation changes during rebuild, discard and reconcile.
 - Expired cursor → rebuild without deleting private drafts. Normal reads keep using current server projections during recovery.
 - **Tests:** `C · Snapshot rebuild while new writes/access changes occur`; `C · Expired cursor and backup restore` (client half).
+
+The [S05 Tandem patch](../patches/P6-S05-tandem-pull-snapshot-rebuild.patch) adds repeatable-read snapshots and viewer-bound encrypted feed cursors. Configure the same `TANDEM_PARALLAX_CURSOR_KEY` on all Tandem web replicas. Pull advances over filtered positions without exposing hidden IDs or raw tombstones. Visibility changes invalidate older cursors and trigger reconciliation from a fresh snapshot. The client stages a rebuilt cache until replay verifies its access generation. Rebuild replaces only the current credential's team cache and leaves private drafts and pending writes in place. S08 wires these services into the CLI.
+
+Run `tests/parallax/acceptance/test_c_sync_rebuild.py` against a disposable migrated Tandem stack. Set `TANDEM_S05_TEST_WEB_ORIGIN`, `TANDEM_S05_TEST_DATABASE_URL`, `TANDEM_S05_TEST_PSQL`, and `TANDEM_S05_TEST_TANDEM_SOURCE` to its web origin, fixture-owner database URL, `psql` executable, and Tandem checkout respectively.
 
 ### S06 · Live wake-ups and advisory claims  [ ]
 
