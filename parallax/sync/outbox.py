@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass, field
 from typing import Protocol
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from parallax.cards.publish import PublicationPreview
 from parallax.store.lock import FileLock
 from parallax.store.sqlite import SqliteLedgerStore
-from parallax.sync.transport import Receipt, Scalar, SyncReadError, Ticket
+from parallax.sync.transport import PublicationState, Receipt, Scalar, SyncReadError, Ticket
 
 
 class MutationTransport(Protocol):
@@ -18,6 +19,30 @@ class MutationTransport(Protocol):
     def scope(self) -> str: ...
     def ticket(self, repo: str) -> Ticket: ...
     def apply(self, operation: dict[str, object]) -> Receipt: ...
+    def publication_state(
+        self, repo: str, source: str, publication: str, revision: str, operations: tuple[str, ...]
+    ) -> PublicationState: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Intent:
+    scope: str
+    operation_id: str
+    action: str
+    revision_id: str | None
+    state: str
+    result: str | None
+    object_version: int | None
+
+
+_RECONCILE_RESULTS = {
+    "dependency_pending",
+    "dependency_requires_review",
+    "operation_denied",
+    "operation_expired",
+    "source_unavailable",
+    "superseded",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,59 +98,117 @@ class Outbox:
         publication = str(uuid5(NAMESPACE_URL, f"urn:parallax:{repo}:publication:{card_id}"))
         with self._lock():
             with self.ledger.read_connection() as db:
-                prior = db.execute(
-                    "SELECT operation_id,result,object_version FROM sync_intent "
-                    "WHERE scope=? AND repo_id=? AND object_id=? AND action='submit' AND revision_id=? "
-                    "ORDER BY rowid DESC LIMIT 1",
-                    (self.scope, repo, publication, revision_id),
-                ).fetchone()
-                existing = db.execute(
-                    "SELECT state FROM sync_intent WHERE repo_id=? AND object_id=? AND action='submit' "
-                    "AND state IN ('applied','pending') ORDER BY (state='pending') DESC LIMIT 1",
-                    (repo, publication),
-                ).fetchone()
-                registration = db.execute(
-                    "SELECT scope, operation_id, state FROM sync_intent "
-                    "WHERE repo_id=? AND object_id=? AND action='register_source' "
-                    "ORDER BY (state='applied') DESC, rowid DESC LIMIT 1",
-                    (repo, source),
-                ).fetchone()
-            reconciling_conflict = (
+                history = [
+                    _Intent(*row)
+                    for row in db.execute(
+                        "SELECT scope,operation_id,action,revision_id,state,result,object_version "
+                        "FROM sync_intent WHERE repo_id=? AND ((object_id=? AND action='submit') "
+                        "OR (object_id=? AND action='register_source')) ORDER BY rowid DESC",
+                        (repo, publication, source),
+                    )
+                ]
+            active = [item for item in history if item.scope == self.scope]
+            prior = next((item for item in active if item.revision_id == revision_id), None)
+            if prior is not None and prior.state in ("pending", "applied"):
+                return prior.operation_id
+            if any(item.action == "submit" and item.state == "pending" for item in active):
+                raise ValueError("Replay or reconcile the earlier submission before publishing.")
+
+            if prior is not None and prior.result == "conflict" and version != prior.object_version:
+                return prior.operation_id
+            if (
                 prior is not None
-                and prior[1] == "conflict"
-                and version is not None
-                and version == prior[2]
+                and prior.result not in _RECONCILE_RESULTS
+                and prior.result not in ("conflict", "invalid_operation")
+            ):
+                return prior.operation_id
+
+            registration = next((item for item in active if item.action == "register_source"), None)
+            superseded: list[_Intent] = []
+            source_generation = 0
+            needs_registration = registration is None
+            depends_on = (
+                (registration.operation_id,)
+                if registration and registration.state == "pending"
+                else ()
             )
-            if prior is not None and not reconciling_conflict:
-                return str(prior[0])
-            if existing is not None:
-                if existing[0] == "pending":
+
+            if (
+                any(item.scope != self.scope for item in history)
+                or (prior is not None and prior.result != "conflict")
+                or (registration is not None and registration.state == "review")
+            ):
+                candidates = [
+                    item
+                    for item in history
+                    if item.state != "applied"
+                    and (item.action == "register_source" or item.revision_id == revision_id)
+                ]
+                remote = self.transport.publication_state(
+                    repo,
+                    source,
+                    publication,
+                    revision_id,
+                    tuple(item.operation_id for item in candidates if item.scope != self.scope)[
+                        :16
+                    ],
+                )
+                # A replacement login cannot retire another scope's envelope
+                # unless Tandem confirms that this publisher owns its ticket.
+                superseded = [
+                    item
+                    for item in candidates
+                    if item.scope == self.scope or item.operation_id in remote.owned_operations
+                ]
+                if remote.submitted:
+                    with self.ledger.write_transaction() as db:
+                        self._supersede(db, superseded)
+                        operation_id = prior.operation_id if prior is not None else str(uuid4())
+                        db.execute(
+                            "INSERT INTO sync_intent VALUES (?,?,?,?,?,?,'applied','reconciled',?) "
+                            "ON CONFLICT(scope,operation_id) DO UPDATE SET state='applied', "
+                            "result='reconciled',object_version=excluded.object_version",
+                            (
+                                self.scope,
+                                operation_id,
+                                repo,
+                                publication,
+                                "submit",
+                                revision_id,
+                                remote.publication_version,
+                            ),
+                        )
+                    return operation_id
+                if prior is not None and prior.result == "invalid_operation":
+                    return prior.operation_id
+                if remote.publication_version != version:
+                    if remote.publication_version is None:
+                        raise ValueError(
+                            "Tandem has no publication at that version. Confirm again without --expected-version."
+                        )
                     raise ValueError(
-                        "Replay or reconcile the earlier submission before publishing."
+                        f"Confirm again with --expected-version {remote.publication_version}."
                     )
-                if version is None:
-                    raise ValueError(
-                        "Updating a publication requires its current --expected-version."
-                    )
+                needs_registration = remote.source_generation is None
+                source_generation = remote.source_generation or 0
+                depends_on = ()
+            elif version is None and any(
+                item.action == "submit" and item.state == "applied" for item in active
+            ):
+                raise ValueError("Updating a publication requires its current --expected-version.")
+
             queue: list[tuple[Ticket, Mutation]] = []
-            depends_on: tuple[str, ...]
-            if registration is None:
+            if needs_registration:
                 ticket = self.transport.ticket(repo)
                 queue.append((ticket, Mutation("register_source", source)))
                 depends_on = (ticket.operation_id,)
-            elif registration[2] == "applied":
-                depends_on = ()
-            elif registration[0] == self.scope and registration[2] == "pending":
-                depends_on = (registration[1],)
-            else:
-                raise ValueError("Reconcile the earlier source registration before publishing.")
             submit = Mutation(
                 "submit",
                 publication,
                 version=version,
                 payload={
                     "source_id": source,
-                    "source_generation": 0,
+                    "source_generation": source_generation,
                     "revision_id": revision_id,
                     "projection": fields,
                     "preview_confirmed": True,
@@ -135,7 +218,7 @@ class Outbox:
             )
             ticket = self.transport.ticket(repo)
             queue.append((ticket, submit))
-            self._enqueue(repo, queue)
+            self._enqueue(repo, queue, superseded)
             return ticket.operation_id
 
     def enqueue(self, repo: str, mutation: Mutation) -> str:
@@ -161,8 +244,26 @@ class Outbox:
             self._enqueue(repo, [(ticket, mutation)])
             return ticket.operation_id
 
-    def _enqueue(self, repo: str, queue: list[tuple[Ticket, Mutation]]) -> None:
+    @staticmethod
+    def _supersede(db: sqlite3.Connection, intents: list[_Intent]) -> None:
+        for item in intents:
+            key = (item.scope, item.operation_id)
+            db.execute(
+                "UPDATE sync_intent SET state='review',result='superseded' "
+                "WHERE scope=? AND operation_id=?",
+                key,
+            )
+            db.execute("DELETE FROM outbox WHERE scope=? AND operation_id=?", key)
+
+    def _enqueue(
+        self,
+        repo: str,
+        queue: list[tuple[Ticket, Mutation]],
+        superseded: list[_Intent] | None = None,
+    ) -> None:
         with self.ledger.write_transaction() as db:
+            if superseded:
+                self._supersede(db, superseded)
             for ticket, mutation in queue:
                 request = {
                     "operation_id": ticket.operation_id,

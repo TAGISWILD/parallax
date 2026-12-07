@@ -17,7 +17,12 @@ import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
-from parallax.sync.transport import RebuildRequired, TandemTransport
+from parallax.sync.transport import (
+    PublicationState,
+    RebuildRequired,
+    SyncReadError,
+    TandemTransport,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE_A = "02000000-0000-4000-8000-000000000001"
@@ -392,6 +397,43 @@ def mutate(
     assert result["result"] == "applied"
 
 
+def reconciliation_boundaries(stack: Matrix) -> None:
+    publisher = TandemTransport(stack.web, PUBLISHER)
+    ticket = publisher.ticket(REPO_A)
+    replacement_token = "s09-replacement-publisher"
+    stack.sql(
+        "INSERT INTO api_token (workspace_id,principal_id,kind,hash,scopes) "
+        f"SELECT workspace_id,principal_id,kind,sha256('{replacement_token}'),scopes "
+        f"FROM api_token WHERE hash=sha256('{PUBLISHER}');"
+    )
+    replacement = TandemTransport(stack.web, replacement_token)
+    assert replacement.publication_state(
+        REPO_A, LINEAGE_A, PUBLIC, REVISION, (ticket.operation_id,)
+    ) == (PublicationState(0, 0, True, frozenset({ticket.operation_id})))
+    assert replacement.publication_state(
+        REPO_A, MISSING, MISSING, REVISION, ()
+    ) == PublicationState(None, None, False)
+    with pytest.raises(SyncReadError, match="HTTP 404"):
+        replacement.publication_state(REPO_B, LINEAGE_B, OTHER_PUBLIC, REVISION, ())
+    with pytest.raises(SyncReadError, match="HTTP 401"):
+        TandemTransport(stack.web, ALICE).publication_state(REPO_A, LINEAGE_A, PUBLIC, REVISION, ())
+
+    delete: dict[str, object] = {
+        "operation_id": ticket.operation_id,
+        "scope": REPO_A,
+        "object_id": PUBLIC,
+        "object_type": "publication",
+        "expected_version": 0,
+        "protocol_version": 1,
+        "action": "delete",
+        "depends_on": [],
+        "payload": {},
+    }
+    assert TandemTransport(stack.web, ALICE).apply(delete).result == "operation_denied"
+    with pytest.raises(SyncReadError, match="HTTP 401"):
+        TandemTransport(stack.web, "s09-invalid-session").apply(delete)
+
+
 @pytest.mark.skipif(
     not all(os.environ.get(name) for name in ENDPOINTS)
     or (
@@ -416,6 +458,7 @@ def test_production_roles_and_tenant_boundaries(tmp_path: Path) -> None:
     )
     role_boundaries(stack)
     read_boundaries(stack)
+    reconciliation_boundaries(stack)
 
     def pull(name: str) -> dict[str, Any]:
         return {
@@ -472,6 +515,10 @@ def test_production_roles_and_tenant_boundaries(tmp_path: Path) -> None:
             f"DELETE FROM membership WHERE workspace_id='{WORKSPACE_A}' AND principal_id='{ALICE_ID}';"
         )
         mutate(stack, PUBLISHER, "delete_source", LINEAGE_A, 0, {})
+        with pytest.raises(ValueError, match="unavailable"):
+            TandemTransport(stack.web, PUBLISHER).publication_state(
+                REPO_A, LINEAGE_A, PUBLIC, REVISION, ()
+            )
         assert bob.recv(timeout=5) == '{"type":"wake"}'
         with pytest.raises(ConnectionClosed) as closed:
             alice.recv(timeout=5)

@@ -36,6 +36,14 @@ class Receipt:
 
 
 @dataclass(frozen=True, slots=True)
+class PublicationState:
+    source_generation: int | None
+    publication_version: int | None
+    submitted: bool
+    owned_operations: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
 class Projection:
     publication_id: str
     revision_id: str
@@ -197,6 +205,8 @@ class TandemTransport:
                 raise SyncReadError("Invalid Tandem operation receipt.")
             return Receipt(_text(result), version)
         error = body.get("error")
+        if (status, error) == (401, "unauthorised") and body.get("operation_denied") is True:
+            return Receipt("operation_denied")
         if (status, error) in (
             (400, "invalid_operation"),
             (400, "invalid_proposal"),
@@ -209,6 +219,44 @@ class TandemTransport:
         ):
             return Receipt(_text(error))
         raise SyncReadError(f"Tandem did not confirm the queued operation (HTTP {status}).")
+
+    def publication_state(
+        self, repo: str, source: str, publication: str, revision: str, operations: tuple[str, ...]
+    ) -> PublicationState:
+        status, body = self._request(
+            "ops/reconcile",
+            {
+                "scope": repo,
+                "source_id": source,
+                "publication_id": publication,
+                "revision_id": revision,
+                "operations": list(operations),
+            },
+        )
+        if status == 409 and body.get("error") == "source_unavailable":
+            raise ValueError("The Tandem source, publication, or revision is unavailable.")
+        if status != 200:
+            raise SyncReadError(f"Could not reconcile the Tandem publication (HTTP {status}).")
+        source_generation = body.get("source_generation")
+        publication_version = body.get("publication_version")
+        submitted = body.get("submitted")
+        owned = frozenset(_text(item) for item in _items(body.get("owned_operations")))
+        if (
+            (
+                source_generation is not None
+                and (type(source_generation) is not int or source_generation < 0)
+            )
+            or (
+                publication_version is not None
+                and (type(publication_version) is not int or publication_version < 0)
+            )
+            or (publication_version is not None and source_generation is None)
+            or type(submitted) is not bool
+            or (submitted and publication_version is None)
+            or not owned.issubset(operations)
+        ):
+            raise SyncReadError("Invalid Tandem publication state.")
+        return PublicationState(source_generation, publication_version, submitted, owned)
 
     def snapshot(self) -> Snapshot:
         page = self._read("snapshot")

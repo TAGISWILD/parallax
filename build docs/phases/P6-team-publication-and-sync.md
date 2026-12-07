@@ -43,6 +43,7 @@ HTTP routes are relative to `/api/parallax/v1` and served by `apps/web`. Nginx r
 
 ```
 POST /ops/ticket               { scope } → { operation_id, expires_at, protocol_version }
+POST /ops/reconcile            publisher's source generation, publication version, revision status, and ticket ownership
 POST /ops                      wire operation fields + payload → Receipt
 GET  /feed?cursor=…&limit=…    → { entries, cursor, access_generation, has_more }
 GET  /snapshot                 → { projections[], watermark, access_generation }
@@ -189,6 +190,8 @@ Use `parallax sync login --origin https://YOUR-TANDEM --workspace WORKSPACE` to 
 Use `parallax sync publish REVISION --audience team --repo TANDEM_REPO_UUID` to review the P4 preview and submit it for independent approval. An updated revision uses the same publication ID and requires `--expected-version`. The `withdraw` and `delete` commands take the current publication version. `delete-source CARD --expected-generation GENERATION --repo TANDEM_REPO_UUID` retires the registered source lineage. Pass the Tandem repository UUID explicitly so the confirmation names the destination.
 
 `sync status` reports online read authorization, operation state and the last version Tandem returned. `sync pull` retries queued envelopes with their original tickets before returning current authorized projections. `sync rebuild` replaces the cache and preserves pending writes. A version conflict, rejected dependency or expired ticket leaves the queued entry for review. A confirmed retry after a version conflict uses the version returned by Tandem and a new ticket. After restore, authenticate again and rebuild. Entries from the old session remain local and are counted by status so the user can reconcile them.
+
+After replacing a session or reaching review because a ticket or dependency failed, preview and confirm the revision again. Tandem checks the publisher's current source and publication state before the client requests new tickets. An already submitted revision is recorded as reconciled. A changed publication version requires a fresh confirmation with that version. Earlier envelopes from another session are retained when Tandem cannot confirm their ticket ownership. A confirmed permission denial moves the operation to review and lets independent writes proceed.
 
 The merged client upgrades SQLite stores to contract v12. Stores from `main` apply the sync migrations after the existing migrations through v9. Stores from the original `p6` branch already have some or all of the sync schema at v5–v7. The upgrader identifies that schema and applies the missing migrations in one transaction, keeping the store ID, cursor, cached projections, outbox, and publication intents.
 
