@@ -167,6 +167,9 @@ def _pending_migrations(
         _check_sync_schema(conn, tables, sync_version)
         return [*migrations[4:9], *migrations[sync_version:]]
 
+    # A main client could carry an original p6 v5 store on to 8 or 9.
+    if version <= 9 and tables & (_SYNC_TABLES | {"sync_intent"}):
+        raise IncompatibleStoreError("store has both colliding migration histories")
     _check_lineage(conn, version, migrations)
     if version >= 10:
         _check_sync_schema(conn, tables, version)
