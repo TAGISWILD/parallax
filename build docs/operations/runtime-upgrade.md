@@ -48,9 +48,10 @@ environment, or a separately copied CLI hook. Treat these as separate components
   different snapshot.
 - After new acknowledged writes, restoring the old snapshot would lose those
   writes. Reconcile them or fix forward; do not automatically downgrade.
-- A copied standalone capture bridge has its own deployment lifecycle. Review,
-  back up and replace it separately when its PR is approved. Updating the package
-  alone does not refresh that file.
+- A copied standalone capture bridge has its own deployment lifecycle. Review the
+  replacement and test it with the actual installed hook interpreter/package, then
+  back up and replace it separately. Updating the package alone does not refresh
+  that file; a local replacement also does not merge its source PR.
 - Do not interrupt unrelated agent work merely to get a green reconnect check.
   Record the exact pending app/restart step if the current app cannot reconnect.
 
@@ -80,6 +81,13 @@ understanding successfully. A synthetic save/read succeeded using the configured
 new runtime. Actual app reconnect results and remaining gates are tracked in
 [issue #32](https://github.com/TAGISWILD/parallax/issues/32); these protocol checks
 alone do not claim that every currently open app session reconnected.
+
+Actual Antigravity MCP calls subsequently verified both the preserved record and
+the fresh synthetic understanding in a new conversation. The standalone capture
+bridge was independently tested in 31 disposable probes against its separate
+installed contract-5 runtime, then backed up and atomically replaced. Its package,
+hook registrations and store were not changed; source PR #19 still needs fresh
+review before merge.
 
 Hosted CI, independent P6 release validation and the open publication quarantine
 defect remain separate release gates. This runtime operation does not close them.
