@@ -62,3 +62,57 @@ P6 implementation is complete on `p6`. The hosted Stage C CI run and the isolate
 | Reopening within two hours | Record the simulated incident start and when the isolated instance passes reopening checks, including authorization and a fresh client rebuild. Keep the restored instance isolated from staging traffic. |
 | Zero lost acknowledged deletions or access revocations | Compare acknowledged security changes through the cutoff with the post-reconciliation results. Verify deleted payloads remain suppressed, revoked readers are denied, pre-restore credentials and cursors are rejected, and a fresh client rebuild preserves private drafts. Keep serving paths closed if the authoritative security changes cannot be verified. |
 | Green hosted Stage C suite | Run `python tests/benchmarks/parallax/gate.py M3` with the dependencies and fixtures listed in S10 of the [P6 plan](phases/P6-team-publication-and-sync.md). Record both source revisions and the hosted result, including any skips. |
+
+## P6 recovery validation on 2026-12-08
+
+Independent check of the migration and outbox recovery fixes merged in PR #27 ([issue #29](https://github.com/TAGISWILD/parallax/issues/29)). It does not change the M3 gate, which remains open.
+
+**Revisions.** Parallax merge `fc5aaf548bf3bd3cc830f36dde1f730892dc32ee`; the two fixes found here are `59ecab0` and `9a37754`, and the live recovery test is `09c2af2`. Tandem base `80474ecbc5e6e8800deded2e766d31dbe412653c` (the pin proposed in PR #34) with the S01–S07 patches from the Parallax merge applied. Host: Windows 11, Docker 29.7.2.
+
+### Checks
+
+| Check | Revision | Result |
+|---|---|---|
+| Full test suite, Python 3.12.14, six workers | `fc5aaf5` | 1386 passed, 26 skipped |
+| Full test suite, Python 3.12.14, six workers | `09c2af2` | 1392 passed, 27 skipped |
+| Sync, store, contract and migration-lineage tests, Python 3.10.8 | `09c2af2` | 182 passed, 7 skipped |
+| Ruff check and format, mypy on package and tests | both | Clean |
+| `scripts/parallax-s09.sh` (access matrix and recovery test) | `09c2af2` | 2 passed, no skips |
+| `gate.py M1` | `09c2af2` | 34 passed |
+
+**Skips.** The full suite skips the S09 matrix and the new recovery test without the compose stack (both ran through the script above), and POSIX, symlink and mount checks on Windows. `test_c_sync_cli.py`, `test_c_sync_rebuild.py` and the six `test_c_tandem_m3.py` scenarios were **not run**: their S05, S08 and M3 fixtures were not set up. Hosted CI, Linux and macOS hosts, and a host-side Python 3.13 run were also not covered.
+
+### Migrations
+
+Each store was written by the code of the historical revision itself, then opened by the merged build.
+
+| History | Writer | Result at v12 |
+|---|---|---|
+| `main` v9 | `43f0010` | Store ID and all rows kept, including cards, a working note, an understanding revision and transcript entries |
+| Original P6 v5 | `296a6ea` | Store ID, private records, projection cache and queued write kept |
+| Original P6 v6 | `420cd1e` | Same |
+| Original P6 v7 | `13767b1` | Same, with both pending intents; the queued registration and submission replayed once, in order |
+
+A P6 v5 store opened by a `main` client becomes a mixed v8 or v9 store, because those clients accepted it. The merged build refused it without writing, but with `table sync_state already exists`. `9a37754` reports it as an incompatible mixed history. No conversion exists for such a store.
+
+### Outbox recovery
+
+Run with the merged `Outbox` against the patched Tandem, reading server rows back.
+
+| Scenario | Result |
+|---|---|
+| Response lost after commit | The identical envelope replayed; one revision |
+| Ticket expired before delivery | Review, then new tickets after confirmation; one revision |
+| Ticket expired after commit | Review, then reconciled from server state with no write |
+| Stale version | Conflict; a retry needs confirmation at the current version |
+| Replacement credential, same publisher | Delivered once or reconciled; the owned old envelope retired |
+| Another publisher, same local store | The author's envelopes kept; the other's writes went to review or were refused |
+| Registration shared by two pending revisions | Kept in either replay order; the later writer must confirm the current version |
+| Denied operation | Moved to review; an independent write applied |
+| `--expected-version` on a card never published | **Defect:** stayed pending and blocked every later write in the session. Fixed in `59ecab0` |
+
+Publishing, including each recovery attempt, asks for confirmation, and declining changes nothing. `sync pull` replays envelopes already confirmed without asking again.
+
+### Not covered: local quarantine
+
+Queued publication replay bypassing local quarantine is tracked separately in [issue #28](https://github.com/TAGISWILD/parallax/issues/28). It was not evaluated or changed here, and nothing above shows that replay respects quarantine.
