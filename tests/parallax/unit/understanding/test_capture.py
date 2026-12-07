@@ -508,6 +508,16 @@ def test_capture_delivery_rechecks_both_worktree_policies(
     )
 
 
+def _recreate_v8_schema(ledger: SqliteLedgerStore) -> None:
+    """Recreate the pre-integrity, pre-sync schema in the seeded test database."""
+    with ledger.write_transaction() as conn:
+        for table in ("sync_intent", "outbox", "projection_cache", "sync_state"):
+            conn.execute(f"DROP TABLE {table}")
+        for column in ("file_identity", "prefix_bytes", "prefix_sha256"):
+            conn.execute(f"ALTER TABLE transcript_source DROP COLUMN {column}")
+        conn.execute("UPDATE schema_meta SET value='8' WHERE key='contract_version'")
+
+
 @pytest.mark.parametrize(
     "mutation", ["replacement", "rewrite", "same_prefix_replacement", "consumed_rewrite", "legacy"]
 )
@@ -527,10 +537,7 @@ def test_changed_transcript_boundary_never_imports_or_delivers_unrelated_text(
             assert ledger.conn.execute("SELECT next_line FROM transcript_source").fetchone()[0] == 2
     if mutation == "legacy":
         with SqliteLedgerStore() as ledger:
-            # Recreate the real v8 source layout, then exercise the v9 upgrade.
-            for column in ("file_identity", "prefix_bytes", "prefix_sha256"):
-                ledger.conn.execute(f"ALTER TABLE transcript_source DROP COLUMN {column}")
-            ledger.conn.execute("UPDATE schema_meta SET value='8' WHERE key='contract_version'")
+            _recreate_v8_schema(ledger)
         write_lines(log, [claude_line("user", "unrelated_replacement_secret")], mode="a")
     else:
         lines = [
@@ -567,10 +574,7 @@ def test_v8_imported_rows_are_preserved_but_not_delivered_after_upgrade(
     claude.call("parallax_task_select", task_id=started["task_id"])
     secret = "unrelated_text_imported_by_v8"
     with SqliteLedgerStore() as ledger:
-        # Model an actual v8 source and a row already imported by the old writer.
-        for column in ("file_identity", "prefix_bytes", "prefix_sha256"):
-            ledger.conn.execute(f"ALTER TABLE transcript_source DROP COLUMN {column}")
-        ledger.conn.execute("UPDATE schema_meta SET value='8' WHERE key='contract_version'")
+        _recreate_v8_schema(ledger)
         ledger.conn.execute(
             "INSERT INTO transcript_entry "
             "(session_id,line,part,at,kind,tool,text,truncated,withheld,captured_at) "
