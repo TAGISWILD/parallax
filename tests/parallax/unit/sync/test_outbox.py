@@ -209,6 +209,68 @@ def test_quarantine_reconciles_uncertain_delivery_without_resending_after_restar
         assert restarted.operation(operation)["result"] == "suppressed"
 
 
+@pytest.mark.parametrize("old_result", [None, "delivery_uncertain", "suppression_required"])
+def test_verified_replacement_recovers_and_suppresses_submission(
+    cards: Cards, old_result: str | None
+) -> None:
+    tandem = Tandem()
+    original = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    operation = _publish(original, cards, revision)
+    original.flush()
+    quarantine = cards.store.quarantine(revision.card_id, "Review required")
+    if old_result == "suppression_required":
+        tandem.receipts[operation] = Receipt("applied", 1)
+    if old_result is not None:
+        original.flush()
+    assert original.operation(operation)["result"] == old_result
+    receipt = tandem.receipts.pop(operation, None)
+
+    tandem.scope = "other-publisher"
+    tandem.remote = PublicationState(0, 1, True)
+    other = Outbox(cards.ledger, tandem)
+    other.flush()
+    assert other.status() == []
+    assert original.operation(operation)["result"] == old_result
+
+    tandem.scope = "other-server"
+    original_origin = tandem.origin
+    tandem.origin = "https://elsewhere.example"
+    other_server = Outbox(cards.ledger, tandem)
+    receipt_reads = tandem.receipt_reads.copy()
+    assert other_server.status() == []
+    assert tandem.receipt_reads == receipt_reads
+    tandem.origin = original_origin
+
+    tandem.scope = "replacement-login"
+    tandem.remote = PublicationState(0, 1, True, frozenset({operation}))
+    replacement = Outbox(cards.ledger, tandem)
+    if receipt is not None:
+        tandem.receipts[operation] = receipt
+    replacement.flush()
+    if receipt is None:
+        assert replacement.operation(operation)["result"] == "delivery_uncertain"
+        tandem.receipts[operation] = Receipt("applied", 1)
+        replacement.flush()
+    assert replacement.status()[0]["result"] == "suppression_required"
+    assert tandem.receipt_reads[-1] == ("repo", operation)
+    assert [item["action"] for item in tandem.requests] == ["register_source", "submit"]
+
+    publication = str(replacement.operation(operation)["object_id"])
+    withdraw = replacement.enqueue(
+        "repo", Mutation("withdraw", publication, 1, {"revision_id": revision.revision_id})
+    )
+    replacement.flush()
+    assert replacement.operation(withdraw)["state"] == "applied"
+    assert replacement.operation(operation)["result"] == "suppressed"
+    cards.store.lift_quarantine(quarantine)
+    updated = cards.store.revise(revision.card_id, revision.revision_no, conclusion="Updated")
+    tandem.remote = PublicationState(0, 2, False)
+    later = _publish(replacement, cards, updated, version=2)
+    replacement.flush()
+    assert replacement.operation(later)["state"] == "applied"
+
+
 def test_lifecycle_intents_roll_back_with_the_outbox(cards: Cards) -> None:
     with cards.ledger.write_transaction() as db:
         db.execute(
@@ -396,6 +458,40 @@ def test_confirmed_denial_does_not_block_independent_writes(
         assert outbox.operation(denied)["result"] == "operation_denied"
         assert outbox.operation(denied)["state"] == "review"
         assert outbox.operation(independent)["state"] == "applied"
+
+
+def test_conflict_without_a_publication_is_confirmed_and_does_not_block(
+    cards: Cards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tandem = TandemTransport("https://tandem.example", "token")
+    sent: list[dict[str, object]] = []
+    tickets = iter(Ticket(str(number), "expiry") for number in range(1, 6))
+
+    def respond(path: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        sent.append(body)
+        stale = body["expected_version"] == 1
+        return 409 if stale else 200, {
+            "result": "conflict" if stale else "applied",
+            "operation_id": body["operation_id"],
+            "object_version": None if stale else int(body["action"] == "submit"),
+        }
+
+    monkeypatch.setattr(tandem, "ticket", lambda repo: next(tickets))
+    monkeypatch.setattr(tandem, "_request", respond)
+    revision = _concluded(cards)
+    outbox = Outbox(cards.ledger, tandem)
+    stale = _publish(outbox, cards, revision, version=1)
+    independent = outbox.enqueue("repo", Mutation("delete", "other", 2))
+    outbox.flush()
+    assert outbox.operation(stale)["state"] == "review"
+    assert outbox.operation(stale)["result"] == "conflict"
+    assert outbox.operation(stale)["object_version"] is None
+    assert outbox.operation(independent)["state"] == "applied"
+    again = _publish(outbox, cards, revision)
+    assert again != stale
+    outbox.flush()
+    assert outbox.operation(again)["state"] == "applied"
+    assert sent[-1]["expected_version"] is None and sent[-1]["depends_on"] == []
 
 
 class Keyring:

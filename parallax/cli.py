@@ -600,6 +600,7 @@ def sync_status(ctx: typer.Context) -> None:
             count: int | None = len(SyncClient(c.store, transport).pull())
         except SyncReadError:
             count = None
+        operations = Outbox(c.store, transport).status()
         with c.store.read_connection() as db:
             other_pending = db.execute(
                 "SELECT count(*) FROM outbox WHERE scope<>?", (transport.scope,)
@@ -609,7 +610,7 @@ def sync_status(ctx: typer.Context) -> None:
                 "origin": transport.origin,
                 "authorized": count is not None,
                 "projection_count": count,
-                "operations": Outbox(c.store, transport).status(),
+                "operations": operations,
                 "pending_other_sessions": other_pending,
             }
         )

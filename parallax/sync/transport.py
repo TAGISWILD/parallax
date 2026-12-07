@@ -201,9 +201,13 @@ class TandemTransport:
         result = body.get("result")
         if (status, result) in ((200, "applied"), (409, "conflict")):
             version = body.get("object_version")
-            if body.get("operation_id") != operation["operation_id"] or type(version) is not int:
+            # A conflict with a publication that does not exist has no current version.
+            absent = result == "conflict" and "object_version" in body and version is None
+            if body.get("operation_id") != operation["operation_id"] or not (
+                type(version) is int or absent
+            ):
                 raise SyncReadError("Invalid Tandem operation receipt.")
-            return Receipt(_text(result), version)
+            return Receipt(_text(result), version if type(version) is int else None)
         error = body.get("error")
         if (status, error) == (401, "unauthorised") and body.get("operation_denied") is True:
             return Receipt("operation_denied")

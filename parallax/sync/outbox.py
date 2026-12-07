@@ -18,6 +18,8 @@ from parallax.sync.transport import PublicationState, Receipt, Scalar, SyncReadE
 
 class MutationTransport(Protocol):
     @property
+    def origin(self) -> str: ...
+    @property
     def scope(self) -> str: ...
     def ticket(self, repo: str) -> Ticket: ...
     def apply(self, operation: dict[str, object]) -> Receipt: ...
@@ -116,15 +118,16 @@ class Outbox:
                 card_id,
             ):
                 raise ValueError("The local publication preview is blocked or has changed.")
+            self._recover_replacement_session()
             with self.ledger.read_connection() as db:
                 history = [
                     _Intent(*row)
                     for row in db.execute(
                         "SELECT scope,operation_id,action,revision_id,state,result,object_version,"
                         "attempted FROM sync_intent LEFT JOIN outbox USING (scope,operation_id) "
-                        "WHERE repo_id=? AND ((object_id=? AND action='submit') "
+                        "WHERE repo_id=? AND origin=? AND ((object_id=? AND action='submit') "
                         "OR (object_id=? AND action='register_source')) ORDER BY sync_intent.rowid DESC",
-                        (repo, publication, source),
+                        (repo, self.transport.origin, publication, source),
                     )
                 ]
             active = [item for item in history if item.scope == self.scope]
@@ -229,7 +232,9 @@ class Outbox:
                         self._supersede(db, superseded)
                         operation_id = prior.operation_id if prior is not None else str(uuid4())
                         db.execute(
-                            "INSERT INTO sync_intent VALUES (?,?,?,?,?,?,'applied','reconciled',?) "
+                            "INSERT INTO sync_intent (scope,operation_id,repo_id,object_id,action,"
+                            "revision_id,state,result,object_version,origin) "
+                            "VALUES (?,?,?,?,?,?,'applied','reconciled',?,?) "
                             "ON CONFLICT(scope,operation_id) DO UPDATE SET state='applied', "
                             "result='reconciled',object_version=excluded.object_version",
                             (
@@ -240,6 +245,7 @@ class Outbox:
                                 "submit",
                                 revision_id,
                                 remote.publication_version,
+                                self.transport.origin,
                             ),
                         )
                     return operation_id
@@ -358,8 +364,8 @@ class Outbox:
                     "depends_on": list(mutation.depends_on),
                 }
                 db.execute(
-                    "INSERT INTO sync_intent (scope,operation_id,repo_id,object_id,action,revision_id,state) "
-                    "VALUES (?,?,?,?,?,?,'pending')",
+                    "INSERT INTO sync_intent (scope,operation_id,repo_id,object_id,action,revision_id,state,origin) "
+                    "VALUES (?,?,?,?,?,?,'pending',?)",
                     (
                         self.scope,
                         ticket.operation_id,
@@ -367,6 +373,7 @@ class Outbox:
                         mutation.object_id,
                         mutation.action,
                         mutation.payload.get("revision_id"),
+                        self.transport.origin,
                     ),
                 )
                 db.execute(
@@ -495,8 +502,58 @@ class Outbox:
             db.execute("DELETE FROM outbox WHERE scope=? AND operation_id=?", (scope, operation_id))
         return blocked
 
+    def _recover_replacement_session(self) -> None:
+        """Transfer held submissions only after Tandem verifies this publisher."""
+        with self.ledger.write_transaction() as db:
+            db.execute(
+                "UPDATE sync_intent SET origin=? WHERE scope=? AND origin IS NULL",
+                (self.transport.origin, self.scope),
+            )
+        with self.ledger.read_connection() as db:
+            rows = db.execute(
+                "SELECT scope,operation_id,repo_id,object_id,revision_id,result,request_json,card_id "
+                "FROM sync_intent LEFT JOIN outbox USING (scope,operation_id) "
+                "WHERE scope<>? AND origin=? AND action='submit' AND "
+                "(result IN ('delivery_uncertain','suppression_required') "
+                "OR (state='pending' AND attempted=1))",
+                (self.scope, self.transport.origin),
+            ).fetchall()
+        for scope, operation_id, repo, publication, revision, result, raw, card_id in rows:
+            request = json.loads(raw) if raw is not None else None
+            if result is None and (request is None or self._eligible(request, card_id)):
+                continue
+            try:
+                receipt = self.transport.operation_receipt(repo, operation_id)
+                if receipt is None:
+                    if request is not None:
+                        source = request["payload"]["source_id"]
+                    else:
+                        local = SqliteCardStore(self.ledger).revision(revision)
+                        source = self.source_id(repo, local.card_id)
+                    remote = self.transport.publication_state(
+                        repo, source, publication, revision, (operation_id,)
+                    )
+                    if operation_id not in remote.owned_operations:
+                        continue
+            except (SyncReadError, ValueError, NotFoundError):
+                continue
+            old_key = (scope, operation_id)
+            with self.ledger.write_transaction() as db:
+                db.execute(
+                    "UPDATE sync_intent SET scope=?,state='review',result=? "
+                    "WHERE scope=? AND operation_id=?",
+                    (self.scope, result or "delivery_uncertain", *old_key),
+                )
+                db.execute(
+                    "UPDATE outbox SET scope=? WHERE scope=? AND operation_id=?",
+                    (self.scope, *old_key),
+                )
+            if receipt is not None and result != "suppression_required":
+                self._record_reconciled_receipt(self.scope, operation_id, receipt, blocked=True)
+
     def flush(self) -> None:
         with self._lock():
+            self._recover_replacement_session()
             with self.ledger.read_connection() as db:
                 rows = db.execute(
                     "SELECT outbox.operation_id, request_json, card_id, attempted, result, repo_id "
@@ -560,15 +617,21 @@ class Outbox:
             return
         payload = request["payload"]
         revision_id = payload.get("revision_id") if isinstance(payload, dict) else None
-        db.execute(
+        retired = db.execute(
             "UPDATE sync_intent SET result='suppressed' WHERE scope=? AND repo_id=? AND object_id=? "
-            "AND action='submit' AND result='suppression_required' "
-            "AND (?='delete' OR revision_id=?)",
+            "AND action='submit' AND result IN ('suppression_required','delivery_uncertain') "
+            "AND (?='delete' OR revision_id=?) RETURNING operation_id",
             (self.scope, request["scope"], request["object_id"], action, revision_id),
+        ).fetchall()
+        db.executemany(
+            "DELETE FROM outbox WHERE scope=? AND operation_id=?",
+            [(self.scope, row[0]) for row in retired],
         )
 
     def status(self) -> list[dict[str, object]]:
-        return self._operations()
+        with self._lock():
+            self._recover_replacement_session()
+            return self._operations()
 
     def operation(self, operation_id: str) -> dict[str, object]:
         return self._operations(operation_id)[0]

@@ -197,6 +197,8 @@ Use `parallax sync publish REVISION --audience team --repo TANDEM_REPO_UUID` to 
 
 Deploy the [S08 Tandem patch](../patches/P6-S08-tandem-operation-receipts.patch) and its migration to enable read-only reconciliation of exact operation receipts. Parallax holds an uncertain blocked submission for review while the endpoint or its receipt is unavailable.
 
+After re-login at the same Tandem origin, status and pull recover held submissions when Tandem verifies that the current publisher owns the operation. A confirmed withdrawal or publication deletion resolves those recovered reviews. Older entries without an origin are bound to their server when accessed from the original session.
+
 After replacing a session or reaching review because a ticket or dependency failed, preview and confirm the revision again. Tandem checks the publisher's current source and publication state before the client requests new tickets. An already submitted revision is recorded as reconciled. A changed publication version requires a fresh confirmation with that version. Earlier envelopes from another session are retained when Tandem cannot confirm their ticket ownership. If an earlier submission was attempted, a replacement ticket also requires its exact receipt. A confirmed permission denial moves the operation to review and lets independent writes proceed.
 
 The merged client upgrades SQLite stores to contract v12. Stores from `main` apply the sync migrations after the existing migrations through v9. Stores from the original `p6` branch already have some or all of the sync schema at v5–v7. The upgrader identifies that schema and applies the missing migrations in one transaction, keeping the store ID, cursor, cached projections, outbox, and publication intents.

@@ -31,4 +31,5 @@ export TANDEM_S09_COMPOSE=1
 export TANDEM_S09_WEB_ORIGIN="http://$("${compose[@]}" port postgres 3000)"
 export TANDEM_S09_MCP_URL="http://$("${compose[@]}" port postgres 8090)/mcp/"
 export TANDEM_S09_WAKE_URL="ws://$("${compose[@]}" port postgres 8080)/api/parallax/v1/wake"
-python -m pytest -q tests/parallax/acceptance/test_c_production_roles_and_tenant_boundaries.py
+python -m pytest -q tests/parallax/acceptance/test_c_production_roles_and_tenant_boundaries.py \
+    tests/parallax/acceptance/test_c_outbox_recovery.py

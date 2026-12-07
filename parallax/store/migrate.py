@@ -41,6 +41,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(11, "011_projection_cache_expiry.sql"),
     Migration(12, "012_sync_intents.sql"),
     Migration(13, "013_sync_delivery.sql"),
+    Migration(14, "014_sync_intent_origin.sql"),
 )
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
@@ -138,12 +139,14 @@ def _check_sync_schema(conn: sqlite3.Connection, tables: set[str], version: int)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)")}
     indexes = {row[1] for row in conn.execute("PRAGMA index_list(sync_intent)")}
     delivery = {row[1] for row in conn.execute("PRAGMA table_info(outbox)")}
+    intent_columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_intent)")}
     if (
         not _SYNC_TABLES.issubset(tables)
         or ("validated_at" in columns) != (version >= 11)
         or ("sync_intent" in tables) != (version >= 12)
         or ("sync_intent_object" in indexes) != (version >= 12)
         or ({"card_id", "attempted"} <= delivery) != (version >= 13)
+        or ("origin" in intent_columns) != (version >= 14)
     ):
         raise IncompatibleStoreError("sync schema does not match the store's contract version")
 
@@ -170,6 +173,9 @@ def _pending_migrations(
         _check_sync_schema(conn, tables, sync_version)
         return [*migrations[4:9], *migrations[sync_version:]]
 
+    # A main client could carry an original p6 v5 store on to 8 or 9.
+    if version <= 9 and tables & (_SYNC_TABLES | {"sync_intent"}):
+        raise IncompatibleStoreError("store has both colliding migration histories")
     _check_lineage(conn, version, migrations)
     if version >= 10:
         _check_sync_schema(conn, tables, version)

@@ -335,6 +335,45 @@ def test_original_p6_store_upgrades_without_replaying_sync_sql(
         assert migrate(store.conn, lock).from_version == CONTRACT_VERSION
 
 
+def _contents(path: Path) -> list[str]:
+    """Every table definition and row, to show that a refused open wrote nothing."""
+    conn = sqlite3.connect(path)
+    try:
+        return list(conn.iterdump())
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("sync_files", "main_through"),
+    [(1, 5), (2, 6), (3, 7), (1, 8), (1, 9)],
+)
+def test_mixed_migration_histories_are_refused_without_writes(
+    tmp_path: Path, sync_files: int, main_through: int
+) -> None:
+    """An original p6 store that also received main's tables, as a main client left it."""
+    conn = connect(tmp_path / DB_FILENAME)
+    migrate(conn, tmp_path / MIGRATION_LOCK_FILENAME, migrations=MIGRATIONS[:4])
+    sync = [m.name for m in MIGRATIONS[9 : 9 + sync_files]]
+    # main's v6 client accepted a p6 v5 store and applied 006 onwards over it.
+    main = [m.name for m in MIGRATIONS[4 if main_through == 5 else 5 : main_through]]
+    for name in [*sync, *main]:
+        for statement in split_statements(load_schema(name)):
+            conn.execute(statement)
+    version = max(4 + sync_files, main_through)
+    conn.execute(
+        "UPDATE schema_meta SET value=? WHERE key='contract_version'",
+        (str(version),),
+    )
+    conn.execute("INSERT INTO outbox VALUES ('scope','op','expiry','{}')")
+    conn.close()
+    before = _contents(tmp_path / DB_FILENAME)
+
+    with pytest.raises(IncompatibleStoreError, match="both colliding migration histories"):
+        SqliteLedgerStore(tmp_path)
+    assert _contents(tmp_path / DB_FILENAME) == before
+
+
 def test_failed_migration_rolls_back_completely(tmp_path: Path) -> None:
     conn = connect(tmp_path / DB_FILENAME)
     migrate(conn, tmp_path / "lock")
