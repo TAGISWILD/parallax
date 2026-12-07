@@ -262,6 +262,40 @@ def test_confirmed_denial_does_not_block_independent_writes(
         assert outbox.operation(independent)["state"] == "applied"
 
 
+def test_conflict_without_a_publication_is_confirmed_and_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tandem = TandemTransport("https://tandem.example", "token")
+    sent: list[dict[str, object]] = []
+    tickets = iter(Ticket(str(number), "expiry") for number in range(1, 6))
+
+    def respond(path: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        sent.append(body)
+        stale = body["expected_version"] == 1
+        return 409 if stale else 200, {
+            "result": "conflict" if stale else "applied",
+            "operation_id": body["operation_id"],
+            "object_version": None if stale else int(body["action"] == "submit"),
+        }
+
+    monkeypatch.setattr(tandem, "ticket", lambda repo: next(tickets))
+    monkeypatch.setattr(tandem, "_request", respond)
+    with SqliteLedgerStore(tmp_path / "store") as ledger:
+        outbox = Outbox(ledger, tandem)
+        stale = outbox.publish("repo", "card", "revision", {"title": "Reviewed"}, version=1)
+        independent = outbox.enqueue("repo", Mutation("delete", "other", 2))
+        outbox.flush()
+        assert outbox.operation(stale)["state"] == "review"
+        assert outbox.operation(stale)["result"] == "conflict"
+        assert outbox.operation(stale)["object_version"] is None
+        assert outbox.operation(independent)["state"] == "applied"
+        again = outbox.publish("repo", "card", "revision", {"title": "Reviewed"})
+        assert again != stale
+        outbox.flush()
+        assert outbox.operation(again)["state"] == "applied"
+        assert sent[-1]["expected_version"] is None and sent[-1]["depends_on"] == []
+
+
 class Keyring:
     def __init__(self) -> None:
         self.slots: dict[str, str] = {}
