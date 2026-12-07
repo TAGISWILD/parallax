@@ -425,6 +425,46 @@ def test_search_reports_empty_only_when_it_finished(
     assert partial["evidence"] == []
 
 
+def test_a_revision_beyond_the_scan_limit_does_not_hide_admitted_evidence(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped_agent(capture)
+    _save_understanding(capture, _understanding("numbat summary", "numbat idea", "numbat check"))
+    successor = _accept(capture)
+    monkeypatch.setattr(evidence, "MAX_SCAN_RECORDS", 2)  # both checkpoints, no revision
+
+    brief = successor.brief()
+
+    assert brief["status"] == "ok" and brief["search_incomplete"], brief
+    assert [i["type"] for i in brief["evidence"]] == ["test_run", "file_edit"]
+    # An unfinished read cannot claim that nothing was saved.
+    assert not any(line.startswith("No ") for line in brief["limitations"])
+    assert successor.search("redirect")["evidence"]
+
+
+def test_withdrawal_is_noticed_when_the_revision_was_never_loaded(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped_agent(capture)
+    uid = _save_understanding(
+        capture, _understanding("numbat summary", "numbat idea", "numbat check")
+    )
+    successor = _accept(capture)
+    monkeypatch.setattr(evidence, "MAX_SCAN_RECORDS", 2)
+    deliveries: list[int] = []
+
+    def withdraw(_self: HandoffEvidence) -> None:
+        deliveries.append(1)
+        with SqliteLedgerStore() as ledger:
+            SqliteUnderstandingStore(ledger).withdraw(uid)
+
+    monkeypatch.setattr(HandoffEvidence, "_before_delivery", withdraw)
+    result = successor.brief()
+
+    assert len(deliveries) == 2, "the first prepared result is discarded"
+    assert result["status"] == "ok" and result["evidence"]
+
+
 def test_an_oversized_unit_is_omitted_whole(capture: Capture) -> None:
     _stopped_agent(capture)
     long = "do not retry the redirect " + "é " * 900  # six bytes each once escaped

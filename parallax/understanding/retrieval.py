@@ -158,7 +158,6 @@ class _View:
     destination: Destination
     approval: Approval
     boundary: Boundary
-    revision: evidence.Revision | None
     units: list[Unit]
     scan: Scan
     sources_dropped: bool
@@ -312,22 +311,23 @@ class HandoffEvidence:
         scan = Scan()
         boundary = evidence.load_boundary(self.ledger, handoff, scan)
         globs = self._globs(boundary)
-        revision = evidence.select_revision(self.ledger, boundary, scan)
+        head = evidence.revision_head(self.ledger, boundary)
+        revision = evidence.load_revision(self.ledger, head, scan)
         found = evidence.units(boundary, revision, approval.fields, globs)
-        fence = self._fence_values(approval, globs, revision)
+        fence = self._fence_values(approval, globs, head)
         dropped = any(value is None for value in globs.values())
-        return _View(reg, destination, approval, boundary, revision, found, scan, dropped, fence)
+        return _View(reg, destination, approval, boundary, found, scan, dropped, fence)
 
     @staticmethod
     def _fence_values(
         approval: Approval,
         globs: Mapping[str, tuple[str, ...] | None],
-        revision: evidence.Revision | None,
+        head: evidence.RevisionHead | None,
     ) -> tuple[object, ...]:
         return (
             approval.fields,
             tuple(sorted(globs.items())),
-            None if revision is None else revision.understanding_id,
+            None if head is None else head.understanding_id,
         )
 
     def _fence(
@@ -338,7 +338,7 @@ class HandoffEvidence:
         return self._fence_values(
             self._approval(self.destination_for(successor)),
             self._globs(boundary),
-            evidence.select_revision(self.ledger, boundary, Scan()),
+            evidence.revision_head(self.ledger, boundary),
         )
 
     def _record(self, destination: Destination, output: str) -> None:
@@ -438,7 +438,8 @@ class HandoffEvidence:
                 out.append("Some captured events are outside these checkpoints and not included.")
         if view.sources_dropped:
             out.append("Some sources could not be verified and are not included.")
-        if brief and Field.UNDERSTANDING in allowed:
+        complete = not (view.scan.reached or view.sources_dropped)
+        if brief and complete and Field.UNDERSTANDING in allowed:
             kinds = {u.type for u in view.units if u.field is Field.UNDERSTANDING}
             if not kinds:
                 out.append("No saved understanding is available: rationale is unknown.")

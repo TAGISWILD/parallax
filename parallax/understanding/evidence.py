@@ -102,12 +102,18 @@ class Boundary:
 
 
 @dataclass(frozen=True, slots=True)
-class Revision:
+class RevisionHead:
     understanding_id: str
     session_id: str
     author: str
     distance: int  # of its carrier from the selected checkpoint
     withheld: tuple[str, ...]
+    size: int  # of its content, charged to the scan when loaded
+
+
+@dataclass(frozen=True, slots=True)
+class Revision:
+    head: RevisionHead
     content: UnderstandingContent
 
 
@@ -249,8 +255,13 @@ def load_boundary(ledger: SqliteLedgerStore, handoff: Handoff, scan: Scan) -> Bo
         )
 
 
-def select_revision(ledger: SqliteLedgerStore, boundary: Boundary, scan: Scan) -> Revision | None:
-    """The newest non-withdrawn revision carried inside the boundary; never a later one."""
+def revision_head(ledger: SqliteLedgerStore, boundary: Boundary) -> RevisionHead | None:
+    """Which revision the boundary selects: the newest non-withdrawn one it carries,
+    never a later one.
+
+    Metadata only, outside the scan budget, so the answer does not depend on how much
+    of the budget the ancestry used. Delivery re-reads it to notice a withdrawal.
+    """
     if ledger.contract_version < 7 or not boundary.lineage:
         return None
     carriers = [c.checkpoint_id for c in boundary.lineage]
@@ -263,24 +274,33 @@ def select_revision(ledger: SqliteLedgerStore, boundary: Boundary, scan: Scan) -
             "ORDER BY revision_no DESC LIMIT 1",
             (boundary.task.task_id, *carriers),
         ).fetchone()
-        if row is None or not scan.admit(int(row[5])):
-            return None
-        content = conn.execute(
-            "SELECT content_json FROM understanding_revision "
-            "WHERE understanding_id = ? AND withdrawn_at IS NULL",
-            (row[0],),
-        ).fetchone()
-    if content is None or content[0] is None:
+    if row is None:
         return None
-    withheld = json.loads(str(row[4]))
-    return Revision(
+    return RevisionHead(
         understanding_id=str(row[0]),
         session_id=str(row[1]),
         author=str(row[2]),
         distance=carriers.index(str(row[3])),
-        withheld=tuple(str(v) for v in withheld),
-        content=decode_content(str(content[0])),
+        withheld=tuple(str(v) for v in json.loads(str(row[4]))),
+        size=int(row[5]),
     )
+
+
+def load_revision(
+    ledger: SqliteLedgerStore, head: RevisionHead | None, scan: Scan
+) -> Revision | None:
+    """The selected revision's content, if the scan budget admits it."""
+    if head is None or not scan.admit(head.size):
+        return None
+    with ledger.read_connection() as conn:
+        row = conn.execute(
+            "SELECT content_json FROM understanding_revision "
+            "WHERE understanding_id = ? AND withdrawn_at IS NULL",
+            (head.understanding_id,),
+        ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return Revision(head, decode_content(str(row[0])))
 
 
 # ------------------------------------------------------------- coverage records
@@ -398,7 +418,7 @@ def _citations(refs: tuple[EvidenceRef, ...], boundary: Boundary) -> tuple[Citat
 
 
 def _revision_units(boundary: Boundary, revision: Revision) -> list[Unit]:
-    c = revision.content
+    c, head = revision.content, revision.head
     out: list[Unit] = []
 
     def add(
@@ -408,21 +428,21 @@ def _revision_units(boundary: Boundary, revision: Revision) -> list[Unit]:
         text: str | None = None,
         refs: tuple[EvidenceRef, ...] = (),
     ) -> None:
-        if isinstance(value, Gap) or value == WITHHELD_MARK or path in revision.withheld:
+        if isinstance(value, Gap) or value == WITHHELD_MARK or path in head.withheld:
             return
         body = text or value
         cited = " ".join(e.ref for e in refs)
         out.append(
             Unit(
-                ref=f"understanding:{revision.understanding_id}#{path}",
+                ref=f"understanding:{head.understanding_id}#{path}",
                 type=kind,
                 field=Field.UNDERSTANDING,
-                session_id=revision.session_id,
-                by=revision.author,
+                session_id=head.session_id,
+                by=head.author,
                 text=body,
                 search_text=f"{body} {cited}",
                 paths=tuple(e.ref for e in refs),
-                order=(revision.distance, len(out)),
+                order=(head.distance, len(out)),
                 citations=_citations(refs, boundary),
             )
         )
@@ -523,12 +543,14 @@ __all__ = [
     "Boundary",
     "Citation",
     "Revision",
+    "RevisionHead",
     "Scan",
     "Unit",
     "coverage",
     "find_handoff",
     "load_boundary",
+    "load_revision",
     "observation",
-    "select_revision",
+    "revision_head",
     "units",
 ]
