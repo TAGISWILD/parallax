@@ -58,6 +58,7 @@ from parallax.handoff.render import _literal
 from parallax.handoff.resume import ResumeService, Selection
 from parallax.store.sqlite import SqliteLedgerStore
 from parallax.understanding.capture import Digest, TranscriptCapture, build_digest, safe_sync
+from parallax.understanding.retrieval import HandoffEvidence
 from parallax.understanding.store import SqliteUnderstandingStore
 
 DEFAULT_BUDGET = 24_000  # bytes of framed output (the delivery default counter)
@@ -547,6 +548,30 @@ class UnderstandingService:
             },
         }
 
+    # ----------------------------------------------------- handoff evidence
+
+    def handoff_evidence(self) -> HandoffEvidence:
+        """Read-only brief and search for the handoff this app session accepted."""
+
+        def hint(destination: Destination, missing: frozenset[Field]) -> str:
+            point = "" if destination.point == "mcp" else f" --point {destination.point}"
+            return (
+                f"Not approved for this app: {', '.join(sorted(f.value for f in missing))}. "
+                "The person can run: parallax understanding approve --evidence "
+                f"--adapter {destination.adapter} --provider {destination.provider} "
+                f"--version {destination.adapter_version}{point}"
+            )
+
+        return HandoffEvidence(
+            self.cwd,
+            self.ledger,
+            destination_for=lambda _successor: self.host.destination,
+            approve=lambda _destination: self._approved(),
+            approval_hint=hint,
+            binding=(self.host.adapter, self.host.session_ref),
+            ask=self.ask,
+        )
+
     # ----------------------------------------------------------------- reads
 
     def _meta(
@@ -735,9 +760,16 @@ class UnderstandingService:
         task = self.selected_task(reg)
         session = self.ledger.find_session(self.host.adapter, self.host.session_ref)
         if session is not None and session.session_id == task.holder_session_id:
+            accepted = [
+                h.handoff_id
+                for h in self.ledger.handoffs(task.task_id)
+                if h.successor_session_id == session.session_id
+                and h.resulting_generation == task.holder_generation
+            ]
             return {
                 "task_id": task.task_id,
                 "already_holder": True,
+                "handoff_id": accepted[-1] if accepted else None,
                 "binding": self._binding(session),
             }
         found = self._predecessor_digest(task, session)  # also catches up capture first
@@ -843,6 +875,7 @@ class UnderstandingService:
                 record,
                 found,
                 approval,
+                handoff_id=handoff.handoff_id,
                 committed_generation=handoff.resulting_generation,
                 budget=budget,
                 recovered=True,
@@ -901,7 +934,7 @@ class UnderstandingService:
                         expected_current_checkpoint_id=selection.expected_current_checkpoint_id,
                     ),
                 )
-                if not result.ok:
+                if not result.ok or result.handoff is None:
                     raise UnderstandingError(
                         "takeover_" + result.reason,
                         "takeover failed; nothing changed. Preview again.",
@@ -916,6 +949,7 @@ class UnderstandingService:
             record,
             found,
             approval,
+            handoff_id=result.handoff.handoff_id,
             committed_generation=result.current_generation,
             budget=budget,
         )
@@ -929,6 +963,7 @@ class UnderstandingService:
         found: tuple[Session, Digest] | None,
         approval: Approval,
         *,
+        handoff_id: str,
         committed_generation: int,
         budget: int = DEFAULT_BUDGET,
         recovered: bool = False,
@@ -944,6 +979,7 @@ class UnderstandingService:
         response: dict[str, Any] = {
             "task_id": task.task_id,
             "took_over": True,
+            "handoff_id": handoff_id,
             "already_holder": recovered,
             "holder_generation": committed_generation,
             "understanding": None if record is None else self._meta(record, task, reg),
@@ -962,7 +998,9 @@ class UnderstandingService:
             "instructions": (
                 "Before editing: state your own understanding, what is still uncertain, "
                 "and the next check; verify anything labelled stale. Then save your "
-                "understanding with the next_save values."
+                "understanding with the next_save values. For recorded edits, test "
+                "outcomes and their sources, call parallax_handoff_brief with this "
+                "workspace and handoff_id, or parallax_handoff_search for one topic."
             ),
         }
         try:
