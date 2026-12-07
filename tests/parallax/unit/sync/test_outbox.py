@@ -538,3 +538,61 @@ def test_file_fallback_can_be_read_only_by_current_user(
         store.profile.chmod(0o644)
         with pytest.raises(OSError, match="accessible to other users"):
             store.load()
+
+
+def test_real_v12_queue_can_be_bound_after_original_token_is_lost(cards: Cards) -> None:
+
+    revision = _concluded(cards)
+    reviewed = team_fields(preview(cards.store, revision, "team"))
+    home = cards.ledger.root
+    cards.ledger.close()
+    import sqlite3
+
+    from parallax.store.limits import DB_FILENAME
+
+    db = sqlite3.connect(home / DB_FILENAME)
+    db.execute("ALTER TABLE sync_intent DROP COLUMN origin")
+    db.execute("ALTER TABLE outbox DROP COLUMN card_id")
+    db.execute("ALTER TABLE outbox DROP COLUMN attempted")
+    db.execute("UPDATE schema_meta SET value='12' WHERE key='contract_version'")
+    source = Outbox.source_id("repo", revision.card_id)
+    publication = Outbox._publication_id("repo", revision.card_id)
+    request = {
+        "scope": "repo",
+        "object_id": publication,
+        "payload": {
+            "source_id": source,
+            "revision_id": revision.revision_id,
+            "projection": reviewed,
+        },
+    }
+    db.execute(
+        "INSERT INTO sync_intent VALUES (?,?,?,?,?,?,'pending',NULL,NULL)",
+        ("lost-login", "legacy-ticket", "repo", publication, "submit", revision.revision_id),
+    )
+    db.execute(
+        "INSERT INTO outbox VALUES (?,?,?,?)",
+        ("lost-login", "legacy-ticket", "expiry", json.dumps(request)),
+    )
+    db.commit()
+    db.close()
+    tandem = Tandem()
+    tandem.scope = "replacement"
+    with SqliteLedgerStore(home) as ledger:
+        SqliteCardStore(ledger).quarantine(revision.card_id, "Review")
+        box = Outbox(ledger, tandem)
+        box.flush()
+        assert tandem.receipt_reads == []
+        assert box.status()[0]["result"] == "legacy_origin_required"
+        tandem.remote = PublicationState(0, 1, True)
+        with pytest.raises(ValueError, match="ownership"):
+            box.bind_legacy("legacy-ticket")
+        tandem.remote = PublicationState(0, 1, True, frozenset({"legacy-ticket"}))
+        tandem.receipts["legacy-ticket"] = Receipt("applied", 1)
+        assert box.bind_legacy("legacy-ticket")["result"] == "suppression_required"
+        assert tandem.requests == []
+        box.enqueue(
+            "repo", Mutation("withdraw", publication, 1, {"revision_id": revision.revision_id})
+        )
+        box.flush()
+        assert box.operation("legacy-ticket")["result"] == "suppressed"

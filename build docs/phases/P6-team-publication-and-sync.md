@@ -256,3 +256,5 @@ the runtime database roles and their privileges (owner? BYPASSRLS?); how workspa
 map to tenants; and whether a new apps/parallax-publication service or an extension of
 an existing app fits better. Then propose edits to the P6 doc's API sketch and slices.
 ```
+
+Legacy submissions whose original login is unavailable appear in sync status as legacy_origin_required. Run parallax sync bind-legacy OPERATION_ID against the intended Tandem origin to verify publisher ownership and bind that entry for receipt reconciliation. Confirmed deliveries then require explicit withdrawal.

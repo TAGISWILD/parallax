@@ -628,10 +628,55 @@ class Outbox:
             [(self.scope, row[0]) for row in retired],
         )
 
+    def bind_legacy(self, operation_id: str) -> dict[str, object]:
+        """Explicitly bind an unbound legacy submission after server verification."""
+        with self._lock():
+            with self.ledger.read_connection() as db:
+                rows = db.execute(
+                    "SELECT scope,repo_id,object_id,revision_id,request_json FROM sync_intent "
+                    "JOIN outbox USING (scope,operation_id) WHERE operation_id=? "
+                    "AND origin IS NULL AND action='submit' AND attempted=1",
+                    (operation_id,),
+                ).fetchall()
+            if len(rows) != 1:
+                raise ValueError("Choose one unbound legacy submission from sync status.")
+            scope, repo, publication, revision, raw = rows[0]
+            request = json.loads(raw)
+            remote = self.transport.publication_state(
+                repo, request["payload"]["source_id"], publication, revision, (operation_id,)
+            )
+            if operation_id not in remote.owned_operations:
+                raise ValueError("Tandem could not verify ownership of this legacy operation.")
+            with self.ledger.write_transaction() as db:
+                db.execute(
+                    "UPDATE sync_intent SET origin=?,state='review',result='delivery_uncertain' "
+                    "WHERE scope=? AND operation_id=? AND origin IS NULL",
+                    (self.transport.origin, scope, operation_id),
+                )
+            self._recover_replacement_session()
+            self._reconcile_blocked(repo, operation_id)
+            return self.operation(operation_id)
+
     def status(self) -> list[dict[str, object]]:
         with self._lock():
             self._recover_replacement_session()
-            return self._operations()
+            operations = self._operations()
+            with self.ledger.read_connection() as db:
+                rows = db.execute(
+                    "SELECT operation_id,repo_id,object_id,revision_id FROM sync_intent "
+                    "JOIN outbox USING (scope,operation_id) WHERE origin IS NULL "
+                    "AND action='submit' AND attempted=1 AND scope<>?",
+                    (self.scope,),
+                ).fetchall()
+            operations.extend(
+                dict(
+                    zip(("operation_id", "repo_id", "object_id", "revision_id"), row, strict=True),
+                    state="review",
+                    result="legacy_origin_required",
+                )
+                for row in rows
+            )
+            return operations
 
     def operation(self, operation_id: str) -> dict[str, object]:
         return self._operations(operation_id)[0]

@@ -659,6 +659,16 @@ def _tandem_id(value: str) -> str:
         raise ValueError("A Tandem UUID is required.") from None
 
 
+@sync_app.command("bind-legacy")
+@guarded
+def sync_bind_legacy(ctx: typer.Context, operation_id: str) -> None:
+    """Bind a legacy submission to the current Tandem origin after ownership verification."""
+    from parallax.sync.outbox import Outbox
+
+    with _sync_context(ctx) as (c, transport):
+        _emit(Outbox(c.store, transport).bind_legacy(_tandem_id(operation_id)))
+
+
 @sync_app.command("cancel")
 @guarded
 def sync_cancel(
