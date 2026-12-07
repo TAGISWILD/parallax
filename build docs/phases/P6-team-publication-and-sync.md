@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S00 inspection recorded on `p6`; its docs-only merge remains open. S01 through S09 implemented. S10 passed locally; hosted Stage C and staging recovery evidence remain open. |
+| **Status** | D9–D12 approved. S00 merged. S01 through S09 implemented. S10 passed locally; hosted Stage C and staging recovery evidence remain open. |
 
 ## Goal
 
@@ -63,13 +63,13 @@ Manual discovery uses search and publication reads. Search applies current field
 
 ## Slices
 
-### S00 · Inspect tandem-core and fix the plan  [ ]
+### S00 · Inspect tandem-core and fix the plan  [x]
 
 - Read the files above. Write findings into this doc: where auth, principals, RLS, events and outbox live; whether to extend existing services or add `apps/parallax-publication`; how tenants map to workspaces; which runtime database roles exist and their privileges.
 - Confirm that the prerequisite MCP tools from earlier designs (`tandem_release_entity` and friends) are not needed for manual discovery; list anything that is.
 - Update the API sketch and slices below if the inspection changes them. Merge as a docs-only PR.
 
-The inspection and plan changes are in docs-only commit `bd054e2` on `p6`. The local `origin/main` reference does not contain that commit.
+The inspection and plan changes were recorded in `bd054e2` on `p6` and merged into `main` in [docs-only PR #26](https://github.com/TAGISWILD/parallax/pull/26).
 
 #### Tandem findings and integration decisions
 
