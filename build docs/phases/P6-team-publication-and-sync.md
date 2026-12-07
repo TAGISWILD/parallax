@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S00 merged. S01 through S09 implemented. S10 passed locally; hosted Stage C and staging recovery evidence remain open. |
+| **Status** | **Implementation complete on `p6`.** D9–D12 approved, S00 merged, and S01 through S09 implemented. S10 passed locally. Hosted CI and the staging restore drill are deferred. The M3 gate remains open. |
 
 ## Goal
 
@@ -213,7 +213,7 @@ The local Docker run passed against the patched Tandem source. The revoked socke
 
 Run `python tests/benchmarks/parallax/gate.py M3` from Parallax with the S05, S08 and S09 acceptance settings and the Tandem test settings in `tests/parallax/acceptance/test_c_tandem_m3.py`. Use disposable fixture databases for operations, projection revocation, rebuild, client restore, the access matrix, claims, and scheduled purge. Tests that load the same projection fixture require separate databases. The claims fixture uses one web process and two gateways against its database. The purge fixture uses a running orchestrator connected as `tandem_orch`. Run the Node suites from a Tandem checkout with S01–S07 applied and the relevant workspace dependencies installed.
 
-See the [local M3 results](../gates.md#m3-local-run-on-2026-12-07) and the [evidence needed to close M3](../gates.md#m3-closeout-evidence).
+Local verification is complete. Hosted CI and the staging restore drill are deferred. See the [local M3 results](../gates.md#m3-local-run-on-2026-12-07) and the [evidence needed to close M3](../gates.md#m3-closeout-evidence).
 
 ---
 

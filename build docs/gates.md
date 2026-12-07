@@ -12,7 +12,7 @@ A gate passes only when its fixtures are green in CI and the result is recorded 
 | M2 | Stage B: deliberate lookup | _pending_ | | | | |
 | M2 | Stage B: automation (benefit, precision, harm, applicability) | _pending_ | | | | |
 | M2 | Stage B2: each addition pays for itself; hosted fixtures | _pending_ | | | | |
-| M3 | Stage C: access matrix, replay, rebuild, restore, purge targets, 95% within 5 s | Local pass / hosted pending | `1a476ae7ba6b7942f3219c0bd767dfa9d71fff92` | 2026-12-07 | Local acceptance run and staging inspection | [Local M3 evidence](#m3-local-run-on-2026-12-07), [staging backup findings](#m3-staging-backup-inspection-on-2026-12-07) |
+| M3 | Stage C: access matrix, replay, rebuild, restore, purge targets, 95% within 5 s | Local pass. Hosted CI and staging restore deferred. Gate open. | `1a476ae7ba6b7942f3219c0bd767dfa9d71fff92` | 2026-12-07 | Local acceptance run and staging inspection | [Local M3 evidence](#m3-local-run-on-2026-12-07), [staging backup findings](#m3-staging-backup-inspection-on-2026-12-07), [deferred verification](#m3-closeout-evidence) |
 
 On 2026-12-05, all 34 registered M1 tests passed locally on Windows after integrating upstream revision `8b7057c`. The standard `python tests/benchmarks/parallax/gate.py M1` command covered the scripted demo and offline export. M1 still requires CI on the final commit, a frozen scorecard, the held-out comparison, and a recorded live demo.
 
@@ -53,7 +53,7 @@ The inspection found no pgBackRest, WAL-G, or Barman executable on the host PATH
 
 ### M3 closeout evidence
 
-Check existing external backup and snapshot catalogs with Chauhan before planning new backups. Use an existing hosted runner outside GitHub Actions for the full Stage C suite.
+P6 implementation is complete on `p6`. The hosted Stage C CI run and the isolated staging restore drill are deferred. The seven-day recovery window and staging recovery targets remain unverified. M3 remains open pending the evidence below.
 
 | Requirement | Evidence to record |
 |---|---|
