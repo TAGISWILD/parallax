@@ -28,8 +28,9 @@ from parallax.contracts.adapters import CapabilityManifest
 from parallax.contracts.records import CapturedEvent, EventKind, Outcome
 
 
-def recorded_manifest(adapter: str) -> CapabilityManifest:
-    with Path(__file__).with_name(f"{adapter}.toml").open("rb") as stream:
+def recorded_manifest(adapter: str, version: str | None = None) -> CapabilityManifest:
+    filename = f"{adapter}-{version}.toml" if version else f"{adapter}.toml"
+    with Path(__file__).with_name(filename).open("rb") as stream:
         data = tomllib.load(stream)
     data["events"] = {EventKind(k): v for k, v in data["events"].items()}
     data["fixtures"] = tuple(data["fixtures"])
