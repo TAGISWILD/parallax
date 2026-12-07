@@ -12,7 +12,7 @@ A gate passes only when its fixtures are green in CI and the result is recorded 
 | M2 | Stage B: deliberate lookup | _pending_ | | | | |
 | M2 | Stage B: automation (benefit, precision, harm, applicability) | _pending_ | | | | |
 | M2 | Stage B2: each addition pays for itself; hosted fixtures | _pending_ | | | | |
-| M3 | Stage C: access matrix, replay, rebuild, restore, purge targets, 95% within 5 s | Local pass / hosted pending | `1a476ae7ba6b7942f3219c0bd767dfa9d71fff92` | 2026-12-07 | Local acceptance run | [Local M3 evidence](#m3-local-run-on-2026-12-07) |
+| M3 | Stage C: access matrix, replay, rebuild, restore, purge targets, 95% within 5 s | Local pass / hosted pending | `1a476ae7ba6b7942f3219c0bd767dfa9d71fff92` | 2026-12-07 | Local acceptance run and staging inspection | [Local M3 evidence](#m3-local-run-on-2026-12-07), [staging backup findings](#m3-staging-backup-inspection-on-2026-12-07) |
 
 On 2026-12-05, all 34 registered M1 tests passed locally on Windows after integrating upstream revision `8b7057c`. The standard `python tests/benchmarks/parallax/gate.py M1` command covered the scripted demo and offline export. M1 still requires CI on the final commit, a frozen scorecard, the held-out comparison, and a recorded live demo.
 
@@ -33,7 +33,7 @@ The table identifies the Parallax application revision under test. S10 adds the 
 | Persisted team cache expires after 24 hours | The accelerated-clock test swept old projections on the next pull and preserved the outbox. The live CLI test hid team data when online validation failed. |
 | Seven-day retry window and 30-day feed | The live tests replayed a valid ticket once, rejected an expired ticket, checked a fresh receipt's expiry and retained a 29-day feed row. The maintenance fixture removed expired receipts and tickets and pruned 31-day feed history. |
 | Deletion and revocation records retained for at least 90 days | Maintenance kept recent markers and removed fixture markers aged to 91 days. Permanent retired identities remained. |
-| Recoverable backups for seven days | The isolated restore passed locally. Hosted Neon retention remains pending. |
+| Recoverable backups for seven days | The isolated restore passed locally. The deployed staging recovery window remains unverified. |
 
 ### Claim visibility
 
@@ -43,6 +43,12 @@ Two event gateways and one web process served four online observers across two a
 
 The Tandem restore drill covered a **1.552-second backup gap** and took **811 ms** through verification, including an initial attempt with the authority unavailable. The target stayed held until it reconciled the authoritative deletions and access revocations. The CLI fixture verified fresh login and rebuild, preserved a private draft and pending writes, and rejected the old token and cursor.
 
-### Hosted evidence still required
+## M3 staging backup inspection on 2026-12-07
 
-The formal M3 verdict remains pending until the registered fixtures run green in CI and the staging drill verifies the deployed seven-day Neon recovery window, the 15-minute recovery point and two-hour reopening targets, and zero lost acknowledged deletions or revocations. The local drill uses disposable PostgreSQL database clones. It exercises replay and holds but cannot establish the hosted backup configuration, deployed worker delivery, or ingress latency.
+Chauhan's read-only inspection at **12:27 UTC** found Tandem staging running PostgreSQL **16.12** in Docker on `storm`. D12 specifies Neon as the recovery provider. The deployed PostgreSQL instance had `archive_mode = off`, with `archive_command` and `archive_library` unset. The archive statistics showed no archived WAL since the last reset.
+
+The inspection found no pgBackRest, WAL-G, or Barman executable on the host PATH or inside the PostgreSQL container. The inspected timers and Chauhan and root crontabs showed no Tandem backup schedule. These checks found no evidence of external backups or snapshots. Settings, permissions, and staging data were untouched. The operator did not start a restore.
+
+**Verdict:** The seven-day recoverable window and the 15-minute recovery point target remain unverified. Continuous WAL archiving is absent from the inspected PostgreSQL configuration. Before the isolated drill, confirm the staging recovery mechanism with Chauhan and identify a usable base backup or snapshot and the recovery points it supports. For point-in-time recovery, establish the required WAL coverage through the selected recovery point.
+
+The formal M3 verdict remains pending. It requires a green hosted Stage C run and staging evidence for the seven-day window, at most 15 minutes of ordinary publication data loss, reopening within two hours, and zero lost acknowledged deletions or revocations.
