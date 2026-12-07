@@ -88,7 +88,7 @@ jobs:
       - name: Apply the Tandem phase patches
         run: |
           set -euo pipefail
-          for slice in 01 02 03 04 05 06 07; do
+          for slice in 01 02 03 04 05 06 07 08; do
             patch=("$PWD"/"build docs"/patches/P6-S"${slice}"-*.patch)
             test "${#patch[@]}" -eq 1
             git -C "$TANDEM_SOURCE" apply --check "${patch[0]}"

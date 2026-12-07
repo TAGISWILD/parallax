@@ -7,18 +7,22 @@ from pathlib import Path
 
 import pytest
 
+from parallax.cards.publish import preview
+from parallax.cards.store import SqliteCardStore
+from parallax.contracts.cards import CardRevision
 from parallax.contracts.store import ConflictError
 from parallax.store.sqlite import SqliteLedgerStore
 from parallax.sync import credentials
-from parallax.sync.outbox import Mutation, Outbox
+from parallax.sync.outbox import Mutation, Outbox, team_fields
 from parallax.sync.transport import (
     PublicationState,
     Receipt,
-    Scalar,
     SyncReadError,
     TandemTransport,
     Ticket,
 )
+from tests.parallax.unit.cards.conftest import Cards
+from tests.parallax.unit.cards.conftest import cards as cards
 
 
 class Tandem:
@@ -32,6 +36,8 @@ class Tandem:
         self.expired: set[str] = set()
         self.remote: PublicationState | None = None
         self.reconciled: list[tuple[str, str, str, str, tuple[str, ...]]] = []
+        self.receipts: dict[str, Receipt] = {}
+        self.receipt_reads: list[tuple[str, str]] = []
 
     def ticket(self, repo: str) -> Ticket:
         self.tickets += 1
@@ -56,184 +62,314 @@ class Tandem:
             raise SyncReadError("Current publication state is unavailable")
         return self.remote
 
+    def operation_receipt(self, repo: str, operation_id: str) -> Receipt | None:
+        self.receipt_reads.append((repo, operation_id))
+        return self.receipts.get(operation_id)
 
-def test_outbox_retries_exact_ticket_and_never_submits_before_registration(tmp_path: Path) -> None:
+
+def _concluded(cards: Cards, conclusion: str = "Reviewed") -> CardRevision:
+    return cards.store.latest(cards.concluded("What did the tests show?", conclusion))
+
+
+def _publish(
+    outbox: Outbox, cards: Cards, revision: CardRevision, version: int | None = None
+) -> str:
+    reviewed = preview(cards.store, revision, "team")
+    assert reviewed.publishable
+    return outbox.publish(
+        "repo", revision.card_id, revision.revision_id, team_fields(reviewed), version
+    )
+
+
+def test_outbox_retries_exact_ticket_after_restart_and_preserves_dependencies(cards: Cards) -> None:
     tandem = Tandem()
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
+    revision = _concluded(cards)
+    outbox = Outbox(cards.ledger, tandem)
+    operation = _publish(outbox, cards, revision)
+    outbox.flush()
+    assert [request["action"] for request in tandem.requests] == ["register_source", "submit"]
+    assert tandem.requests[1]["depends_on"] == ["1"]
+    assert outbox.operation(operation)["state"] == "pending"
+    assert _publish(outbox, cards, revision) == operation
+    assert tandem.tickets == 2
+    cards.ledger.close()
+
+    with SqliteLedgerStore(cards.ledger.root) as ledger:
         outbox = Outbox(ledger, tandem)
-        operation = outbox.publish("repo", "card", "revision", {"conclusion": "Previewed"})
         outbox.flush()
-        assert [request["action"] for request in tandem.requests] == ["register_source", "submit"]
-        assert tandem.requests[1]["depends_on"] == ["1"]
-        assert outbox.operation(operation)["state"] == "pending"
-        assert outbox.publish("repo", "card", "revision", {"conclusion": "Previewed"}) == operation
-        assert tandem.tickets == 2
-        Outbox(ledger, tandem).flush()
         assert tandem.requests[1] == tandem.requests[2]
         assert outbox.operation(operation)["state"] == "applied"
         with ledger.read_connection() as db:
             assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 0
-        fields: dict[str, Scalar] = {"conclusion": "Updated"}
-        conflict = outbox.publish("repo", "card", "revision-two", fields, version=0)
-        outbox.flush()
-        assert outbox.operation(conflict)["result"] == "conflict"
-        assert outbox.publish("repo", "card", "revision-two", fields, version=0) == conflict
-        update = outbox.publish("repo", "card", "revision-two", fields, version=2)
-        assert update != conflict
-        assert outbox.operation(update)["object_id"] == outbox.operation(operation)["object_id"]
-        outbox.flush()
-        assert tandem.requests[-1]["depends_on"] == []
-        assert tandem.requests[-1]["expected_version"] == 2
 
 
-def test_lifecycle_intents_roll_back_with_the_outbox(tmp_path: Path) -> None:
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
-        with ledger.write_transaction() as db:
+def test_eligible_publication_updates_keep_version_checks(cards: Cards) -> None:
+    tandem = Tandem()
+    tandem.lost_response = False
+    outbox = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    operation = _publish(outbox, cards, revision)
+    outbox.flush()
+    assert outbox.operation(operation)["state"] == "applied"
+    updated = cards.store.revise(revision.card_id, revision.revision_no, conclusion="Updated")
+    conflict = _publish(outbox, cards, updated, version=0)
+    outbox.flush()
+    assert outbox.operation(conflict)["result"] == "conflict"
+    assert _publish(outbox, cards, updated, version=0) == conflict
+    update = _publish(outbox, cards, updated, version=2)
+    assert update != conflict
+    assert outbox.operation(update)["object_id"] == outbox.operation(operation)["object_id"]
+    outbox.flush()
+    assert tandem.requests[-1]["depends_on"] == []
+    assert tandem.requests[-1]["expected_version"] == 2
+
+
+def test_quarantine_holds_unsent_publication_for_local_cancellation(cards: Cards) -> None:
+    tandem = Tandem()
+    tandem.lost_response = False
+    outbox = Outbox(cards.ledger, tandem)
+    blocked = _concluded(cards, "Unsent review")
+    blocked_operation = _publish(outbox, cards, blocked)
+    eligible_operation = _publish(outbox, cards, _concluded(cards, "Independent review"))
+    cards.store.quarantine(blocked.card_id, "Under review")
+
+    outbox.flush()
+
+    assert outbox.operation(blocked_operation)["state"] == "review"
+    assert outbox.operation(blocked_operation)["result"] == "publication_blocked"
+    assert outbox.operation(eligible_operation)["state"] == "applied"
+    assert [
+        request["operation_id"] for request in tandem.requests if request["action"] == "submit"
+    ] == [eligible_operation]
+    assert not tandem.receipt_reads
+
+    sent = tandem.requests.copy()
+    cancellation = outbox.cancel(blocked_operation)
+    assert cancellation["result"] == "cancelled"
+    assert cancellation["revision_id"] == blocked.revision_id
+    outbox.flush()
+    assert tandem.requests == sent
+    with cards.ledger.read_connection() as db:
+        assert (
             db.execute(
-                "CREATE TRIGGER fail_submit BEFORE INSERT ON outbox WHEN NEW.operation_id='2' "
-                "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
-            )
-        tandem = Tandem()
-        with pytest.raises(ConflictError):
-            Outbox(ledger, tandem).publish("repo", "card", "revision", {"title": "Previewed"})
-        assert not tandem.requests
-        with ledger.read_connection() as db:
-            assert db.execute("SELECT count(*) FROM sync_intent").fetchone()[0] == 0
-            assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 0
+                "SELECT 1 FROM outbox WHERE scope=? AND operation_id=?",
+                (tandem.scope, blocked_operation),
+            ).fetchone()
+            is None
+        )
+
+
+def test_quarantine_reconciles_uncertain_delivery_without_resending_after_restart(
+    cards: Cards,
+) -> None:
+    tandem = Tandem()
+    outbox = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    operation = _publish(outbox, cards, revision)
+    outbox.flush()
+    assert outbox.operation(operation)["state"] == "pending"
+    sent = tandem.requests.copy()
+    assert sent[-1]["operation_id"] == operation
+    quarantine = cards.store.quarantine(revision.card_id, "Under review", revision.revision_id)
+    cards.ledger.close()
+
+    with SqliteLedgerStore(cards.ledger.root) as ledger:
+        restarted = Outbox(ledger, tandem)
+        restarted.flush()
+        assert restarted.operation(operation)["state"] == "review"
+        assert restarted.operation(operation)["result"] == "delivery_uncertain"
+        with pytest.raises(ValueError):
+            restarted.cancel(operation)
+        assert tandem.receipt_reads == [("repo", operation)]
+        assert tandem.requests == sent
+
+        # An absent receipt does not establish that the submit never reached Tandem.
+        SqliteCardStore(ledger).lift_quarantine(quarantine)
+        tandem.receipts[operation] = Receipt("applied", 4)
+        restarted.flush()
+        status = restarted.operation(operation)
+        assert status["state"] == "review"
+        assert status["result"] == "suppression_required"
+        assert status["object_version"] == 4
+        assert status["revision_id"] == revision.revision_id
+        assert tandem.receipt_reads == [("repo", operation), ("repo", operation)]
+        assert tandem.requests == sent
+        assert tandem.tickets == 2
+
+        withdraw = restarted.enqueue(
+            str(status["repo_id"]),
+            Mutation(
+                "withdraw", str(status["object_id"]), 4, {"revision_id": revision.revision_id}
+            ),
+        )
+        restarted.flush()
+        assert tandem.requests[:-1] == sent
+        assert tandem.requests[-1]["action"] == "withdraw"
+        assert restarted.operation(withdraw)["state"] == "applied"
+        assert restarted.operation(operation)["result"] == "suppressed"
+
+
+def test_lifecycle_intents_roll_back_with_the_outbox(cards: Cards) -> None:
+    with cards.ledger.write_transaction() as db:
+        db.execute(
+            "CREATE TRIGGER fail_submit BEFORE INSERT ON outbox WHEN NEW.operation_id='2' "
+            "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+        )
+    tandem = Tandem()
+    revision = _concluded(cards)
+    with pytest.raises(ConflictError):
+        _publish(Outbox(cards.ledger, tandem), cards, revision)
+    assert not tandem.requests
+    with cards.ledger.read_connection() as db:
+        assert db.execute("SELECT count(*) FROM sync_intent").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("already_submitted", [False, True])
 def test_replacement_session_checks_current_state_before_using_new_tickets(
-    tmp_path: Path, already_submitted: bool
+    cards: Cards, already_submitted: bool
 ) -> None:
     tandem = Tandem()
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
-        original = Outbox(ledger, tandem)
-        operation = original.publish("repo", "card", "revision", {"title": "Reviewed"})
-        original.flush()
-        assert original.operation(operation)["state"] == "pending"
-        tandem.scope = "replacement"
-        replacement = Outbox(ledger, tandem)
-        with pytest.raises(SyncReadError):
-            replacement.publish("repo", "card", "revision", {"title": "Reviewed"})
-        assert tandem.tickets == 2 and original.operation(operation)["state"] == "pending"
-        tandem.remote = PublicationState(
-            0, 1 if already_submitted else None, already_submitted, frozenset({operation})
-        )
-        recovered = replacement.publish("repo", "card", "revision", {"title": "Reviewed"})
-        assert tandem.reconciled[-1][-1] == (operation,)
-        assert original.operation(operation)["result"] == "superseded"
-        assert tandem.tickets == (2 if already_submitted else 3)
-        replacement.flush()
-        assert replacement.operation(recovered)["state"] == "applied"
-        if already_submitted:
-            assert replacement.operation(recovered)["result"] == "reconciled"
-            assert len(tandem.requests) == 2
-        else:
-            assert tandem.requests[-1]["operation_id"] == recovered
-            assert tandem.requests[-1]["depends_on"] == []
+    revision = _concluded(cards)
+    original = Outbox(cards.ledger, tandem)
+    operation = _publish(original, cards, revision)
+    original.flush()
+    assert original.operation(operation)["state"] == "pending"
+    tandem.scope = "replacement"
+    replacement = Outbox(cards.ledger, tandem)
+    with pytest.raises(SyncReadError):
+        _publish(replacement, cards, revision)
+    assert tandem.tickets == 2 and original.operation(operation)["state"] == "pending"
+    tandem.remote = PublicationState(
+        0, 1 if already_submitted else None, already_submitted, frozenset({operation})
+    )
+    with pytest.raises(ValueError):
+        _publish(replacement, cards, revision)
+    assert original.operation(operation)["state"] == "pending"
+    assert tandem.receipt_reads == [("repo", operation)]
+    assert tandem.tickets == 2
+
+    tandem.receipts[operation] = (
+        Receipt("applied", 1) if already_submitted else Receipt("conflict", 1)
+    )
+    recovered = _publish(replacement, cards, revision)
+    assert tandem.reconciled[-1][-1] == (operation,)
+    assert tandem.receipt_reads == [("repo", operation), ("repo", operation)]
+    if already_submitted:
+        assert original.operation(operation)["state"] == "applied"
+        assert original.operation(operation)["result"] == "applied"
+    else:
+        assert original.operation(operation)["state"] == "review"
+    assert tandem.tickets == (2 if already_submitted else 3)
+    replacement.flush()
+    assert replacement.operation(recovered)["state"] == "applied"
+    if already_submitted:
+        assert replacement.operation(recovered)["result"] == "reconciled"
+        assert len(tandem.requests) == 2
+    else:
+        assert tandem.requests[-1]["operation_id"] == recovered
+        assert tandem.requests[-1]["depends_on"] == []
 
 
 @pytest.mark.parametrize("source_registered", [False, True])
 def test_expired_dependencies_rebuild_only_missing_operations(
-    tmp_path: Path, source_registered: bool
+    cards: Cards, source_registered: bool
 ) -> None:
     tandem = Tandem()
     tandem.expired = {"1"}
     tandem.lost_response = False
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
-        outbox = Outbox(ledger, tandem)
-        old = outbox.publish("repo", "card", "revision", {"title": "Reviewed"})
-        outbox.flush()
-        assert outbox.operation(old)["result"] == "dependency_requires_review"
-        tandem.remote = PublicationState(0 if source_registered else None, None, False)
-        new = outbox.publish("repo", "card", "revision", {"title": "Reviewed"})
-        assert new != old and outbox.operation(old)["result"] == "superseded"
-        outbox.flush()
-        assert outbox.operation(new)["state"] == "applied"
-        assert [row["action"] for row in tandem.requests] == (
-            ["register_source", "submit"]
-            if source_registered
-            else ["register_source", "register_source", "submit"]
-        )
-        assert tandem.requests[-1]["depends_on"] == ([] if source_registered else ["3"])
+    outbox = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    old = _publish(outbox, cards, revision)
+    outbox.flush()
+    assert outbox.operation(old)["result"] == "dependency_requires_review"
+    tandem.remote = PublicationState(0 if source_registered else None, None, False)
+    new = _publish(outbox, cards, revision)
+    assert new != old and outbox.operation(old)["result"] == "superseded"
+    outbox.flush()
+    assert outbox.operation(new)["state"] == "applied"
+    assert [row["action"] for row in tandem.requests] == (
+        ["register_source", "submit"]
+        if source_registered
+        else ["register_source", "register_source", "submit"]
+    )
+    assert tandem.requests[-1]["depends_on"] == ([] if source_registered else ["3"])
 
 
-def test_unverified_foreign_ticket_is_preserved(tmp_path: Path) -> None:
+def test_unverified_foreign_ticket_is_preserved(cards: Cards) -> None:
     tandem = Tandem()
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
-        original = Outbox(ledger, tandem)
-        old = original.publish("repo", "card", "revision", {"title": "Reviewed"})
-        tandem.scope = "replacement"
-        tandem.remote = PublicationState(None, None, False)
-        replacement = Outbox(ledger, tandem)
-        assert replacement.publish("repo", "card", "revision", {"title": "Reviewed"}) != old
-        assert original.operation(old)["state"] == "pending"
+    original = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    old = _publish(original, cards, revision)
+    tandem.scope = "replacement"
+    tandem.remote = PublicationState(None, None, False)
+    replacement = Outbox(cards.ledger, tandem)
+    assert _publish(replacement, cards, revision) != old
+    assert original.operation(old)["state"] == "pending"
 
 
-def test_replacement_revision_preserves_an_earlier_pending_registration(tmp_path: Path) -> None:
+def test_replacement_revision_preserves_an_earlier_pending_registration(cards: Cards) -> None:
     tandem = Tandem()
     tandem.lost_response = False
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
-        original = Outbox(ledger, tandem)
-        earlier = original.publish("repo", "card", "revision-a", {"title": "First preview"})
-        tandem.scope = "replacement"
-        tandem.remote = PublicationState(None, None, False, frozenset({"1"}))
-        replacement = Outbox(ledger, tandem)
-        later = replacement.publish("repo", "card", "revision-b", {"title": "Second preview"})
+    original = Outbox(cards.ledger, tandem)
+    first = _concluded(cards, "First preview")
+    earlier = _publish(original, cards, first)
+    tandem.scope = "replacement"
+    tandem.remote = PublicationState(None, None, False, frozenset({"1"}))
+    replacement = Outbox(cards.ledger, tandem)
+    second = cards.store.revise(first.card_id, first.revision_no, conclusion="Second preview")
+    later = _publish(replacement, cards, second)
 
-        assert tandem.reconciled[-1][-1] == ("1",)
-        assert not tandem.requests
-        assert original.operation("1")["state"] == "pending"
-        assert original.operation(earlier)["state"] == "pending"
-        assert replacement.operation(later)["state"] == "pending"
+    assert tandem.reconciled[-1][-1] == ("1",)
+    assert not tandem.requests
+    assert original.operation("1")["state"] == "pending"
+    assert original.operation(earlier)["state"] == "pending"
+    assert replacement.operation(later)["state"] == "pending"
 
-        original.flush()
-        assert [request["operation_id"] for request in tandem.requests] == ["1", earlier]
-        assert tandem.requests[-1]["depends_on"] == ["1"]
-        assert original.operation(earlier)["state"] == "applied"
-        assert replacement.operation(later)["state"] == "pending"
+    original.flush()
+    assert [request["operation_id"] for request in tandem.requests] == ["1", earlier]
+    assert tandem.requests[-1]["depends_on"] == ["1"]
+    assert original.operation(earlier)["state"] == "applied"
+    assert replacement.operation(later)["state"] == "pending"
 
 
 def test_replacement_can_retire_a_registration_with_its_only_pending_submission(
-    tmp_path: Path,
+    cards: Cards,
 ) -> None:
     tandem = Tandem()
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
-        original = Outbox(ledger, tandem)
-        operation = original.publish("repo", "card", "revision", {"title": "Reviewed"})
-        tandem.scope = "replacement"
-        tandem.remote = PublicationState(None, None, False, frozenset({"1", operation}))
-        replacement = Outbox(ledger, tandem)
-        replacement.publish("repo", "card", "revision", {"title": "Reviewed"})
+    original = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    operation = _publish(original, cards, revision)
+    tandem.scope = "replacement"
+    tandem.remote = PublicationState(None, None, False, frozenset({"1", operation}))
+    replacement = Outbox(cards.ledger, tandem)
+    _publish(replacement, cards, revision)
 
-        assert original.operation(operation)["result"] == "superseded"
-        assert original.operation("1")["result"] == "superseded"
-        with ledger.read_connection() as db:
-            assert (
-                db.execute(
-                    "SELECT count(*) FROM outbox WHERE scope=?", (original.scope,)
-                ).fetchone()[0]
-                == 0
-            )
+    assert original.operation(operation)["result"] == "superseded"
+    assert original.operation("1")["result"] == "superseded"
+    with cards.ledger.read_connection() as db:
+        assert (
+            db.execute("SELECT count(*) FROM outbox WHERE scope=?", (original.scope,)).fetchone()[0]
+            == 0
+        )
 
 
-def test_reconciliation_requires_the_current_publication_version(tmp_path: Path) -> None:
+def test_reconciliation_requires_the_current_publication_version(cards: Cards) -> None:
     tandem = Tandem()
-    with SqliteLedgerStore(tmp_path / "store") as ledger:
-        original = Outbox(ledger, tandem)
-        previous = original.publish("repo", "card", "revision", {"title": "Reviewed"})
-        tandem.scope = "replacement"
-        tandem.remote = PublicationState(0, 3, False, frozenset({previous}))
-        replacement = Outbox(ledger, tandem)
-        with pytest.raises(ValueError, match="--expected-version 3"):
-            replacement.publish("repo", "card", "revision", {"title": "Reviewed"}, version=2)
-        assert original.operation(previous)["state"] == "pending" and tandem.tickets == 2
-        ticket = replacement.publish("repo", "card", "revision", {"title": "Reviewed"}, version=3)
-        tandem.lost_response = False
-        replacement.flush()
-        assert replacement.operation(ticket)["state"] == "applied"
-        assert tandem.requests[-1]["expected_version"] == 3
+    original = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    previous = _publish(original, cards, revision)
+    tandem.scope = "replacement"
+    tandem.remote = PublicationState(0, 3, False, frozenset({previous}))
+    replacement = Outbox(cards.ledger, tandem)
+    with pytest.raises(ValueError, match="--expected-version 3"):
+        _publish(replacement, cards, revision, version=2)
+    assert original.operation(previous)["state"] == "pending" and tandem.tickets == 2
+    ticket = _publish(replacement, cards, revision, version=3)
+    tandem.lost_response = False
+    replacement.flush()
+    assert replacement.operation(ticket)["state"] == "applied"
+    assert tandem.requests[-1]["expected_version"] == 3
 
 
 def test_confirmed_denial_does_not_block_independent_writes(

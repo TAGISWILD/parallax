@@ -618,15 +618,23 @@ def sync_status(ctx: typer.Context) -> None:
 @sync_app.command("pull")
 @guarded
 def sync_pull(ctx: typer.Context) -> None:
-    """Replay queued writes and display freshly authorized team projections."""
+    """Replay eligible writes and display team projections and publication reviews."""
     from dataclasses import asdict
 
     from parallax.sync.client import SyncClient
     from parallax.sync.outbox import Outbox
 
     with _sync_context(ctx) as (c, transport):
-        Outbox(c.store, transport).flush()
-        _emit({"projections": [asdict(item) for item in SyncClient(c.store, transport).pull()]})
+        outbox = Outbox(c.store, transport)
+        outbox.flush()
+        review_results = ("publication_blocked", "delivery_uncertain", "suppression_required")
+        reviews = [item for item in outbox.status() if item["result"] in review_results]
+        _emit(
+            {
+                "projections": [asdict(item) for item in SyncClient(c.store, transport).pull()],
+                "review_required": reviews,
+            }
+        )
 
 
 @sync_app.command("rebuild")
@@ -648,6 +656,21 @@ def _tandem_id(value: str) -> str:
         return str(UUID(value))
     except ValueError:
         raise ValueError("A Tandem UUID is required.") from None
+
+
+@sync_app.command("cancel")
+@guarded
+def sync_cancel(
+    ctx: typer.Context,
+    operation_id: Annotated[
+        str, typer.Argument(help="Operation ID from sync status or sync pull.")
+    ],
+) -> None:
+    """Cancel a blocked, unsent publication in the local queue."""
+    from parallax.sync.outbox import Outbox
+
+    with _sync_context(ctx) as (c, transport):
+        _emit(Outbox(c.store, transport).cancel(_tandem_id(operation_id)))
 
 
 def _sync_result(outbox: Outbox, operation_id: str) -> None:

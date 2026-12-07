@@ -40,6 +40,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(10, "010_sync.sql"),
     Migration(11, "011_projection_cache_expiry.sql"),
     Migration(12, "012_sync_intents.sql"),
+    Migration(13, "013_sync_delivery.sql"),
 )
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
@@ -136,11 +137,13 @@ _SYNC_TABLES = {"sync_state", "projection_cache", "outbox"}
 def _check_sync_schema(conn: sqlite3.Connection, tables: set[str], version: int) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)")}
     indexes = {row[1] for row in conn.execute("PRAGMA index_list(sync_intent)")}
+    delivery = {row[1] for row in conn.execute("PRAGMA table_info(outbox)")}
     if (
         not _SYNC_TABLES.issubset(tables)
         or ("validated_at" in columns) != (version >= 11)
         or ("sync_intent" in tables) != (version >= 12)
         or ("sync_intent_object" in indexes) != (version >= 12)
+        or ({"card_id", "attempted"} <= delivery) != (version >= 13)
     ):
         raise IncompatibleStoreError("sync schema does not match the store's contract version")
 
