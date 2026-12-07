@@ -29,7 +29,7 @@ Fill in `decisions.md` D9 (publication and review roles), D10 (deletion scope an
 
 ## Owned paths
 
-- Parallax: `parallax/sync/`, `parallax/contracts/schema/005_sync.sql` (contract v5, after P5's `004_jobs.sql`), `tests/parallax/unit/sync/`, `tests/parallax/acceptance/test_c_*.py`, `docker-compose.parallax.yml` for CI.
+- Parallax: `parallax/sync/`, SQLite migrations `010_sync.sql` through `012_sync_intents.sql`, `tests/parallax/unit/sync/`, `tests/parallax/acceptance/test_c_*.py`, `docker-compose.parallax.yml` for CI.
 - `tandem-core`: HTTP handlers in `apps/web/app/api/parallax/v1/`, publication logic in `apps/web/lib/parallax/`, and tests in `apps/web/test/`. Use `db/migrations/` and `db/tests/` for schema and role tests, `apps/mcp/` for projection adapters, and `services/events-gw/` plus `infra/nginx/templates/tandem.conf.template` for wake-ups. Pin the sync contract in `contracts/parallax/` (02-git-workflow §9).
 
 ## Provides / consumes
@@ -144,7 +144,7 @@ The best observed rate was **213 committed submissions/s** at eight concurrent w
 
 ### S05 · Pull, snapshot and rebuild  [x]
 
-- Client applies each pulled page and its cursor atomically (local `005_sync.sql`: `sync_state`, `projection_cache`, `outbox`).
+- Client applies each pulled page and its cursor atomically (local `010_sync.sql`: `sync_state`, `projection_cache`, `outbox`).
 - Snapshot rebuild returns an authorised, consistent snapshot with a watermark from the same feed boundary; replay strictly after it. If the access generation changes during rebuild, discard and reconcile.
 - Expired cursor → rebuild without deleting private drafts. Normal reads keep using current server projections during recovery.
 - **Tests:** `C · Snapshot rebuild while new writes/access changes occur`; `C · Expired cursor and backup restore` (client half).
@@ -189,6 +189,8 @@ Use `parallax sync login --origin https://YOUR-TANDEM --workspace WORKSPACE` to 
 Use `parallax sync publish REVISION --audience team --repo TANDEM_REPO_UUID` to review the P4 preview and submit it for independent approval. An updated revision uses the same publication ID and requires `--expected-version`. The `withdraw` and `delete` commands take the current publication version. `delete-source CARD --expected-generation GENERATION --repo TANDEM_REPO_UUID` retires the registered source lineage. Pass the Tandem repository UUID explicitly so the confirmation names the destination.
 
 `sync status` reports online read authorization, operation state and the last version Tandem returned. `sync pull` retries queued envelopes with their original tickets before returning current authorized projections. `sync rebuild` replaces the cache and preserves pending writes. A version conflict, rejected dependency or expired ticket leaves the queued entry for review. A confirmed retry after a version conflict uses the version returned by Tandem and a new ticket. After restore, authenticate again and rebuild. Entries from the old session remain local and are counted by status so the user can reconcile them.
+
+The merged client upgrades SQLite stores to contract v12. Stores from `main` apply the sync migrations after the existing migrations through v9. Stores from the original `p6` branch already have some or all of the sync schema at v5–v7. The upgrader identifies that schema and applies the missing migrations in one transaction, keeping the store ID, cursor, cached projections, outbox, and publication intents.
 
 Run `tests/parallax/acceptance/test_c_sync_cli.py` with a disposable migrated target and a loopback Tandem web process pointed at it. Use database names starting with `s08_` in the same PostgreSQL cluster. The test creates the authority as a clone of the target. Provide an existing recovery operator login and leave the authority database name unused. The remaining environment settings are listed in the test. The drill exercises the real HTTP API, a Tandem CLI PKCE grant, and the S07 recovery command. The test substitutes a one-use grant for the interactive browser passkey assertion.
 

@@ -59,6 +59,16 @@ point = "cli"
 fields = ["goal", "requests", "plan", "tests", "capture", "comparison", "labels"]
 ```
 
+### Working notes (D19, opt-in)
+
+With `PARALLAX_NOTES=1` (or `parallax_notes = true` under `[tool.prism]`), the agent's
+final message of each turn, which the pinned hosts send in `Stop` and `StopFailure`,
+is kept as a redacted working note. Any agent or person can also leave one on purpose:
+`parallax note add "what I tried, what failed, what to do next"`, or the MCP tool
+`parallax_handoff_note` (`parallax card serve-mcp`). `parallax note list` shows them.
+Notes reach the next agent only when `notes` is approved for that destination, e.g.
+`parallax resume --session ID --allow-field notes`, or `"notes"` in `delivery.toml`.
+
 Approval matches all four destination fields exactly. Use `--provider` to identify
 the intended consumer; the CLI makes no provider network call. Repository config
 cannot grant approval. Exclusions still remove whole blocks, including associated

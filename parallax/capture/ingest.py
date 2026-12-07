@@ -29,7 +29,7 @@ from typing import Any, Literal
 
 from parallax.adapters import registry
 from parallax.adapters.base import BaseAdapter
-from parallax.capture import completeness, identity
+from parallax.capture import completeness, identity, notes
 from parallax.capture.checkpoints import (
     build_draft,
     observe_for_checkpoint,
@@ -45,9 +45,11 @@ from parallax.capture.policy import (
     load_token_key,
     probe_case_sensitive,
 )
+from parallax.contracts.notes import NoteSource
 from parallax.contracts.policy import CapturePolicy
 from parallax.contracts.records import OPEN_TASK_STATES, EventKind, RequestKind, Session
 from parallax.contracts.store import ConflictError, StoreError
+from parallax.flags import FlagError, load_flags
 from parallax.store.limits import HOOK_SCAN_BUDGET_MS
 from parallax.store.paths import store_root
 from parallax.store.sqlite import SqliteLedgerStore
@@ -83,6 +85,13 @@ def _cwd(payload: Mapping[str, Any]) -> Path:
     return Path(cwd) if isinstance(cwd, str) and cwd else Path.cwd()
 
 
+def _notes_enabled(payload: Mapping[str, Any]) -> bool:
+    try:
+        return load_flags(_cwd(payload)).notes
+    except FlagError:
+        return False
+
+
 def _open_store() -> SqliteLedgerStore:
     return SqliteLedgerStore(mode="hook")
 
@@ -96,6 +105,7 @@ def ingest_hook(
     policy: CapturePolicy | None = None,
     background: bool = True,
     scan_budget_ms: int = HOOK_SCAN_BUDGET_MS,
+    notes_enabled: bool | None = None,
 ) -> IngestResult:
     name = adapter_name or registry.detect(payload)
     if name not in registry.ADAPTERS:
@@ -124,6 +134,7 @@ def ingest_hook(
                 policy or load_policy(_cwd(payload)),
                 background,
                 scan_budget_ms,
+                _notes_enabled(payload) if notes_enabled is None else notes_enabled,
             )
     except StoreError as exc:
         completeness.note_store_failure(store.root, name, ref)
@@ -163,6 +174,7 @@ def _ingest(
     policy: CapturePolicy,
     background: bool,
     scan_budget_ms: int,
+    notes_enabled: bool = False,
 ) -> IngestResult:
     name = adapter.name
     reg = identity.resolve(_cwd(payload), store)
@@ -225,4 +237,21 @@ def _ingest(
             queued = queue_observation(store.root, sid)
             if queued and background:
                 spawn_background_observer(store.root)
+
+    # The working note is optional: it is written after the checkpoint, and none of its
+    # failures (including a busy or full store) may affect capture.
+    note_text = notes.agent_note_text(hook_name, payload) if notes_enabled else None
+    if note_text is not None:
+        try:
+            notes.NotesStore(store).add(
+                session.task_id,
+                note_text,
+                paths,
+                source=NoteSource.AGENT_LAST_MESSAGE,
+                author=name,
+                session_id=sid,
+                hook=hook_name,
+            )
+        except (StoreError, ValueError) as exc:
+            log_failure(store.root, f"{hook_name}:note", exc)  # never the note text
     return IngestResult("captured", name, sid, stored, duplicates, checkpoint_id, queued)

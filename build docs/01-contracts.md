@@ -22,7 +22,7 @@ Behaviour comes from v5 §3 (identity and minimum data contracts). Where this fi
 4. **Unknown is a value.** Every field that a capture source might not provide has an explicit `UNKNOWN` enum member or is `None` with a documented meaning. Never default a missing observation to a "good" value (v5 §2 adapter qualification, §4 capture).
 5. **Immutable after commit.** Checkpoints, observations, handoffs, card revisions and evidence records are never updated in place. Corrections are new records.
 6. **No raw prompts or transcripts by default.** Captured fields pass the capture allowlist (§5) before they reach any record (v5 §5).
-7. **Contract version.** `parallax.contracts.CONTRACT_VERSION = 3`. Any change to a record, protocol or schema bumps it and adds a migration.
+7. **Contract version.** `parallax.contracts.CONTRACT_VERSION = 5`. Any change to a record, protocol or schema bumps it and adds a migration.
 
 ---
 
@@ -435,6 +435,13 @@ class CardStore(Protocol):
 - `CardStore.revisions(card_id)` added. `revise` raises `RevisionConflictError(current, proposal)` on a stale `expected_revision_no`; nothing is written and the proposal is kept on the error.
 - Schema `003_cards.sql`: immutable `card_revision`, `evidence`, `assumption`, `anchor`; append-only `card_approval`, `applicability_check`, `card_quarantine`; local conflict sets and resolutions; `attempt_budget` holds only per-attempt limits, and spending is summed from the immutable `card_delivery` log; FTS5 `card_text` for lexical lookup. Approval, applicability and quarantine attach to an exact revision, so they never carry over to a new one.
 
+#### Contract v6: working notes (D19; approved by Aashutosh 2026-12-06, pending Atharva and Dhruv)
+
+- `parallax/contracts/notes.py`: `WorkingNote` (note, task, optional session, `NoteSource` = `agent_last_message` | `explicit`, hook, author, redacted text of at most 4,000 characters, original length, truncated, redaction count, time) and `MAX_NOTE_CHARS`.
+- `006_working_notes.sql`: immutable `working_note` table; an agent note must name its session and hook.
+- No `LedgerStore` protocol change: notes are read and written through `parallax.capture.notes.NotesStore` on the SQLite ledger (in-memory stores have no notes).
+- New sub-flag `parallax_notes` (default off; `PARALLAX_NOTES`), new delivery field `notes` (P2's `Field.NOTES`), and `HandoffPacket.notes` (newest first, at most 3).
+
 ### 4.2 Hosted jobs (`parallax/contracts/jobs.py`, extended by P5)
 
 ```python
@@ -722,3 +729,62 @@ One PR, branch `contracts/p0-initial`, opened by Aashutosh, reviewed by all thre
 - [ ] Tag `parallax-m0` after merge
 
 **P0 status (5 Dec 2026):** code items above are done on branch `contracts/p0-initial` in the standalone `parallax` repo: 85 tests pass (46 in the shared store contract suite), `ruff` and `mypy --strict` are clean, and the wheel ships `local_v1.sql`. Still open: D1 to D6 and D8 need all three owners, then review, merge and the `parallax-m0` tag.
+
+
+## Contract v5 proposal: distilled CardStore origin and purge
+
+Requires a separate `contracts/*` PR and approval from all three owners. Migration
+`005_distilled_cards.sql` adds no automatic materialization or reuse.
+
+`CardStore.materialize_distilled(job_id, author, expected_body,
+expected_projection_sha256)` atomically compares the caller's checked staged
+snapshot, checks the original job's consent/source generation and expiry, and
+creates a quarantined `DISTILLED` `DRAFT`. Repository and task come from the source
+session, never caller-supplied addressing. No verified evidence is inferred from
+a checkpoint ID. Repeats return the original revision; suppression cannot be
+bypassed by creating a replacement card for the same job.
+
+`distill_draft_projection` records the canonical admitted projection's SHA-256
+with accepted output. Existing v4 drafts have no digest and cannot materialize.
+`distill_card_origin` binds one job to one card and initial revision. The binding
+is immutable and retained as opaque IDs after logical purge. Later revisions
+retain this origin even if a human edits or concludes them.
+
+Discard atomically deletes all linked card revisions, evidence/assumptions/anchors,
+approvals/applicability/quarantine and FTS rows. Job and attempt receipts survive.
+Delivery receipts also survive: their revision IDs become historical opaque IDs,
+not live foreign keys. This preserves all spent tokens, entry counts and no-repeat
+state. New deliveries require a live revision; a content-free correction notice
+may reference a previously delivered revision for that same attempt/destination.
+
+Conflict scope text is redacted and affected resolutions are invalidated. A
+payload-free `card_conflict_purge` marker identifies dissolved sets (zero/one
+surviving member) and sets needing re-review (two or more). The feature must
+surface these states and must not silently treat surviving contradictions as
+resolved. The dependency inventory regression must be extended whenever a new
+foreign key references card content.
+
+Consent withdrawal and source-generation/suppression updates discard affected
+jobs in the same transaction, exercising the same purge path. Materialization
+never resets the capture TTL. Reads/search must fence expired/invalid origins
+until lazy expiry purge runs. This conservative proposal gives human descendants
+no automatic exemption from the original lifetime or suppression. A durable
+human-adoption policy would require a separate reviewed contract.
+
+Purge is logical removal from managed serving tables, not physical erasure of
+SQLite/FTS pages, WAL, backups, exports or text already delivered. No minimum SQLite
+upgrade or unverified secure-erasure claim is introduced by this migration.
+
+V5 review hardening: `hosted_job.created_at` and `expires_at` are immutable admission
+identity. Content-bearing delivery receipts and conflict resolutions check live
+origin authority against their writer-supplied final `delivered_at`/`resolved_at`
+clock value inside the accepting transaction. A content-free backed correction
+notice remains allowed after expiry/purge. `card_delivery_reference` preserves
+card UUID and revision number (including migrated v4 deliveries) without retaining
+card content or requiring live card foreign keys. Display this together with the
+full revision UUID so a later correction refers to the entry already shown.
+
+Origin insertion is also a final authority boundary: the origin receipt timestamp
+must be freshly sampled after card/revision/index/quarantine writes, and strictly
+earlier than the immutable job expiry. Equality or later timestamps abort the
+whole materialization transaction, leaving no card, index or origin behind.

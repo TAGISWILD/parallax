@@ -38,6 +38,10 @@ class BudgetExceeded(Exception):
     """The delivery would exceed the attempt's budget; nothing was recorded."""
 
 
+class DeliveryUnavailable(InvalidRecordError):
+    """The selected revision lost source authority before receipt acceptance."""
+
+
 class AlreadyDelivered(Exception):
     """This revision was already delivered automatically to this destination."""
 
@@ -111,6 +115,22 @@ def delivered(ledger: SqliteLedgerStore, attempt_id: str, destination: str) -> s
     return {str(r[0]) for r in rows}
 
 
+def historical_reference(
+    ledger: SqliteLedgerStore, attempt_id: str, revision_id: str, destination: str
+) -> tuple[str, int] | None:
+    if ledger.contract_version < 5:
+        return None
+    with ledger.read_connection() as conn:
+        row = conn.execute(
+            "SELECT ref.card_id,ref.revision_no FROM card_delivery d "
+            "JOIN card_delivery_reference ref USING(delivery_id) "
+            "WHERE d.attempt_id=? AND d.revision_id=? AND d.destination=? "
+            "AND d.mode='automatic' AND d.kind='entry' LIMIT 1",
+            (attempt_id, revision_id, destination),
+        ).fetchone()
+    return None if row is None else (str(row[0]), int(row[1]))
+
+
 def noticed(ledger: SqliteLedgerStore, attempt_id: str, destination: str) -> set[str]:
     with ledger.read_connection() as conn:
         rows = conn.execute(
@@ -170,6 +190,8 @@ def record(
                 ),
             )
         except sqlite3.IntegrityError as exc:
+            if "delivery authority unavailable" in str(exc):
+                raise DeliveryUnavailable("selected card source authority is unavailable") from exc
             if "card_delivery" in str(exc) or "UNIQUE" in str(exc):
                 raise AlreadyDelivered(revision_id) from exc
             raise ConflictError(str(exc)) from exc

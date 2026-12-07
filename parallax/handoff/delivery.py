@@ -34,17 +34,20 @@ class Field(str, Enum):
     COMPARISON = "comparison"  # aggregates can reveal hidden-content changes
     LABELS = "labels"  # derived state, separately approved from underlying text
     ACTIVITY = "activity"
+    UNDERSTANDING = "understanding"  # agent-authored task understanding (roadmap v6 R1)
+    REASONING = "reasoning"  # captured app-log reasoning digest (roadmap v6 step 2)
+    NOTES = "notes"  # D19: agents' stated working notes; free text, approve deliberately
 
 
 @dataclass(frozen=True, slots=True)
 class Destination:
     adapter: str
     provider: str
-    point: Literal["session_start", "prompt", "post_tool", "cli", "mcp"]
+    point: Literal["session_start", "prompt", "post_tool", "cli", "mcp", "http"]
     adapter_version: str
 
     def __post_init__(self) -> None:
-        if self.point not in {"session_start", "prompt", "post_tool", "cli", "mcp"} or any(
+        if self.point not in {"session_start", "prompt", "post_tool", "cli", "mcp", "http"} or any(
             re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}", s) is None
             for s in (self.adapter, self.provider, self.adapter_version)
         ):
@@ -97,7 +100,7 @@ class ResumeNotice:
             raise ValueError("notice requires a task ID and positive checkpoint sequence")
 
 
-Route = Literal["hook", "cli", "mcp"]
+Route = Literal["hook", "cli", "mcp", "http"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +189,12 @@ def _excluded(value: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     return any(pattern.search(value) for pattern in patterns)
 
 
+def is_excluded(value: str, exclude_globs: tuple[str, ...] = ()) -> bool:
+    """Whether ``value`` (prose or a path) would be withheld by the capture defaults
+    plus ``exclude_globs``. Same matching as delivery, for checks before persistence."""
+    return _excluded(value, _exclusions(DEFAULT_EXCLUDE_GLOBS + tuple(exclude_globs)))
+
+
 def _counter(counter: Callable[[str], int] | None) -> Callable[[str], int]:
     def count(text: str) -> int:
         value = counter(text) if counter else len(text.encode("utf-8"))
@@ -224,7 +233,7 @@ def deliver(
     explicit_resume: bool = False,
     notice: ResumeNotice | None = None,
     adapter: Adapter | None = None,
-    fallback: Literal["cli", "mcp"] = "cli",
+    fallback: Literal["cli", "mcp", "http"] = "cli",
     token_counter: Callable[[str], int] | None = None,
 ) -> DeliveryResult:
     """Prepare only approved fields; defaults to notice-only and no field access.
@@ -235,7 +244,7 @@ def deliver(
     """
     if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
         raise ValueError("positive integer budget required")
-    if fallback not in {"cli", "mcp"}:
+    if fallback not in {"cli", "mcp", "http"}:
         raise ValueError("invalid fallback")
     if not isinstance(explicit_resume, bool):
         raise ValueError("explicit_resume must be a boolean")
@@ -304,8 +313,14 @@ def deliver(
     output = payload
     route: Route = fallback
     reason = "unsupported_delivery"
-    if destination.point in {"cli", "mcp"}:
-        route = "cli" if destination.point == "cli" else "mcp"
+    if destination.point in {"cli", "mcp", "http"}:
+        route = (
+            "http"
+            if destination.point == "http"
+            else "cli"
+            if destination.point == "cli"
+            else "mcp"
+        )
         reason = "local_output"
     else:
         manifest = _manifest(adapter, destination)

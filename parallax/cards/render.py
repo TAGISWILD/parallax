@@ -27,6 +27,10 @@ def _quote(text: str) -> str:
     return flat
 
 
+def reference(card_id: str, revision_no: int, revision_id: str) -> str:
+    return f"card {card_id} rev {revision_no} [revision {revision_id}]"
+
+
 def render_entry(
     revision: CardRevision,
     applicability: Applicability | None,
@@ -35,7 +39,7 @@ def render_entry(
 ) -> str:
     """One short entry: origin, question, scoped conclusion, evidence summary, limits."""
     origin = (
-        f"card {revision.card_id[:8]} rev {revision.revision_no} by {revision.author} "
+        f"{reference(revision.card_id, revision.revision_no, revision.revision_id)} by {revision.author} "
         f"({revision.source.value}, {revision.state.value})"
     )
     status = applicability.value if applicability else "never checked"
@@ -60,7 +64,7 @@ def render_entry(
 
 def render_notice(revision: CardRevision, reason: str) -> str:
     return (
-        f"- correction: card {revision.card_id[:8]} delivered earlier in this attempt "
+        f"- correction: {reference(revision.card_id, revision.revision_no, revision.revision_id)} delivered earlier in this attempt "
         f"{_quote(reason)}; do not rely on it."
     )
 

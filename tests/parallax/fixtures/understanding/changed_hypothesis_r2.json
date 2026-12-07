@@ -1,0 +1,21 @@
+{
+ "goal": "Fix intermittent 500s from /api/orders after the pagination change",
+ "summary": "The None-cursor guard fixed first-page failures, but 500s continue on later pages: the earlier first-page-only hypothesis was wrong. Later-page failures come from cursors encoded before the change.",
+ "claims": [
+  {"text": "decode_cursor() raises TypeError when cursor is None", "status": "finding",
+   "evidence": [{"kind": "test", "ref": "tests/test_pagination.py::test_first_page_without_cursor passes after guard"}]},
+  {"text": "Only first-page requests are affected", "status": "refuted",
+   "evidence": [{"kind": "note", "ref": "3 new failures carry a cursor from before the deploy"}]},
+  {"text": "Old-format cursors (v1, base64 offset) fail to decode under the new format", "status": "hypothesis",
+   "evidence": [{"kind": "command", "ref": "decoded one failing cursor by hand: plain offset, no version byte"}]}
+ ],
+ "approach": {"text": "Accept v1 cursors in decode_cursor() for one release, then remove",
+              "rationale": {"gap": "unknown"}},
+ "rejected": [{"text": "Make cursor a required query parameter", "reason": "Breaks existing mobile clients that never send it"},
+              {"text": "Invalidate all old cursors with a 400", "reason": "Users mid-scroll would lose their place"}],
+ "uncertainties": ["How long clients cache cursors", "Whether the admin export endpoint also calls decode_cursor() with None"],
+ "failed_attempts": [{"text": "Assumed the None guard alone was sufficient", "outcome": "later-page 500s still reproduce"}],
+ "next_action": "Write a failing test with a v1 cursor, then add v1 decoding",
+ "next_verification": "Replay the 3 failing production cursors against the fix",
+ "declared_coverage": "since_parent"
+}

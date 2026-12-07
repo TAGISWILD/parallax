@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 6); runs the M2 gate |
 | **v5 stage** | B2 (and B evaluation) |
 | **Branch prefix** | `p5/` |
-| **Status** | S01–S05/S07 implemented locally; S06 quarantined proposals only; S08 accounting scaffold; contracts/CardStore/P3/M2 gates pending |
+| **Status** | S01–S07 implemented locally; S06 atomic CardStore drafts pending v5 contract review; S08 accounting scaffold; held-out corpus/scorecard/M2 pending |
 
 ## Goal
 
@@ -78,9 +78,9 @@ The slices below work for all three; S05's transports change.
 - `distill/transport.py` defines the transmission-start boundary. `RecordingTransport` (tests) records the moment a request starts and lets tests inject withdrawal before, during and after.
 - Provider transports according to D16. All tests use `RecordingTransport` or a loopback fake; the network stays blocked in CI.
 
-### S06 · Draft card output  [ ]
+### S06 · Draft card output  [x] (local implementation; v5 contract review pending)
 
-- Valid responses become **draft** revisions through `CardStore.create/revise` with `source=DISTILLED`: question, proposed conclusion, rejected options, evidence *references*. Never concluded, never approved, never published by the worker.
+- The worker stages bounded responses without automatically creating cards. Explicit `distill materialize` rechecks the source policy/body/input digest and uses the v5 atomic `CardStore.materialize_distilled` method. It creates a quarantined **draft** with `source=DISTILLED`, a question and proposed conclusion. Rejected options and checkpoint references remain in the linked bounded proposal; no verified evidence or assumptions are invented. Never concluded, approved or published by the worker.
 - Response size limits match request limits; stored derivatives follow the same deletion generations.
 
 ### S07 · B2 fixtures  [x] (local implementation; gates below)
@@ -158,12 +158,15 @@ Tests never touch the network; use RecordingTransport.
   bounded JSON schema, thinking disabled, and unloads the model after the request.
   The operator must trust the local daemon and disable its cloud features; loopback
   and model-name checks alone cannot attest another process's behavior.
-- **S06 partial:** bounded, untrusted proposals are stored in `distill_draft` and are
-  quarantined, non-retrievable and generation/TTL fenced. They are not CardStore
-  revisions. Existing `create/revise` own separate transactions and offer no atomic
-  job/deletion link, so reusable CardStore materialization is genuinely blocked on
-  a reviewed public contract. No private P4 APIs or direct card SQL bypass this.
-  P5 suppression purges P5 derivatives only, not P1 history or external exports.
+- **S06 implemented locally, review pending:** contract v5 and #17 add immutable
+  job/card provenance and transactional whole-card logical purge. Explicit
+  materialization rechecks current source policy, accepted body and staged input
+  digest, then atomically creates one quarantined draft. Repeats return its original
+  revision, including after human edits. v4 proposals without digests cannot be
+  materialized. Human descendants retain source lifetime/withdrawal/suppression;
+  no durable-adoption exemption is implied. Receipts retain budget spending after
+  purge. Conflict markers require re-review or dissolve exhausted sets; no private
+  P4 API or direct card SQL is used by P5. Contract and feature PRs remain separate.
 - **S07:** recording transport fixtures cover withdrawal/source suppression before
   and during initiation, restart, oversized jobs, queue full, expiry after downtime,
   ambiguous retries and worker exclusion. Acceptance tests use another process to
@@ -174,10 +177,8 @@ Tests never touch the network; use RecordingTransport.
   measured cost fields and seeded adverse bootstrap intervals. It never enables an
   addition or declares M2. Fixtures are synthetic accounting tests, not experimental
   results. Real P4/PRISM-vector arm runs, workload weights, repo-cluster inference
-  and frozen P3 scorecard remain missing. Candidate P3 tooling exists in Dhruv’s
-  unmerged PR #11; its corpus/freeze checklist is still open. No dataset/scorecard/benefit was fabricated.
-- **S09 pending:** M2 cannot run until S06, integration of P3 tooling/held-out set/frozen scorecard
-  and real measured ablations exist. `gates.md` remains pending.
+  and frozen P3 scorecard remain missing. P3 tooling is merged through #14; its consented corpus and scorecard-freeze checklist remain open. No dataset/scorecard/benefit was fabricated.
+- **S09 pending:** M2 cannot run until the S06 contract/integration lands, the P3 held-out set and frozen scorecard are ready, and real measured ablations exist. `gates.md` remains pending.
 - Independent focused read-only review found no actionable consent/dispatch defects.
   Live synthetic-only smoke: existing `gemma4:e4b`, dedicated temporary Ollama daemon
   with `OLLAMA_NO_CLOUD=1`, one 251-byte validated proposal staged in 6.37s. No model
@@ -193,6 +194,7 @@ PARALLAX=1 parallax distill consent grant --provider EXACT_ID --payload-class re
 PARALLAX=1 PARALLAX_DISTILL=1 parallax distill enqueue --provider EXACT_ID --session ID --checkpoint ID
 PARALLAX=1 PARALLAX_DISTILL=1 parallax distill run --endpoint http://127.0.0.1:11434/api/generate --model MODEL --local-only-server
 PARALLAX=1 parallax distill drafts
+PARALLAX=1 PARALLAX_DISTILL=1 parallax distill materialize --job JOB_ID --author NAME
 PARALLAX=1 parallax distill consent withdraw --provider EXACT_ID
 PARALLAX=1 parallax distill suppress-source --session ID
 PARALLAX=1 parallax distill ablation-report observations.json --training-repository TRAINING_REPO
@@ -275,3 +277,46 @@ P5 only. Review the contract proposal before using these commands on a real stor
   bodies. Regression coverage includes actual loopback 200/404/500 responses and
   interrupted error bodies. Full validation: 1031 passed, one optional skip; Ruff
   and source/test mypy pass for macOS/Linux/Windows targets. #12 is unchanged.
+
+- S06 follow-up: proposed contract #17 is based on merged main `5c61421`.
+  Its isolated tree passes 1078 tests with one optional PRISM skip and all static
+  checks. The stacked feature adds source-worktree CLI acceptance, two-process
+  duplicate/withdraw/suppress races, partial-write rollback, stale metadata/read
+  guards and content-free delivery notices with unchanged spending. Independent
+  static review found no actionable feature defect; regression tests also cover
+  exact conflict choices after source purge. GitHub Actions currently refuses to
+  start jobs because of account billing/spending limits; this is not a test result.
+
+- S06 integrated validation: **1098 passed, one optional PRISM skip**; all **34 M1
+  gate tests pass**. Ruff check/format and source/test mypy pass, including Linux
+  and Windows typing targets. Hosted CI is unverified because jobs are refused
+  before startup by GitHub account billing/spending limits. No automatic reuse
+  or publication was enabled, and neither v5 PR has been merged.
+
+- Review follow-up: original capture timestamps/deadlines are immutable; final
+  delivery and conflict-resolution writes fence live source authority against
+  their canonical receipt timestamps. Tokenization-time expiry/withdrawal/source
+  suppression produces no entry and no new charge. Conflict scopes are redacted
+  before lazy purge, expired-member resolution refuses, and CLI re-resolution
+  remains effective after refresh. Body-free delivery references preserve migrated
+  card identity and full revision UUIDs. The deadline is shown before materializing
+  and editing/concluding a derived card. Independent scratch-copy review reproduced
+  all 27 focused cases and added withdrawal/suppression immediately before receipt
+  insertion, with no output or charge. No actionable issue was found in that check.
+  Follow-up validation: **1111 passed, one optional skip**, **34 M1 gate tests
+  pass**; isolated contract validation **1084 passed, one optional skip**. Ruff
+  check/format and source/test mypy pass for macOS/Linux/Windows typing targets.
+  Hosted CI remains blocked at startup by account billing/spending limits.
+
+- Asu review follow-up: the origin trigger rejects timestamps at or after the
+  immutable job deadline. Materialization samples the clock again after its card,
+  index and quarantine writes; expiry at that boundary rolls all of them back.
+  Redacted conflict matching requires every surviving card to remain concluded
+  on the same current question. Moving one survivor to another question creates
+  a separate conflict rather than absorbing it into the old redacted set.
+  Equality/late-expiry rollback and changed-question regressions reproduce the
+  original failures and pass after these fixes; same-scope refresh stays covered.
+  Validation after these fixes: **1116 passed, one optional skip**; **34 M1
+  gate tests pass**; isolated contract suite **1086 passed, one optional skip**.
+  Ruff check/format and source/test mypy pass, including Linux/Windows typing
+  targets. Hosted jobs still refuse startup because of account billing limits.
