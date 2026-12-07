@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | D9–D12 approved. S01 through S09 implemented. S10 passed locally and awaits hosted evidence. |
+| **Status** | D9–D12 approved. S00 inspection recorded on `p6`; its docs-only merge remains open. S01 through S09 implemented. S10 passed locally; hosted Stage C and staging recovery evidence remain open. |
 
 ## Goal
 
@@ -68,6 +68,8 @@ Manual discovery uses search and publication reads. Search applies current field
 - Read the files above. Write findings into this doc: where auth, principals, RLS, events and outbox live; whether to extend existing services or add `apps/parallax-publication`; how tenants map to workspaces; which runtime database roles exist and their privileges.
 - Confirm that the prerequisite MCP tools from earlier designs (`tandem_release_entity` and friends) are not needed for manual discovery; list anything that is.
 - Update the API sketch and slices below if the inspection changes them. Merge as a docs-only PR.
+
+The inspection and plan changes are in docs-only commit `bd054e2` on `p6`. The local `origin/main` reference does not contain that commit.
 
 #### Tandem findings and integration decisions
 
@@ -211,7 +213,7 @@ The local Docker run passed against the patched Tandem source. The revoked socke
 
 Run `python tests/benchmarks/parallax/gate.py M3` from Parallax with the S05, S08 and S09 acceptance settings and the Tandem test settings in `tests/parallax/acceptance/test_c_tandem_m3.py`. Use disposable fixture databases for operations, projection revocation, rebuild, client restore, the access matrix, claims, and scheduled purge. Tests that load the same projection fixture require separate databases. The claims fixture uses one web process and two gateways against its database. The purge fixture uses a running orchestrator connected as `tandem_orch`. Run the Node suites from a Tandem checkout with S01–S07 applied and the relevant workspace dependencies installed.
 
-The local verdict and remaining hosted evidence are recorded in [the M3 gate results](../gates.md#m3-local-run-on-2026-12-07).
+See the [local M3 results](../gates.md#m3-local-run-on-2026-12-07) and the [evidence needed to close M3](../gates.md#m3-closeout-evidence).
 
 ---
 

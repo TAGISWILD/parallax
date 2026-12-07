@@ -51,4 +51,14 @@ The inspection found no pgBackRest, WAL-G, or Barman executable on the host PATH
 
 **Verdict:** The seven-day recoverable window and the 15-minute recovery point target remain unverified. Continuous WAL archiving is absent from the inspected PostgreSQL configuration. Before the isolated drill, confirm the staging recovery mechanism with Chauhan and identify a usable base backup or snapshot and the recovery points it supports. For point-in-time recovery, establish the required WAL coverage through the selected recovery point.
 
-The formal M3 verdict remains pending. It requires a green hosted Stage C run and staging evidence for the seven-day window, at most 15 minutes of ordinary publication data loss, reopening within two hours, and zero lost acknowledged deletions or revocations.
+### M3 closeout evidence
+
+Check existing external backup and snapshot catalogs with Chauhan before planning new backups. Use an existing hosted runner outside GitHub Actions for the full Stage C suite.
+
+| Requirement | Evidence to record |
+|---|---|
+| Seven-day staging recovery window | Confirm which backup provider protects the deployed Tandem database. Record the oldest and newest usable recovery points in UTC and the backup chain covering the interval, including WAL continuity for point-in-time recovery. The deployed PostgreSQL instance differs from the Neon deployment specified in D12. If staging will use a different provider, record that decision before relying on its drill. |
+| At most 15 minutes of ordinary publication data loss | With Chauhan, restore to an isolated instance. Record the simulated incident cutoff and the timestamp of the last recovered acknowledged ordinary publication write. Use known writes around the chosen recovery point to verify the measured gap. |
+| Reopening within two hours | Record the simulated incident start and when the isolated instance passes reopening checks, including authorization and a fresh client rebuild. Keep the restored instance isolated from staging traffic. |
+| Zero lost acknowledged deletions or access revocations | Compare acknowledged security changes through the cutoff with the post-reconciliation results. Verify deleted payloads remain suppressed, revoked readers are denied, pre-restore credentials and cursors are rejected, and a fresh client rebuild preserves private drafts. Keep serving paths closed if the authoritative security changes cannot be verified. |
+| Green hosted Stage C suite | Run `python tests/benchmarks/parallax/gate.py M3` with the dependencies and fixtures listed in S10 of the [P6 plan](phases/P6-team-publication-and-sync.md). Record both source revisions and the hosted result, including any skips. |
