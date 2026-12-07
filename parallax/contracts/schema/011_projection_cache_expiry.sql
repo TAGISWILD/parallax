@@ -1,0 +1,1 @@
+ALTER TABLE sync_state ADD COLUMN validated_at TEXT NOT NULL DEFAULT '';

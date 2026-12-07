@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from parallax.adapters import registry
 from parallax.capture import identity
 from parallax.cli import app
 from parallax.contracts import clock
@@ -124,6 +125,57 @@ def test_handoff_json_is_versioned_and_read_only(world: World) -> None:
     with SqliteLedgerStore() as store:
         assert store.task(world.task_id).holder_generation == 0
         assert len(store.checkpoints(world.source_id)) == 1
+
+
+def _source_packet(repo: GitRepo, adapter: str, version: str) -> dict[str, Any]:
+    with SqliteLedgerStore() as store:
+        reg = identity.register(repo.path, store)
+        task, _ = store.start_task(reg.repo.repo_id, "goal")
+        identity.select_task(repo.path, store, task.task_id)
+        source = store.open_session(
+            task.task_id, adapter, version, "source", reg.worktree.worktree_id, reg.branch, reg.head
+        )
+        store.commit_checkpoint(
+            Checkpoint(
+                "",
+                source.session_id,
+                0,
+                None,
+                None,
+                1,
+                None,
+                (),
+                Coverage.UNKNOWN,
+                None,
+                clock.now(),
+            )
+        )
+    result = runner.invoke(app, ["--cwd", str(repo.path), "handoff", "show", "--json"])
+    assert result.exit_code == 0, result.output
+    packet: dict[str, Any] = json.loads(result.stdout)["packet"]
+    return packet
+
+
+def test_handoff_uses_pinned_source_manifest(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PARALLAX", "1")
+    manifest = registry.get("claude_code").manifest("2.1.247")
+    assert manifest is not None
+    packet = _source_packet(git_repo, "claude_code", "2.1.247")
+    assert "unqualified_adapter" not in packet["labels"]
+    for omission in manifest.known_omissions:
+        assert omission in packet["capability_limits"]
+
+
+def test_handoff_labels_unpinned_source_version_unqualified(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PARALLAX", "1")
+    assert registry.get("claude_code").manifest("0.0.1") is None
+    packet = _source_packet(git_repo, "claude_code", "0.0.1")
+    assert "unqualified_adapter" in packet["labels"]
+    assert "unknown_completeness" in packet["labels"]
 
 
 def test_resume_denial_does_not_change_holder(world: World) -> None:

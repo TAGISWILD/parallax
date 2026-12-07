@@ -150,6 +150,27 @@ def packet_blocks(packet: HandoffPacket) -> tuple[DeliveryBlock, ...]:
         for p in packet.comparison.paths
         if p.path is not None
     )
+    selected_at = cp.committed_at
+    blocks.extend(
+        block(
+            Field.NOTES,
+            {
+                "note": n.note_id,
+                "source": n.source.value,
+                "author": n.author,
+                "session": n.session_id,
+                "hook": n.hook,
+                "recorded_at": n.recorded_at,
+                # A note written after the selected checkpoint may describe work the
+                # selected state does not contain.
+                "after_selected_checkpoint": n.recorded_at > selected_at,
+                "truncated": n.truncated,
+                "redactions": n.redactions,
+                "text": n.text,
+            },
+        )
+        for n in packet.notes
+    )
     for kind, checkpoints in (
         ("late", selection.post_handoff_activity),
         ("uncertain", selection.uncertain_activity),

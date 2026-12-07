@@ -1,0 +1,666 @@
+diff --git b/apps/web/app/api/parallax/v1/claims/route.ts b/apps/web/app/api/parallax/v1/claims/route.ts
+new file mode 100644
+index 0000000..21a5c5d
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/claims/route.ts
+@@ -0,0 +1,5 @@
++import { handler } from "@/lib/http";
++import { claimRead, claimWrite } from "@/lib/parallax/claims";
++
++export const GET = handler(claimRead);
++export const PUT = handler(claimWrite);
+diff --git b/apps/web/lib/parallax/claims.ts b/apps/web/lib/parallax/claims.ts
+new file mode 100644
+index 0000000..5a01542
+--- /dev/null
++++ b/apps/web/lib/parallax/claims.ts
+@@ -0,0 +1,53 @@
++import { tx } from "@/lib/db";
++import { HttpError, json, readJson } from "@/lib/http";
++import { sha256 } from "@/lib/secrets";
++
++const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
++const STATUS: Record<string, number> = {
++  unauthorised: 401, not_found: 404, claim_unavailable: 409, claim_conflict: 409, invalid_claim: 400,
++};
++type Result = { error?: string };
++
++function bearerHash(req: Request): Buffer {
++  const match = /^Bearer ([^\s,]+)$/i.exec(req.headers.get("authorization") ?? "");
++  if (!match) throw new HttpError(401, "unauthorised", "Advisory claims require a Tandem CLI session.");
++  return sha256(match[1]);
++}
++
++function response(value: Result): Response {
++  return json(value, { status: value.error ? STATUS[value.error] ?? 500 : 200 });
++}
++
++export async function claimRead(req: Request): Promise<Response> {
++  const hash = bearerHash(req);
++  const repo = new URL(req.url).searchParams.get("repo_id");
++  if (!repo || !UUID.test(repo)) throw new HttpError(400, "invalid_claim", "A repository ID is required.");
++  const readOnce = () => tx((db) => db.query<{ value: Result }>(
++    "SELECT parallax.read_claims($1, $2) AS value", [hash, repo],
++  ), { repeatableRead: true });
++  try {
++    return response((await readOnce()).rows[0].value);
++  } catch (error) {
++    if ((error as { code?: string } | null)?.code !== "40001") throw error;
++    return response((await readOnce()).rows[0].value);
++  }
++}
++
++export async function claimWrite(req: Request): Promise<Response> {
++  const hash = bearerHash(req);
++  const body = await readJson<Record<string, unknown> | null>(req);
++  const expected = body?.expected_generation;
++  if (!body || Object.keys(body).length !== 5
++      || ![body.repo_id, body.session_id, body.task_id].every((id) => typeof id === "string" && UUID.test(id))
++      || (expected !== null && (typeof expected !== "string" || !/^[1-9]\d{0,18}$/.test(expected)
++          || BigInt(expected) > 9_223_372_036_854_775_807n))
++      || typeof body.ttl_seconds !== "number" || !Number.isInteger(body.ttl_seconds)
++      || body.ttl_seconds < 1 || body.ttl_seconds > 300) {
++    throw new HttpError(400, "invalid_claim", "Supply a repository, session, task, expected generation, and TTL of 1 to 300 seconds.");
++  }
++  const read = await tx((db) => db.query<{ value: Result }>(
++    "SELECT parallax.write_claim($1, $2, $3, $4, $5, $6) AS value",
++    [hash, body.repo_id, body.session_id, body.task_id, expected, body.ttl_seconds],
++  ));
++  return response(read.rows[0].value);
++}
+diff --git a/db/README.md b/db/README.md
+index 2874667..5fbfec9 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -196,4 +196,32 @@ content. Direct projection reads continue to use current authorization.
+
+
++### Live wake-ups and advisory claims
++
++Connect to `/api/parallax/v1/wake` by WebSocket with the Tandem CLI token
++in the Authorization bearer header. The workspace is derived from the
++token. The first frame and each later wake are exactly `{"type":"wake"}`.
++Pull the durable feed and any repository claims of interest when woken.
++Reconnects start with a fresh wake. No cursor or projected content travels
++over this socket.
++
++The gateway polls the committed Tandem outbox stream version and current
++presence at 500 ms intervals and reauthenticates the subscriber on delivery.
++The dedicated gateway uses this stream. General event fan-out drops its records
++before serialization or Redis delivery. Each gateway replica observes independently.
++
++GET `/api/parallax/v1/claims?repo_id=…` returns active claims and the server's
++`as_of` time. PUT `/api/parallax/v1/claims` takes `repo_id`, `session_id`,
++`task_id`, `expected_generation`, and `ttl_seconds` (1 to 300). Use null
++expected generation when starting a claim, then the returned decimal string
++when renewing. The server binds the holder to the authenticated principal.
++Read requires `parallax:read` and writing requires `parallax:publish`.
++Claims from distinct sessions may coexist on the same task. Expiry hides
++presence while retaining the session, task, and generation record.
++
++Run the two-gateway integration and latency test against a disposable
++migrated database with `TANDEM_S06_TEST_DATABASE_URL` (fixture-owner URL),
++`TANDEM_S06_TEST_WEB_ORIGIN`, and comma-separated `TANDEM_S06_TEST_WAKE_URLS`.
++From the root run `node --test services/events-gw/src/__tests__/parallax-e2e.ts`.
++
+ ## Reading the outbox
+
+diff --git b/db/migrations/20261206150000_parallax_wake_and_claims.sql b/db/migrations/20261206150000_parallax_wake_and_claims.sql
+new file mode 100644
+index 0000000..86747ed
+--- /dev/null
++++ b/db/migrations/20261206150000_parallax_wake_and_claims.sql
+@@ -0,0 +1,158 @@
++-- migrate:up
++
++INSERT INTO public.principal (id, kind, display_name, external_ref)
++VALUES ('1e273a2d-fbab-4f49-ae12-7a0af69e1c31', 'service', 'Parallax wake', 'tandem:parallax-wake');
++
++CREATE INDEX advisory_claim_active_workspace ON parallax.advisory_claim (workspace_id, expires_at);
++
++CREATE FUNCTION parallax.append_wake() RETURNS trigger
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    -- This is an internal outbox signal. No publication, holder or claim
++    -- identity crosses into the Tandem event payload.
++    PERFORM public.tandem_append_event_as(NEW.workspace_id, 'parallax:wake', NULL, 'parallax.wake',
++      '1e273a2d-fbab-4f49-ae12-7a0af69e1c31'::uuid, '{}'::jsonb);
++    RETURN NULL;
++  END
++  $$;
++
++CREATE TRIGGER feed_append_wake AFTER INSERT ON parallax.feed
++  FOR EACH ROW EXECUTE FUNCTION parallax.append_wake();
++CREATE TRIGGER claim_append_wake AFTER INSERT OR UPDATE ON parallax.advisory_claim
++  FOR EACH ROW EXECUTE FUNCTION parallax.append_wake();
++
++CREATE FUNCTION parallax.write_claim(
++  p_hash bytea, p_repo uuid, p_session uuid, p_task uuid, p_expected bigint, p_ttl integer
++) RETURNS jsonb
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    caller record;
++    current_claim parallax.advisory_claim%ROWTYPE;
++    written parallax.advisory_claim%ROWTYPE;
++    deadline timestamptz;
++  BEGIN
++    IF p_repo IS NULL OR p_session IS NULL OR p_task IS NULL OR p_expected < 1
++       OR p_ttl IS NULL OR p_ttl NOT BETWEEN 1 AND 300 THEN
++      RETURN jsonb_build_object('error', 'invalid_claim');
++    END IF;
++
++    SELECT * INTO caller FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT ('parallax:publish' = ANY(caller.scopes)) THEN
++      RETURN jsonb_build_object('error', 'unauthorised');
++    END IF;
++    IF NOT EXISTS (SELECT 1 FROM public.repo WHERE workspace_id = caller.workspace_id AND id = p_repo) THEN
++      RETURN jsonb_build_object('error', 'not_found');
++    END IF;
++
++    INSERT INTO parallax.workspace_state (workspace_id) VALUES (caller.workspace_id) ON CONFLICT DO NOTHING;
++    PERFORM 1 FROM parallax.workspace_state WHERE workspace_id = caller.workspace_id FOR UPDATE;
++    SELECT * INTO caller FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT ('parallax:publish' = ANY(caller.scopes)) THEN
++      RETURN jsonb_build_object('error', 'unauthorised');
++    END IF;
++
++    SELECT * INTO current_claim FROM parallax.advisory_claim
++    WHERE workspace_id = caller.workspace_id AND repo_id = p_repo AND session_id = p_session AND task_id = p_task;
++    IF FOUND AND current_claim.holder_id <> caller.principal_id THEN
++      RETURN jsonb_build_object('error', 'claim_unavailable');
++    END IF;
++    IF p_expected IS DISTINCT FROM current_claim.generation THEN
++      RETURN jsonb_build_object('error', 'claim_conflict', 'generation', current_claim.generation::text);
++    END IF;
++
++    deadline := clock_timestamp() + make_interval(secs => p_ttl);
++    INSERT INTO parallax.advisory_claim (workspace_id, repo_id, session_id, task_id, holder_id, generation, expires_at)
++    VALUES (caller.workspace_id, p_repo, p_session, p_task, caller.principal_id,
++            coalesce(current_claim.generation, 0) + 1, deadline)
++    ON CONFLICT (workspace_id, repo_id, session_id, task_id) DO UPDATE
++    SET generation = excluded.generation, expires_at = excluded.expires_at
++    RETURNING * INTO written;
++
++    RETURN jsonb_build_object('repo_id', written.repo_id, 'session_id', written.session_id, 'task_id', written.task_id,
++      'holder_id', written.holder_id, 'generation', written.generation::text, 'expires_at', written.expires_at);
++  END
++  $$;
++
++CREATE FUNCTION parallax.read_claims(p_hash bytea, p_repo uuid) RETURNS jsonb
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    caller record;
++    as_of timestamptz;
++    claims jsonb;
++  BEGIN
++    IF current_setting('transaction_isolation') NOT IN ('repeatable read', 'serializable') THEN
++      RAISE EXCEPTION 'Parallax claim reads require a repeatable snapshot' USING ERRCODE = '25001';
++    END IF;
++    SELECT * INTO caller FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT ('parallax:read' = ANY(caller.scopes)) THEN
++      RETURN jsonb_build_object('error', 'unauthorised');
++    END IF;
++    IF NOT EXISTS (SELECT 1 FROM public.repo WHERE workspace_id = caller.workspace_id AND id = p_repo) THEN
++      RETURN jsonb_build_object('error', 'not_found');
++    END IF;
++
++    as_of := statement_timestamp();
++    SELECT coalesce(jsonb_agg(jsonb_build_object(
++      'repo_id', claim.repo_id, 'session_id', claim.session_id, 'task_id', claim.task_id,
++      'holder_id', claim.holder_id, 'generation', claim.generation::text, 'expires_at', claim.expires_at
++    ) ORDER BY claim.session_id, claim.task_id), '[]'::jsonb) INTO claims
++    FROM parallax.advisory_claim AS claim
++    JOIN public.membership AS member
++      ON member.workspace_id = claim.workspace_id AND member.principal_id = claim.holder_id
++    WHERE claim.workspace_id = caller.workspace_id AND claim.repo_id = p_repo AND claim.expires_at > as_of;
++
++    RETURN jsonb_build_object('claims', claims, 'as_of', as_of);
++  END
++  $$;
++
++-- One independent observation per gateway lets all replicas see a committed
++-- wake without sharing an outbox cursor or pushing it through Redis.
++CREATE FUNCTION parallax.wake_status(p_hashes bytea[])
++  RETURNS TABLE (slot integer, pulse text)
++  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++    WITH authorised AS MATERIALIZED (
++      SELECT token.ordinality::integer AS slot, viewer.workspace_id
++      FROM unnest(p_hashes) WITH ORDINALITY AS token(hash, ordinality)
++      CROSS JOIN LATERAL parallax.authenticate_request(token.hash) AS viewer
++      WHERE cardinality(p_hashes) <= 128 AND 'parallax:read' = ANY(viewer.scopes)
++    ), workspaces AS (
++      SELECT DISTINCT workspace_id FROM authorised
++    ), status AS (
++      SELECT workspaces.workspace_id, concat_ws(':', coalesce(state.recovery_epoch, workspaces.workspace_id),
++        coalesce(state.access_generation, 0), coalesce(stream.version, 0), active.presence) AS pulse
++      FROM workspaces
++      LEFT JOIN parallax.workspace_state AS state ON state.workspace_id = workspaces.workspace_id
++      LEFT JOIN public.event_stream AS stream ON stream.workspace_id = workspaces.workspace_id AND stream.stream = 'parallax:wake'
++      CROSS JOIN LATERAL (
++        SELECT count(*) AS presence FROM parallax.advisory_claim AS claim
++        JOIN public.membership AS member
++          ON member.workspace_id = claim.workspace_id AND member.principal_id = claim.holder_id
++        WHERE claim.workspace_id = workspaces.workspace_id AND claim.expires_at > statement_timestamp()
++      ) AS active
++    )
++    SELECT authorised.slot, status.pulse FROM authorised JOIN status USING (workspace_id)
++  $$;
++
++REVOKE ALL ON FUNCTION parallax.append_wake() FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.write_claim(bytea, uuid, uuid, uuid, bigint, integer) FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.read_claims(bytea, uuid) FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.wake_status(bytea[]) FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION parallax.write_claim(bytea, uuid, uuid, uuid, bigint, integer),
++  parallax.read_claims(bytea, uuid) TO parallax_request;
++GRANT USAGE ON SCHEMA parallax TO tandem_relay;
++GRANT EXECUTE ON FUNCTION parallax.wake_status(bytea[]) TO tandem_relay;
++
++-- migrate:down
++REVOKE USAGE ON SCHEMA parallax FROM tandem_relay;
++DROP FUNCTION parallax.wake_status(bytea[]);
++DROP FUNCTION parallax.read_claims(bytea, uuid);
++DROP FUNCTION parallax.write_claim(bytea, uuid, uuid, uuid, bigint, integer);
++DROP TRIGGER claim_append_wake ON parallax.advisory_claim;
++DROP TRIGGER feed_append_wake ON parallax.feed;
++DROP FUNCTION parallax.append_wake();
++DROP INDEX parallax.advisory_claim_active_workspace;
++DELETE FROM public.principal WHERE id = '1e273a2d-fbab-4f49-ae12-7a0af69e1c31';
+diff --git a/infra/nginx/templates/tandem.conf.template b/infra/nginx/templates/tandem.conf.template
+index 57786b1..11ab8e5 100644
+--- a/infra/nginx/templates/tandem.conf.template
++++ b/infra/nginx/templates/tandem.conf.template
+@@ -63,4 +63,13 @@ server {
+     }
+
++    location = /api/parallax/v1/wake {
++        include /etc/nginx/snippets/deny-direct.conf;
++        include /etc/nginx/snippets/proxy-headers.conf;
++        proxy_set_header Upgrade $http_upgrade;
++        proxy_set_header Connection $connection_upgrade;
++        proxy_read_timeout 3600s;
++        proxy_pass $tandem_events_upstream;
++    }
++
+     location /api/events {
+         include /etc/nginx/snippets/deny-direct.conf;
+diff --git b/services/events-gw/src/__tests__/parallax-e2e.ts b/services/events-gw/src/__tests__/parallax-e2e.ts
+new file mode 100644
+index 0000000..b0a67e7
+--- /dev/null
++++ b/services/events-gw/src/__tests__/parallax-e2e.ts
+@@ -0,0 +1,168 @@
++// Run against a disposable migrated PostgreSQL database, Tandem web, and two
++// instances of the event gateway. Set TANDEM_S06_TEST_DATABASE_URL (fixture
++// owner), TANDEM_S06_TEST_WEB_ORIGIN, and TANDEM_S06_TEST_WAKE_URLS (CSV).
++import assert from "node:assert/strict";
++import { randomUUID } from "node:crypto";
++import { once } from "node:events";
++import { readFile } from "node:fs/promises";
++import { test, type TestContext } from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import pg from "pg";
++import { WebSocket } from "ws";
++
++const workspace = "02000000-0000-4000-8000-000000000001";
++const repo = "02000000-0000-4000-8000-000000000021";
++const alice = "s02-projection-alice";
++const bob = "s02-projection-bob";
++const holder = "s02-projection-publisher-only";
++
++type Claim = {
++  repo_id: string; session_id: string; task_id: string;
++  expected_generation: string | null; ttl_seconds: number;
++};
++
++type Listener = { socket: WebSocket; token: string; messages: string[] };
++
++function nextWake(listener: Listener): Promise<void> {
++  return once(listener.socket, "message", { signal: AbortSignal.timeout(7_000) }).then(([frame]) => {
++    assert.equal(frame.toString(), '{"type":"wake"}');
++  });
++}
++
++async function listen(t: TestContext, url: string, token: string): Promise<Listener> {
++  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
++  t.after(() => socket.terminate());
++  const messages: string[] = [];
++  socket.on("message", (frame) => messages.push(frame.toString()));
++  const listener = { socket, token, messages };
++  await Promise.all([once(socket, "open", { signal: AbortSignal.timeout(7_000) }), nextWake(listener)]);
++  return listener;
++}
++
++test("opaque wake-ups and advisory presence on two gateways", { timeout: 180_000 }, async (t) => {
++  const db = new pg.Client({ connectionString: process.env.TANDEM_S06_TEST_DATABASE_URL });
++  const web = new URL("/api/parallax/v1/", process.env.TANDEM_S06_TEST_WEB_ORIGIN);
++  const urls = (process.env.TANDEM_S06_TEST_WAKE_URLS ?? "").split(",");
++  assert.equal(urls.length, 2);
++  assert.notEqual(urls[0], urls[1]);
++  await db.connect();
++  t.after(() => db.end());
++  await db.query(await readFile(new URL("../../../../db/tests/parallax_projection_fixtures.sql", import.meta.url), "utf8"));
++  await db.query("UPDATE api_token SET scopes = scopes || '{parallax:publish}'::text[] WHERE hash = sha256(convert_to($1, 'UTF8'))", [bob]);
++
++  async function request(path: string, token: string, status: number, method = "GET", body?: object) {
++    const reply = await fetch(new URL(path, web), {
++      method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
++      body: body ? JSON.stringify(body) : undefined,
++    });
++    const value = await reply.json();
++    assert.equal(reply.status, status, JSON.stringify(value));
++    return value;
++  }
++  const active = (token: string, scope = repo, status = 200) => request("claims?repo_id=" + scope, token, status);
++  const write = (claim: Claim, token = holder, status = 200) => request("claims", token, status, "PUT", claim);
++
++  const forbidden = new WebSocket(urls[0], { headers: { authorization: `Bearer ${holder}` } });
++  t.after(() => forbidden.terminate());
++  const [denial] = await once(forbidden, "error", { signal: AbortSignal.timeout(7_000) });
++  assert.match(denial.message, /401/);
++
++  const task = randomUUID();
++  const claims = [randomUUID(), randomUUID()].map((session_id): Claim => ({
++    repo_id: repo, session_id, task_id: task, expected_generation: null, ttl_seconds: 300,
++  }));
++  for (const claim of claims) claim.expected_generation = (await write(claim)).generation;
++  assert.equal((await active(alice)).claims.length, 2, "two sessions can have presence on the same task");
++  await active("s02-projection-other", repo, 404);
++  await write({ ...claims[0], expected_generation: null }, holder, 409);
++  assert.equal((await write(claims[0], bob, 409)).error, "claim_unavailable");
++
++  const watchers = await Promise.all(urls.flatMap((url) => [listen(t, url, alice), listen(t, url, bob)]));
++  const outsider = await listen(t, urls[0], "s02-projection-other");
++  const outsidersBefore = outsider.messages.length;
++
++  // A committed publication operation uses the same dedicated wake path.
++  const original = await request("snapshot", alice, 200);
++  const ticket = await request("ops/ticket", holder, 201, "POST", { scope: repo });
++  const publicationWakes = watchers.map(nextWake);
++  const mutation = await request("ops", holder, 200, "POST", {
++    operation_id: ticket.operation_id, scope: repo, object_type: "source", object_id: randomUUID(),
++    action: "register_source", protocol_version: 1, expected_version: null, depends_on: [], payload: {},
++  });
++  assert.equal(mutation.result, "applied");
++  await Promise.all(publicationWakes);
++  await request("feed?cursor=" + encodeURIComponent(original.watermark), alice, 409);
++  assert.ok((await request("snapshot", alice, 200)).projections.length > 0);
++
++  // One online update per observed wake, alternating between two active
++  // sessions, measured through the real HTTP pull on all four sockets.
++  const updates = 40;
++  const samples: number[] = [];
++  const started = performance.now();
++  for (let i = 0; i < updates; i++) {
++    const claim = claims[i % claims.length];
++    const waits = watchers.map(nextWake);
++    const began = performance.now();
++    const changed = await write(claim);
++    claim.expected_generation = changed.generation;
++    await Promise.all(watchers.map(async (listener, index) => {
++      await waits[index];
++      const view = await active(listener.token);
++      const seen = view.claims.find((entry: { session_id: string }) => entry.session_id === claim.session_id);
++      assert.equal(seen?.generation, changed.generation);
++      samples.push(performance.now() - began);
++    }));
++  }
++  const elapsed = (performance.now() - started) / 1000;
++  samples.sort((a, b) => a - b);
++  const timely = samples.filter((sample) => sample <= 5000).length;
++  const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
++  assert.ok(timely / samples.length >= 0.95);
++  console.log(JSON.stringify({ updates, observers: watchers.length, gateways: urls.length,
++    updatesPerSecond: Number((updates / elapsed).toFixed(2)), samples: samples.length, timely,
++    p95Ms: Math.round(p95), maxMs: Math.round(samples[samples.length - 1]) }));
++
++  const expiring = { ...claims[0], session_id: randomUUID(), expected_generation: null, ttl_seconds: 2 };
++  const claimWakes = watchers.map(nextWake);
++  const ephemeral = await write(expiring);
++  await Promise.all(claimWakes);
++  assert.ok((await active(alice)).claims.some((entry: { session_id: string }) => entry.session_id === expiring.session_id));
++  await Promise.all(watchers.map(nextWake));
++  assert.ok(!(await active(alice)).claims.some((entry: { session_id: string }) => entry.session_id === expiring.session_id));
++  const historical = await db.query("SELECT generation::text FROM parallax.advisory_claim WHERE session_id = $1",
++    [expiring.session_id]);
++  assert.equal(historical.rows[0].generation, ephemeral.generation);
++
++  async function revoke(token: string, sql: string, params: string[]) {
++    const revoked = watchers.filter((listener) => listener.token === token);
++    const remaining = watchers.filter((listener) => listener.token !== token && listener.socket.readyState === WebSocket.OPEN);
++    const counts = revoked.map((listener) => listener.messages.length);
++    const closed = revoked.map((listener) => once(listener.socket, "close", { signal: AbortSignal.timeout(7_000) }));
++    const delivered = remaining.map(nextWake);
++    await db.query("BEGIN");
++    try {
++      await db.query(sql, params);
++      await db.query("UPDATE parallax.workspace_state SET feed_head = feed_head + 1 WHERE workspace_id = $1", [workspace]);
++      await db.query(`INSERT INTO parallax.feed (workspace_id, seq, kind)
++        SELECT workspace_id, feed_head, 'access_changed' FROM parallax.workspace_state WHERE workspace_id = $1`, [workspace]);
++      await db.query("COMMIT");
++    } catch (error) {
++      await db.query("ROLLBACK");
++      throw error;
++    }
++    for (const [code] of await Promise.all(closed)) assert.equal(code, 1008);
++    await Promise.all(delivered);
++    assert.deepEqual(revoked.map((listener) => listener.messages.length), counts);
++  }
++
++  await revoke(alice, "DELETE FROM membership WHERE workspace_id = $1 AND principal_id = $2",
++    [workspace, "02000000-0000-4000-8000-000000000012"]);
++  await revoke(bob, "UPDATE api_token SET scopes = array_remove(scopes, 'parallax:read') WHERE hash = sha256(convert_to($1, 'UTF8'))", [bob]);
++  await delay(550);
++  assert.equal(outsider.messages.length, outsidersBefore);
++  const { rows: [events] } = await db.query(
++    "SELECT count(*)::int AS count, bool_and(payload = '{}'::jsonb) AS opaque FROM event WHERE workspace_id = $1 AND type = 'parallax.wake'",
++    [workspace],
++  );
++  assert.ok(events.count >= updates && events.opaque);
++});
+diff --git b/services/events-gw/src/__tests__/parallax-outbox.test.ts b/services/events-gw/src/__tests__/parallax-outbox.test.ts
+new file mode 100644
+index 0000000..453b7ec
+--- /dev/null
++++ b/services/events-gw/src/__tests__/parallax-outbox.test.ts
+@@ -0,0 +1,19 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import type { EventEnvelope } from "@tandem/events";
++import { OutboxConsumer } from "../outbox-consumer.ts";
++
++test("Parallax wake outbox rows stay out of general event fan-out", async () => {
++  const outbox = new OutboxConsumer();
++  const seen: EventEnvelope[] = [];
++  outbox.on("event", (event: EventEnvelope) => seen.push(event));
++  const event: Parameters<OutboxConsumer["dispatchEnvelope"]>[0] = {
++    workspace_id: "fixture", stream: "parallax:wake", type: "parallax.wake", seq: 1, stream_version: 1,
++    actor_id: "service", payload: {}, occurred_at: new Date(0).toISOString(), prev_hash: null, hash: "fixture",
++  };
++  await outbox.dispatchEnvelope(event);
++  assert.deepEqual(seen, []);
++  const general: EventEnvelope = { ...event, type: "system.genesis" };
++  await outbox.dispatchEnvelope(general);
++  assert.deepEqual(seen, [general]);
++});
+diff --git a/services/events-gw/src/outbox-consumer.ts b/services/events-gw/src/outbox-consumer.ts
+index 1bb482c..90c1259 100644
+--- a/services/events-gw/src/outbox-consumer.ts
++++ b/services/events-gw/src/outbox-consumer.ts
+@@ -13,4 +13,6 @@ import { Redis } from "ioredis";
+ import type { EventEnvelope } from "@tandem/events";
+
++type OutboxEnvelope = Omit<EventEnvelope, "type"> & { type: EventEnvelope["type"] | "parallax.wake" };
++
+ export interface OutboxConsumerConfig {
+   databaseUrl?: string;
+@@ -196,5 +198,5 @@ export class OutboxConsumer extends EventEmitter {
+
+       for (const row of res.rows) {
+-        const envelope: EventEnvelope = {
++        const envelope: OutboxEnvelope = {
+           workspace_id: row.workspace_id,
+           seq: Number(row.seq),
+@@ -246,5 +248,7 @@ export class OutboxConsumer extends EventEmitter {
+    * Broadcasts an event to Redis Stream, Redis Pub/Sub, and local in-memory listeners
+    */
+-  async dispatchEnvelope(envelope: EventEnvelope): Promise<void> {
++  async dispatchEnvelope(envelope: OutboxEnvelope): Promise<void> {
++    // The dedicated Parallax gateway observes this outbox stream internally.
++    if (envelope.type === "parallax.wake") return;
+     const serialized = JSON.stringify(envelope);
+
+diff --git b/services/events-gw/src/parallax-wake.ts b/services/events-gw/src/parallax-wake.ts
+new file mode 100644
+index 0000000..bdfb53c
+--- /dev/null
++++ b/services/events-gw/src/parallax-wake.ts
+@@ -0,0 +1,108 @@
++import { createHash } from "node:crypto";
++import type { IncomingMessage } from "node:http";
++import type { Duplex } from "node:stream";
++import { WebSocket, WebSocketServer } from "ws";
++
++const POLL_MS = 500;
++const BATCH_SIZE = 128;
++const WAKE = '{"type":"wake"}';
++
++type Status = { slot: number; pulse: string };
++type Observe = (hashes: Buffer[]) => Promise<Status[]>;
++type Subscription = { hash: Buffer; key: string; lastPulse?: string };
++
++export class ParallaxWakeGateway {
++  private readonly server = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false });
++  private readonly subscriptions = new Map<WebSocket, Subscription>();
++  private timer?: NodeJS.Timeout;
++  private polling = false;
++  private closed = false;
++
++  private readonly observe: Observe;
++
++  constructor(observe: Observe) {
++    this.observe = observe;
++  }
++
++  async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
++    socket.on("error", () => socket.destroy());
++    const match = /^Bearer ([^\s,]+)$/i.exec(req.headers.authorization ?? "");
++    if (!match || this.closed) {
++      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
++      return;
++    }
++
++    const hash = createHash("sha256").update(match[1]).digest();
++    try {
++      const allowed = await this.observe([hash]);
++      if (socket.destroyed) return;
++      if (this.closed || !allowed.some((entry) => entry.slot === 1)) {
++        socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
++        return;
++      }
++      this.server.handleUpgrade(req, socket, head, (ws) => {
++        this.subscriptions.set(ws, { hash, key: hash.toString("hex") });
++        ws.on("close", () => this.subscriptions.delete(ws));
++        ws.on("error", () => ws.terminate());
++        ws.on("message", () => ws.close(1008, "wake-up subscription only"));
++        // A fresh observation at delivery also sends an initial wake so a
++        // reconnect catches up even if a prior wake was missed.
++        this.schedule();
++      });
++    } catch {
++      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
++    }
++  }
++
++  private schedule(): void {
++    if (this.closed || this.timer || this.polling || this.subscriptions.size === 0) return;
++    this.timer = setTimeout(() => {
++      this.timer = undefined;
++      this.polling = true;
++      void this.poll().catch(() => {
++        for (const ws of this.subscriptions.keys()) ws.close(1011, "subscription unavailable");
++      }).finally(() => {
++        this.polling = false;
++        this.schedule();
++      });
++    }, POLL_MS);
++    this.timer.unref();
++  }
++
++  private async poll(): Promise<void> {
++    const groups = new Map<string, { hash: Buffer; sockets: WebSocket[] }>();
++    for (const [ws, subscription] of this.subscriptions) {
++      if (ws.readyState !== WebSocket.OPEN) continue;
++      const group = groups.get(subscription.key);
++      if (group) group.sockets.push(ws);
++      else groups.set(subscription.key, { hash: subscription.hash, sockets: [ws] });
++    }
++    const pending = [...groups.values()];
++    for (let offset = 0; offset < pending.length && !this.closed; offset += BATCH_SIZE) {
++      const batch = pending.slice(offset, offset + BATCH_SIZE);
++      const authorised = new Map((await this.observe(batch.map(({ hash }) => hash)))
++        .map(({ slot, pulse }) => [slot, pulse]));
++      for (const [index, group] of batch.entries()) {
++        const pulse = authorised.get(index + 1);
++        for (const ws of group.sockets) {
++          const subscription = this.subscriptions.get(ws);
++          if (this.closed || ws.readyState !== WebSocket.OPEN || !subscription) continue;
++          if (pulse === undefined) {
++            ws.close(1008, "subscription unavailable");
++          } else if (pulse !== subscription.lastPulse && ws.bufferedAmount === 0) {
++            subscription.lastPulse = pulse;
++            ws.send(WAKE, (error) => { if (error) ws.terminate(); });
++          }
++        }
++      }
++    }
++  }
++
++  close(): void {
++    this.closed = true;
++    clearTimeout(this.timer);
++    for (const ws of this.subscriptions.keys()) ws.terminate();
++    this.subscriptions.clear();
++    this.server.close();
++  }
++}
+diff --git a/services/events-gw/src/server.ts b/services/events-gw/src/server.ts
+index 0343ff9..93caaa8 100644
+--- a/services/events-gw/src/server.ts
++++ b/services/events-gw/src/server.ts
+@@ -11,4 +11,5 @@ import { OutboxConsumer } from "./outbox-consumer.ts";
+ import { TelemetryStore } from "./telemetry-store.ts";
+ import { EventsGateway } from "./gateway.ts";
++import { ParallaxWakeGateway } from "./parallax-wake.ts";
+
+ const token = process.env.TANDEM_BOOTSTRAP_TOKEN ?? "";
+@@ -38,4 +39,11 @@ const dbUrl = process.env.TANDEM_EVENTS_DATABASE_URL ?? process.env.DATABASE_URL
+ const authPool = dbUrl ? new pg.Pool({ connectionString: dbUrl, max: 4 }) : undefined;
+
++const parallaxWake = authPool ? new ParallaxWakeGateway(async (hashes) => {
++  const { rows } = await authPool.query<{ slot: number; pulse: string }>(
++    "SELECT slot, pulse FROM parallax.wake_status($1::bytea[])", [hashes],
++  );
++  return rows;
++}) : undefined;
++
+ const gateway = new EventsGateway(outbox, telemetryStore, {
+   bootstrapToken: token,
+@@ -85,4 +93,8 @@ const server = createServer((req, res) => {
+ server.on("upgrade", async (req, socket, head) => {
+   const path = new URL(req.url ?? "/", "http://internal").pathname;
++  if (path === "/api/parallax/v1/wake" && parallaxWake) {
++    await parallaxWake.upgrade(req, socket, head);
++    return;
++  }
+   const identity = path === "/api/events" ? await gateway.authorize(req) : null;
+   if (!identity) {
+@@ -104,4 +116,5 @@ async function main() {
+     console.log("\n[EventsGateway] Shutting down gracefully...");
+     server.close();
++    parallaxWake?.close();
+     await gateway.close();
+     await outbox.stop();

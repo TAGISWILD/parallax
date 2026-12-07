@@ -33,6 +33,13 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(3, "003_cards.sql"),
     Migration(4, "004_jobs.sql"),
     Migration(5, "005_distilled_cards.sql"),
+    Migration(6, "006_working_notes.sql"),
+    Migration(7, "007_understanding.sql"),
+    Migration(8, "008_transcripts.sql"),
+    Migration(9, "009_transcript_integrity.sql"),
+    Migration(10, "010_sync.sql"),
+    Migration(11, "011_projection_cache_expiry.sql"),
+    Migration(12, "012_sync_intents.sql"),
 )
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
@@ -100,6 +107,72 @@ def check_writable(store_version: int, code_version: int) -> None:
         )
 
 
+def _check_lineage(conn: sqlite3.Connection, version: int, migrations: Sequence[Migration]) -> None:
+    """The two experimental v6 layouts are not interchangeable just by number."""
+    if not any(m.name == "006_working_notes.sql" for m in migrations):
+        return
+    required = {6: "working_note", 7: "understanding_revision", 8: "transcript_source"}
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for at, table in required.items():
+        if version >= at and table not in tables:
+            raise IncompatibleStoreError(
+                "incompatible experimental migration lineage; preserve this store and "
+                "use its original client until an explicit conversion is reviewed"
+            )
+    if version >= 8:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(transcript_source)")}
+        if "start_line" not in columns:
+            raise IncompatibleStoreError("transcript store has no task capture boundary")
+
+    if version >= 9:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(transcript_source)")}
+        if not {"file_identity", "prefix_bytes", "prefix_sha256"} <= columns:
+            raise IncompatibleStoreError("transcript store has no source integrity fields")
+
+
+_SYNC_TABLES = {"sync_state", "projection_cache", "outbox"}
+
+
+def _check_sync_schema(conn: sqlite3.Connection, tables: set[str], version: int) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)")}
+    indexes = {row[1] for row in conn.execute("PRAGMA index_list(sync_intent)")}
+    if (
+        not _SYNC_TABLES.issubset(tables)
+        or ("validated_at" in columns) != (version >= 11)
+        or ("sync_intent" in tables) != (version >= 12)
+        or ("sync_intent_object" in indexes) != (version >= 12)
+    ):
+        raise IncompatibleStoreError("sync schema does not match the store's contract version")
+
+
+def _pending_migrations(
+    conn: sqlite3.Connection, version: int, migrations: Sequence[Migration]
+) -> list[Migration]:
+    if version < 5 or not any(m.name == "010_sync.sql" for m in migrations):
+        _check_lineage(conn, version, migrations)
+        return list(migrations[version:])
+
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if version <= 7 and tables & (_SYNC_TABLES | {"sync_intent"}):
+        # The original p6 numbered its sync migrations 5–7. Run the missing
+        # main migrations before applying any remaining sync migrations.
+        if tables & {
+            "distill_card_origin",
+            "working_note",
+            "understanding_revision",
+            "transcript_source",
+        }:
+            raise IncompatibleStoreError("store has both colliding migration histories")
+        sync_version = version + 5
+        _check_sync_schema(conn, tables, sync_version)
+        return [*migrations[4:9], *migrations[sync_version:]]
+
+    _check_lineage(conn, version, migrations)
+    if version >= 10:
+        _check_sync_schema(conn, tables, version)
+    return list(migrations[version:])
+
+
 def migrate(
     conn: sqlite3.Connection,
     lock_path: Path,
@@ -113,6 +186,7 @@ def migrate(
     current = read_version(conn)
     check_writable(current, target)
     if current == target:
+        _pending_migrations(conn, current, migrations)
         return MigrationResult(read_store_id(conn), current, current)
 
     with FileLock(lock_path, MIGRATION_LOCK_TIMEOUT_MS[mode]):
@@ -120,10 +194,10 @@ def migrate(
         try:
             start = read_version(conn)  # another process may have migrated meanwhile
             check_writable(start, target)
-            for migration in migrations:
-                if start < migration.version <= target:
-                    for statement in split_statements(loader(migration.name)):
-                        conn.execute(statement)
+            for migration in _pending_migrations(conn, start, migrations):
+                for statement in split_statements(loader(migration.name)):
+                    conn.execute(statement)
+            _pending_migrations(conn, target, migrations)
             now = clock.now()
             conn.execute(
                 "INSERT INTO schema_meta(key, value) VALUES ('contract_version', ?) "

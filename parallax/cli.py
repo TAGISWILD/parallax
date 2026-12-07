@@ -15,12 +15,16 @@ import typer
 from rich.console import Console
 
 from parallax import __version__
+from parallax.context.cli import app as context_app
 from parallax.contracts.store import StoreError
 from parallax.distill.cli import app as distill_app
 from parallax.flags import FlagError, load_flags
+from parallax.understanding.cli import app as understanding_app
 
 if TYPE_CHECKING:
     from parallax.handoff.cli_service import Context
+    from parallax.sync.outbox import Outbox
+    from parallax.sync.transport import TandemTransport
 
 DISABLED_MESSAGE = (
     "Parallax is disabled. Enable it with PARALLAX=1 or `parallax = true` under "
@@ -36,13 +40,19 @@ repo_app = typer.Typer(help="Register repository/worktree identity.")
 task_app = typer.Typer(help="Select tasks and record explicit requests.")
 handoff_app = typer.Typer(help="Inspect private local handoff history.")
 worktree_app = typer.Typer(help="Create isolated worktrees for concurrent agents.")
+sync_app = typer.Typer(help="Publish cards and deliberately pull current team projections.")
+note_app = typer.Typer(help="Working notes: what an agent was doing and planned next (D19).")
 app.add_typer(repo_app, name="repo")
 app.add_typer(task_app, name="task")
 app.add_typer(handoff_app, name="handoff")
 app.add_typer(worktree_app, name="worktree")
+app.add_typer(sync_app, name="sync")
+app.add_typer(note_app, name="note")
 # Registration imports only command definitions; no store/model I/O.
 
 app.add_typer(distill_app, name="distill")
+app.add_typer(understanding_app, name="understanding")
+app.add_typer(context_app, name="context")
 out = Console(markup=False, highlight=False)
 err = Console(stderr=True, markup=False, highlight=False)
 P = ParamSpec("P")
@@ -55,10 +65,11 @@ def guarded(fn: Callable[P, R]) -> Callable[P, R]:
         from parallax.capture.identity import IdentityError
         from parallax.contracts.store import StoreError
         from parallax.observe.git import GitError
+        from parallax.sync.transport import SyncReadError
 
         try:
             return fn(*args, **kwargs)
-        except (StoreError, IdentityError, GitError, ValueError, OSError) as exc:
+        except (StoreError, IdentityError, GitError, SyncReadError, ValueError, OSError) as exc:
             err.print("parallax: " + json.dumps(str(exc), ensure_ascii=True))
             raise typer.Exit(2) from None
 
@@ -84,7 +95,7 @@ def root(
     except FlagError as exc:
         err.print("parallax: " + json.dumps(str(exc), ensure_ascii=True))
         raise typer.Exit(2) from None
-    if not flags.enabled:
+    if not flags.enabled and ctx.invoked_subcommand != "setup":
         err.print(DISABLED_MESSAGE)
         raise typer.Exit(1)
     ctx.obj = cwd.resolve()
@@ -209,6 +220,55 @@ def _request(ctx: typer.Context, text: str, kind: str, task_id: str | None) -> N
     with _context(ctx) as c:
         update = c.store.append_request(c.task(task_id).task_id, RequestKind(kind), text)
         _emit({"schema_version": 1, "request": asdict(update), "attempt_unchanged": True})
+
+
+def _note_json(note: Any) -> dict[str, Any]:
+    from dataclasses import asdict
+
+    data = asdict(note)
+    data["source"] = note.source.value
+    return data
+
+
+@note_app.command("add")
+@guarded
+def note_add(
+    ctx: typer.Context,
+    text: str,
+    task_id: Annotated[str | None, typer.Option("--task")] = None,
+    session_id: Annotated[str | None, typer.Option("--session")] = None,
+    author: Annotated[str, typer.Option("--author")] = "local user",
+) -> None:
+    """Record a working note for the next agent. Secrets and private paths are redacted."""
+    from parallax.capture.notes import add_explicit
+
+    with _context(ctx) as c:
+        reg = c.registration()
+        note = add_explicit(
+            c.store,
+            reg.dirs.toplevel,
+            c.task(task_id).task_id,
+            text,
+            author,
+            session_id,
+            config_dir=c.cwd,
+        )
+        if note is None:
+            raise ValueError("nothing left to record after redaction")
+        _emit({"schema_version": 1, "note": _note_json(note)})
+
+
+@note_app.command("list")
+@guarded
+def note_list(
+    ctx: typer.Context, task_id: Annotated[str | None, typer.Option("--task")] = None
+) -> None:
+    """Show a task's working notes, newest first (private, local)."""
+    from parallax.capture.notes import NotesStore
+
+    with _context(ctx) as c:
+        notes = NotesStore(c.store).for_task(c.task(task_id).task_id)
+        _emit({"schema_version": 1, "notes": [_note_json(n) for n in notes]})
 
 
 @task_app.command("amend")
@@ -473,6 +533,354 @@ def doctor_command(share: Annotated[bool, typer.Option("--share")] = False) -> N
         raise typer.Exit(2)
 
 
+@sync_app.command("login")
+@guarded
+def sync_login(
+    ctx: typer.Context,
+    origin: Annotated[str, typer.Option("--origin")],
+    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    token_stdin: Annotated[bool, typer.Option("--token-stdin")] = False,
+) -> None:
+    """Sign in with a Tandem passkey or import an existing CLI token over stdin."""
+    import webbrowser
+
+    from parallax.store.lock import FileLock
+    from parallax.sync.auth import sign_in
+    from parallax.sync.credentials import Credentials, CredentialStore
+    from parallax.sync.transport import TandemTransport
+
+    def launch(url: str) -> None:
+        if not webbrowser.open(url):
+            err.print("Open this Tandem sign-in link in your browser.")
+            err.print(url)
+
+    if token_stdin:
+        if workspace is not None:
+            raise ValueError("An imported Tandem session already belongs to a workspace.")
+        raw = sys.stdin.readline(4097)
+        if len(raw) > 4096:
+            raise ValueError("A Tandem CLI bearer token is required.")
+        token = raw.rstrip("\r\n")
+    else:
+        token = sign_in(origin, workspace, launch)
+    transport = TandemTransport(origin, token)
+    with _context(ctx) as c, FileLock(c.store.root / "sync-session.lock", 5000):
+        # The session lock serializes login and sync CLI commands. The reconciliation
+        # lock also covers direct callers of the lower-level cache service.
+        with (
+            FileLock(c.store.root / "sync-reconcile.lock", 5000),
+            c.store.write_transaction() as db,
+        ):
+            db.execute("DELETE FROM sync_state WHERE scope<>?", (transport.scope,))
+        storage = CredentialStore(c.store.root).save(Credentials(transport.origin, token))
+    _emit({"origin": transport.origin, "credential_storage": storage})
+
+
+@contextmanager
+def _sync_context(ctx: typer.Context) -> Iterator[tuple[Context, TandemTransport]]:
+    from parallax.store.lock import FileLock
+    from parallax.sync.credentials import CredentialStore
+    from parallax.sync.transport import TandemTransport
+
+    with _context(ctx) as c, FileLock(c.store.root / "sync-session.lock", 5000):
+        credentials = CredentialStore(c.store.root).load()
+        yield c, TandemTransport(credentials.origin, credentials.token)
+
+
+@sync_app.command("status")
+@guarded
+def sync_status(ctx: typer.Context) -> None:
+    """Report current authorization and publication intents without displaying fields."""
+    from parallax.sync.client import SyncClient
+    from parallax.sync.outbox import Outbox
+    from parallax.sync.transport import SyncReadError
+
+    with _sync_context(ctx) as (c, transport):
+        try:
+            count: int | None = len(SyncClient(c.store, transport).pull())
+        except SyncReadError:
+            count = None
+        with c.store.read_connection() as db:
+            other_pending = db.execute(
+                "SELECT count(*) FROM outbox WHERE scope<>?", (transport.scope,)
+            ).fetchone()[0]
+        _emit(
+            {
+                "origin": transport.origin,
+                "authorized": count is not None,
+                "projection_count": count,
+                "operations": Outbox(c.store, transport).status(),
+                "pending_other_sessions": other_pending,
+            }
+        )
+
+
+@sync_app.command("pull")
+@guarded
+def sync_pull(ctx: typer.Context) -> None:
+    """Replay queued writes and display freshly authorized team projections."""
+    from dataclasses import asdict
+
+    from parallax.sync.client import SyncClient
+    from parallax.sync.outbox import Outbox
+
+    with _sync_context(ctx) as (c, transport):
+        Outbox(c.store, transport).flush()
+        _emit({"projections": [asdict(item) for item in SyncClient(c.store, transport).pull()]})
+
+
+@sync_app.command("rebuild")
+@guarded
+def sync_rebuild(ctx: typer.Context) -> None:
+    """Replace the team cache from Tandem and preserve the local outbox."""
+    from dataclasses import asdict
+
+    from parallax.sync.client import SyncClient
+
+    with _sync_context(ctx) as (c, transport):
+        _emit({"projections": [asdict(item) for item in SyncClient(c.store, transport).rebuild()]})
+
+
+def _tandem_id(value: str) -> str:
+    from uuid import UUID
+
+    try:
+        return str(UUID(value))
+    except ValueError:
+        raise ValueError("A Tandem UUID is required.") from None
+
+
+def _sync_result(outbox: Outbox, operation_id: str) -> None:
+    outbox.flush()
+    result = outbox.operation(operation_id)
+    _emit(result)
+    if result["state"] != "applied":
+        raise typer.Exit(3)
+
+
+@sync_app.command("publish")
+@guarded
+def sync_publish(
+    ctx: typer.Context,
+    revision_id: str,
+    repo: Annotated[str, typer.Option("--repo", help="Tandem repository UUID.")],
+    audience: Annotated[str, typer.Option("--audience")] = "team",
+    version: Annotated[int | None, typer.Option("--expected-version", min=0)] = None,
+) -> None:
+    """Preview a concluded private revision and submit it for independent review."""
+    from parallax.cards.publish import preview
+    from parallax.cards.store import SqliteCardStore
+    from parallax.sync.outbox import Outbox, team_fields
+
+    if audience != "team":
+        raise ValueError("Tandem publication supports the team audience.")
+    repo = _tandem_id(repo)
+    with _sync_context(ctx) as (c, transport):
+        cards = SqliteCardStore(c.store)
+        revision = cards.revision(revision_id)
+        if cards.repo_of(revision.card_id) != c.registration().repo.repo_id:
+            raise ValueError("The card revision belongs to a different local repository.")
+        proposal = preview(cards, revision, "team")
+        fields = team_fields(proposal)
+        err.print(
+            json.dumps(
+                {
+                    "origin": transport.origin,
+                    "repository": repo,
+                    "audience": audience,
+                    "fields": fields,
+                    "withheld": proposal.withheld,
+                    "blockers": proposal.blockers,
+                },
+                ensure_ascii=True,
+                indent=2,
+            )
+        )
+        if not proposal.publishable:
+            raise ValueError("Resolve the P4 publication preview blockers before submitting.")
+        with redirect_stdout(sys.stderr):
+            confirmed = typer.confirm(
+                "Submit these fields to Tandem for team review?", default=False, err=True
+            )
+        if not confirmed:
+            raise typer.Exit(1)
+        if preview(cards, revision, "team") != proposal:
+            raise ValueError("The publication preview changed. Review it again before submitting.")
+        outbox = Outbox(c.store, transport)
+        _sync_result(
+            outbox, outbox.publish(repo, revision.card_id, revision.revision_id, fields, version)
+        )
+
+
+def _sync_remove(
+    ctx: typer.Context,
+    repo: str,
+    action: str,
+    object_id: str,
+    version: int,
+    revision_id: str | None = None,
+) -> None:
+    from parallax.sync.outbox import Mutation, Outbox
+
+    payload: dict[str, object] = {"revision_id": _tandem_id(revision_id)} if revision_id else {}
+    mutation = Mutation(action, _tandem_id(object_id), version, payload)
+    with _sync_context(ctx) as (c, transport):
+        outbox = Outbox(c.store, transport)
+        _sync_result(outbox, outbox.enqueue(_tandem_id(repo), mutation))
+
+
+@sync_app.command("withdraw")
+@guarded
+def sync_withdraw(
+    ctx: typer.Context,
+    publication_id: str,
+    revision_id: str,
+    repo: Annotated[str, typer.Option("--repo")],
+    version: Annotated[int, typer.Option("--expected-version", min=0)],
+) -> None:
+    """Withdraw one Tandem publication revision."""
+    _sync_remove(ctx, repo, "withdraw", publication_id, version, revision_id)
+
+
+@sync_app.command("delete")
+@guarded
+def sync_delete(
+    ctx: typer.Context,
+    publication_id: str,
+    repo: Annotated[str, typer.Option("--repo")],
+    version: Annotated[int, typer.Option("--expected-version", min=0)],
+) -> None:
+    """Delete a Tandem publication and all of its managed revisions."""
+    _sync_remove(ctx, repo, "delete", publication_id, version)
+
+
+@sync_app.command("delete-source")
+@guarded
+def sync_delete_source(
+    ctx: typer.Context,
+    card_id: str,
+    repo: Annotated[str, typer.Option("--repo")],
+    generation: Annotated[int, typer.Option("--expected-generation", min=0)],
+) -> None:
+    """Delete a local card's registered Tandem lineage and its team publications."""
+    from parallax.cards.store import SqliteCardStore
+    from parallax.sync.outbox import Mutation, Outbox
+
+    repo = _tandem_id(repo)
+    with _sync_context(ctx) as (c, transport):
+        if SqliteCardStore(c.store).repo_of(card_id) != c.registration().repo.repo_id:
+            raise ValueError("The card belongs to a different local repository.")
+        outbox = Outbox(c.store, transport)
+        mutation = Mutation("delete_source", outbox.source_id(repo, card_id), generation)
+        _sync_result(outbox, outbox.enqueue(repo, mutation))
+
+
+@app.command("setup")
+def setup_command(
+    ctx: typer.Context,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Apply the plan. Without it nothing changes.")
+    ] = False,
+    store: Annotated[Path | None, typer.Option(help="Parallax store (PARALLAX_HOME).")] = None,
+    apps: Annotated[
+        str | None,
+        typer.Option(
+            help="Comma list: claude,codex,antigravity,antigravity-ide (default: detected)."
+        ),
+    ] = None,
+    replace_existing: Annotated[
+        bool,
+        typer.Option("--replace-existing", help="Replace a Parallax entry setup did not write."),
+    ] = False,
+    no_share: Annotated[bool, typer.Option("--no-share", help="Do not allow sharing.")] = False,
+    no_instructions: Annotated[
+        bool, typer.Option("--no-instructions", help="Leave AGENTS.md / CLAUDE.md alone.")
+    ] = False,
+    no_context: Annotated[
+        bool, typer.Option("--no-context", help="Skip native repository indexing.")
+    ] = False,
+    no_prism: Annotated[
+        bool,
+        typer.Option("--no-prism", help="Deprecated compatibility flag; PRISM is never invoked."),
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+) -> None:
+    """Connect Parallax to every coding app on this computer, in one step.
+
+    Agents: run without --yes, show the person the plan, and only rerun with --yes
+    after they agree.
+    """
+    from parallax.contracts import clock
+    from parallax.installer import Env, Options, apply_plan, build_plan, render_plan
+    from parallax.store.paths import store_root
+
+    wanted = (
+        frozenset(a.strip() for a in apps.split(",") if a.strip()) if apps is not None else None
+    )
+    options = Options(
+        repo=Path(ctx.find_root().obj),
+        store=(store or store_root()).expanduser().resolve(),
+        apps=wanted,
+        share=not no_share,
+        instructions=not no_instructions,
+        context=not no_context,
+        replace_existing=replace_existing,
+    )
+    env = Env(home=Path.home(), python=sys.executable)
+    plan = build_plan(env, options)
+    summary: dict[str, Any] = {
+        "steps": [
+            {"app": s.app, "action": s.action, "detail": s.detail, "target": s.target}
+            for s in plan.steps
+        ],
+        "warnings": plan.warnings,
+        "server": plan.spec,
+    }
+    if not yes:
+        if as_json:
+            _emit({**summary, "applied": False})
+        else:
+            out.print(render_plan(plan))
+            if plan.changes:
+                out.print("Run `parallax setup --yes` to apply it.")
+        raise typer.Exit(1 if plan.conflicts else 0)
+    if plan.conflicts:
+        err.print(render_plan(plan))
+        err.print("Resolve the conflicts above first; nothing was changed.")
+        raise typer.Exit(2)
+    stamp = clock.now().replace(":", "").replace("-", "").replace(".", "")
+    result = apply_plan(plan, env, options, stamp)
+    summary.update(
+        {
+            "applied": [{"app": s.app, "target": s.target, "result": r} for s, r in result.applied],
+            "failed": [{"app": s.app, "target": s.target, "error": e} for s, e in result.failed],
+            "backups": str(result.backup_dir),
+            "self_test": result.self_test,
+        }
+    )
+    if as_json:
+        _emit(summary)
+    else:
+        for step, outcome in result.applied:
+            out.print(f"  done  [{step.app}] {outcome}")
+        for step, error in result.failed:
+            out.print(f"  FAIL  [{step.app}] {error}")
+        if result.applied:
+            out.print(f"Backups: {result.backup_dir}")
+        if result.self_test is not None:
+            test = result.self_test
+            out.print(
+                "Self-test: "
+                + ("ok" if test.get("ok") else "FAILED")
+                + f" ({test.get('tools', 0)} tools, registered={test.get('registered')})"
+            )
+        out.print(
+            "Next: start a NEW conversation in each app (Claude Code, Codex, Antigravity) "
+            "so it loads the Parallax tools."
+        )
+    raise typer.Exit(2 if result.failed or not (result.self_test or {}).get("ok", True) else 0)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Compatibility entry point for existing P4 argparse commands."""
     from parallax.cards.cli import register
@@ -501,6 +909,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise
         return int(exc.code or 0)
     return 0
+
+
+@app.command("serve-control")
+def serve_control(
+    ctx: typer.Context, port: Annotated[int, typer.Option(min=1, max=65535)] = 8765
+) -> None:
+    """Serve a fixed worktree on loopback using PARALLAX_CONTROL_TOKEN (private backend)."""
+    from parallax.control.server import serve
+    from parallax.store.paths import store_root
+
+    serve(Path(ctx.find_root().obj), store_root(), port)
+
+
+@app.command("convert-experimental-store")
+def convert_experimental_store(
+    source: Annotated[Path, typer.Option(help="Preserved experimental v6/v7 store")],
+    destination: Annotated[Path, typer.Option(help="New store in a private existing parent")],
+    yes: Annotated[bool, typer.Option("--yes", help="Confirm copy-only conversion")] = False,
+) -> None:
+    """Copy a known experimental store into contract v9; never switch apps or overwrite."""
+    from parallax.store.convert import convert
+
+    if not yes:
+        raise typer.BadParameter(
+            "review the source/destination and pass --yes; stop old clients first"
+        )
+    typer.echo(json.dumps(convert(source, destination), sort_keys=True))
 
 
 if __name__ == "__main__":

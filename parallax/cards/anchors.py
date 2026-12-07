@@ -117,43 +117,35 @@ def _python_symbol(data: bytes, symbol: str) -> Probe:
 
 
 def prism_parser_version(rel: str) -> str | None:
-    """``prism-<version>/<language>`` for files PRISM can parse, else ``None``."""
-    try:
-        import prism
-        from prism.discovery.language import detect_language
-        from prism.parsing.base_parser import get_parser
-    except ImportError:
-        return None
-    language = detect_language(rel)
-    if language is None or get_parser(language) is None:
-        return None
-    return f"prism-{getattr(prism, '__version__', 'unknown')}/{language}"
+    """Compatibility name for Parallax's native parser version; never imports PRISM."""
+    from parallax.context.javascript import parser_version
+
+    return parser_version(rel)
 
 
 def _prism_symbol(rel: str, data: bytes, symbol: str) -> Probe:
+    from parallax.context.javascript import parse
+    from parallax.context.repository import module_name
+
     version = prism_parser_version(rel)
     if version is None:
-        return Probe("unsupported", detail="no parser for this language (install prism-ctx)")
-    from prism.discovery.language import detect_language
-    from prism.parsing.base_parser import get_parser
-
-    language = detect_language(rel)
-    parser = get_parser(language) if language else None
-    if parser is None:  # pragma: no cover - prism_parser_version checked this
-        return Probe("unsupported")
-    parsed = parser.parse(rel, data, rel.rsplit(".", 1)[0].replace("/", "."), False)
-    if parsed.parse_error:
+        return Probe("unsupported", detail="no native parser for this language")
+    try:
+        parsed = parse(rel, data)
+    except (ValueError, UnicodeError, RecursionError):
         return Probe("unreadable", detail="cannot parse", parser=version)
-    matches = [s for s in parsed.symbols if s.qualname == symbol]
+    wanted = module_name(rel) + "." + symbol
+    matches = [s for s in parsed if s.name == wanted]
     if not matches:
         return Probe("missing", detail=f"symbol {symbol} not found", parser=version)
     if len(matches) > 1:
-        return Probe(
-            "ambiguous", detail=f"{symbol} is defined {len(matches)} times", parser=version
-        )
-    start, end = matches[0].lines
-    lines = data.decode("utf-8", "replace").splitlines()
-    return Probe("ok", _normalised_sha("\n".join(lines[start - 1 : end])), parser=version)
+        return Probe("ambiguous", detail=f"{symbol} has multiple definitions", parser=version)
+    lines = data.decode("utf-8", "strict").splitlines()
+    return Probe(
+        "ok",
+        _normalised_sha("\n".join(lines[matches[0].start - 1 : matches[0].end])),
+        parser=version,
+    )
 
 
 def symbol_probe(root: Path, rel: str, symbol: str, parser_version: str | None = None) -> Probe:

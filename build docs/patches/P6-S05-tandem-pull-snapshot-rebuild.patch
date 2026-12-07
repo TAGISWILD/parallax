@@ -1,0 +1,286 @@
+diff --git a/.env.example b/.env.example
+index 554119b..6d10b3a 100644
+--- a/.env.example
++++ b/.env.example
+@@ -18,2 +18,5 @@ TANDEM_ORCH_DB_PASSWORD=
+ # TANDEM_PG_PORT=54329
+ # REDIS_URL=redis://127.0.0.1:6379
++
++# Optional for publication sync. Generate with openssl rand -hex 32.
++TANDEM_PARALLAX_CURSOR_KEY=
+diff --git b/apps/web/app/api/parallax/v1/feed/route.ts b/apps/web/app/api/parallax/v1/feed/route.ts
+new file mode 100644
+index 0000000..7d10da7
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/feed/route.ts
+@@ -0,0 +1,4 @@
++import { handler } from "@/lib/http";
++import { syncRead } from "@/lib/parallax/sync";
++
++export const GET = handler((req) => syncRead(req, false));
+diff --git b/apps/web/app/api/parallax/v1/snapshot/route.ts b/apps/web/app/api/parallax/v1/snapshot/route.ts
+new file mode 100644
+index 0000000..6ecb987
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/snapshot/route.ts
+@@ -0,0 +1,4 @@
++import { handler } from "@/lib/http";
++import { syncRead } from "@/lib/parallax/sync";
++
++export const GET = handler((req) => syncRead(req, true));
+diff --git b/apps/web/lib/parallax/sync.ts b/apps/web/lib/parallax/sync.ts
+new file mode 100644
+index 0000000..5f49519
+--- /dev/null
++++ b/apps/web/lib/parallax/sync.ts
+@@ -0,0 +1,98 @@
++import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
++import { tx } from "@/lib/db";
++import { HttpError, json } from "@/lib/http";
++import { sha256 } from "@/lib/secrets";
++
++const CURSOR_CONTEXT = Buffer.from("tandem-parallax-feed-v1");
++const CURSOR_TTL_MS = 30 * 24 * 60 * 60 * 1000;
++
++type Boundary = {
++  workspace: string;
++  principal: string;
++  epoch: string;
++  access_generation: string;
++  position: string;
++};
++type Cursor = Boundary & { expires: number };
++type SyncResult =
++  | { error: string }
++  | (Boundary & { projections: unknown[] })
++  | (Boundary & { entries: unknown[]; has_more: boolean });
++
++function cursorKey(): Buffer {
++  const configured = process.env.TANDEM_PARALLAX_CURSOR_KEY ?? "";
++  if (!/^[0-9a-f]{64}$/i.test(configured)) {
++    throw new HttpError(503, "sync_unavailable", "Publication sync is unavailable.");
++  }
++  return Buffer.from(configured, "hex");
++}
++
++function seal(boundary: Boundary, key: Buffer): string {
++  const nonce = randomBytes(12);
++  const cipher = createCipheriv("aes-256-gcm", key, nonce);
++  cipher.setAAD(CURSOR_CONTEXT);
++  const cursor: Cursor = {
++    workspace: boundary.workspace, principal: boundary.principal, epoch: boundary.epoch,
++    access_generation: boundary.access_generation, position: boundary.position,
++    expires: Date.now() + CURSOR_TTL_MS,
++  };
++  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(cursor), "utf8"), cipher.final()]);
++  return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]).toString("base64url");
++}
++
++function openCursor(token: string | null, key: Buffer): Cursor {
++  try {
++    if (!token || !/^[A-Za-z0-9_-]{38,1024}$/.test(token)) throw new Error();
++    const bytes = Buffer.from(token, "base64url");
++    if (bytes.toString("base64url") !== token) throw new Error();
++    const cipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
++    cipher.setAAD(CURSOR_CONTEXT);
++    cipher.setAuthTag(bytes.subarray(12, 28));
++    const cursor: Cursor = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString("utf8"));
++    if (!Number.isSafeInteger(cursor.expires) || cursor.expires <= Date.now()
++        || !/^\d{1,19}$/.test(cursor.position)) throw new Error();
++    return cursor;
++  } catch {
++    throw new HttpError(410, "cursor_expired", "Rebuild publication sync from a fresh snapshot.");
++  }
++}
++
++export async function syncRead(req: Request, snapshot: boolean): Promise<Response> {
++  const bearer = /^Bearer ([^\s,]+)$/i.exec(req.headers.get("authorization") ?? "");
++  if (!bearer) throw new HttpError(401, "unauthorised", "Publication sync requires a Tandem CLI session.");
++  const key = cursorKey();
++  const params = new URL(req.url).searchParams;
++  const cursor = snapshot ? null : openCursor(params.get("cursor"), key);
++  const limit = params.get("limit") ?? "100";
++  if (!snapshot && (!/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 100)) {
++    throw new HttpError(400, "invalid_limit", "Use a feed page size from 1 to 100.");
++  }
++  const readOnce = () => tx(async (db) => {
++    const result = await db.query<{ value: SyncResult }>(
++      "SELECT parallax.sync_read($1, $2, $3, $4, $5, $6, $7) AS value",
++      [sha256(bearer[1]), cursor?.workspace, cursor?.principal, cursor?.epoch,
++        cursor?.access_generation, cursor?.position, snapshot ? 100 : Number(limit)],
++    );
++    return result.rows[0].value;
++  }, { repeatableRead: true });
++
++  let result: SyncResult;
++  try {
++    result = await readOnce();
++  } catch (error) {
++    if ((error as { code?: string } | null)?.code !== "40001") throw error;
++    result = await readOnce();
++  }
++
++  if ("error" in result) {
++    if (result.error === "unauthorised") throw new HttpError(401, result.error, "Publication sync is unavailable.");
++    if (result.error === "cursor_expired") throw new HttpError(410, result.error, "Rebuild from a fresh snapshot.");
++    if (result.error === "access_changed") throw new HttpError(409, result.error, "Rebuild with current permissions.");
++    throw new HttpError(400, result.error, "Invalid publication sync request.");
++  }
++  const access_generation = result.access_generation;
++  const next = seal(result, key);
++  return "projections" in result
++    ? json({ projections: result.projections, watermark: next, access_generation })
++    : json({ entries: result.entries, cursor: next, access_generation, has_more: result.has_more });
++}
+diff --git a/db/README.md b/db/README.md
+index 6ad8cc6..2874667 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -174,4 +174,26 @@ committed submissions per second and p95 database round-trip latency.
+
+
++### Pull and snapshot API
++
++Set `TANDEM_PARALLAX_CURSOR_KEY` to a 32-byte hex key shared by all web
++replicas. Generate it with `openssl rand -hex 32` and provision it as a secret
++in hosted deployments. The setting enables only the feed and snapshot
++routes. Rotating it makes existing cursors rebuild.
++
++GET `/api/parallax/v1/snapshot` returns the viewer's projections, a watermark
++cursor, and the access generation from one repeatable-read transaction.
++GET `/api/parallax/v1/feed` uses that watermark or the last returned cursor.
++Feed pages contain current projected entries and `has_more`. Their opaque
++cursor advances over raw feed positions, including filtered entries.
++Workspace, principal, recovery epoch, generation and position stay inside
++the authenticated encrypted cursor.
++
++An expired cursor, a retention gap, or an old recovery epoch returns HTTP
++410. A changed access generation returns HTTP 409. Rebuild from a fresh
++snapshot in both cases. Hidden publications and raw tombstones are omitted
++from the wire. Access invalidation and rebuilding clear formerly visible
++content. Direct projection reads continue to use current authorization.
++
++
+ ## Reading the outbox
+
+diff --git b/db/migrations/20261206140000_parallax_sync.sql b/db/migrations/20261206140000_parallax_sync.sql
+new file mode 100644
+index 0000000..bb46f8a
+--- /dev/null
++++ b/db/migrations/20261206140000_parallax_sync.sql
+@@ -0,0 +1,105 @@
++-- migrate:up
++
++CREATE INDEX feed_retention_window ON parallax.feed (workspace_id, recorded_at, seq);
++
++CREATE FUNCTION parallax.sync_read(
++  p_hash bytea, p_workspace uuid, p_principal uuid, p_epoch uuid, p_generation text, p_after bigint, p_limit integer
++) RETURNS jsonb
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    viewer record;
++    state parallax.workspace_state%ROWTYPE;
++    epoch uuid;
++    generation text;
++    head bigint;
++    scanned bigint;
++    page jsonb;
++    projected jsonb;
++    boundary jsonb;
++  BEGIN
++    IF current_setting('transaction_isolation') NOT IN ('repeatable read', 'serializable') THEN
++      RAISE EXCEPTION 'Parallax sync requires a repeatable snapshot' USING ERRCODE = '25001';
++    END IF;
++    SELECT * INTO viewer FROM parallax.authenticate_request(p_hash);
++    IF NOT FOUND OR NOT ('parallax:read' = ANY (viewer.scopes)) THEN
++      RETURN jsonb_build_object('error', 'unauthorised');
++    END IF;
++
++    SELECT * INTO state FROM parallax.workspace_state WHERE workspace_id = viewer.workspace_id;
++    epoch := coalesce(state.recovery_epoch, viewer.workspace_id);
++    head := coalesce(state.feed_head, 0);
++    -- Match the current projection API's access-generation encoding.
++    generation := encode(sha256(convert_to(
++      concat_ws(':', epoch, coalesce(state.access_generation, 0), viewer.principal_id), 'UTF8')), 'hex');
++    boundary := jsonb_build_object('workspace', viewer.workspace_id, 'principal', viewer.principal_id,
++                                   'epoch', epoch, 'access_generation', generation);
++
++    IF p_after IS NULL THEN
++      SELECT coalesce(jsonb_agg(jsonb_build_object(
++        'publication_id', publication_id, 'revision_id', revision_id, 'fields', fields
++      ) ORDER BY publication_id), '[]'::jsonb) INTO projected
++      FROM (
++        SELECT publication_id, revision_id, jsonb_object_agg(field_name, field_value) AS fields
++        FROM parallax.viewer_fields(viewer.workspace_id, viewer.principal_id)
++        GROUP BY publication_id, revision_id
++      ) AS authorised;
++      RETURN boundary || jsonb_build_object('position', head::text, 'projections', projected);
++    END IF;
++
++    IF p_workspace IS DISTINCT FROM viewer.workspace_id OR p_principal IS DISTINCT FROM viewer.principal_id
++       OR p_epoch IS DISTINCT FROM epoch OR p_after < 0 OR p_after > head THEN
++      RETURN jsonb_build_object('error', 'cursor_expired');
++    END IF;
++    IF p_generation IS DISTINCT FROM generation THEN
++      RETURN jsonb_build_object('error', 'access_changed');
++    END IF;
++    IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100 THEN
++      RETURN jsonb_build_object('error', 'invalid_limit');
++    END IF;
++    IF EXISTS (
++      SELECT 1 FROM parallax.feed AS feed
++      WHERE feed.workspace_id = viewer.workspace_id AND feed.seq > p_after
++        AND feed.recorded_at <= statement_timestamp() - interval '30 days'
++    ) THEN
++      RETURN jsonb_build_object('error', 'cursor_expired');
++    END IF;
++
++    SELECT scanned_through, entries INTO scanned, page
++    FROM parallax.feed_window(viewer.workspace_id, p_after, p_limit);
++    scanned := coalesce(scanned, p_after);
++    page := coalesce(page, '[]'::jsonb);
++    -- Pruning must not cause the reader to advance over a missing position.
++    IF scanned - p_after <> jsonb_array_length(page) OR (scanned < head AND scanned = p_after) THEN
++      RETURN jsonb_build_object('error', 'cursor_expired');
++    END IF;
++
++    WITH targets AS (
++      SELECT (item.value->>'publication_id')::uuid AS publication_id, min(item.ordinality) AS first_seen
++      FROM jsonb_array_elements(page) WITH ORDINALITY AS item
++      WHERE item.value->>'publication_id' IS NOT NULL
++      GROUP BY 1
++    ), authorised AS (
++      SELECT field.publication_id, field.revision_id, target.first_seen,
++             jsonb_object_agg(field.field_name, field.field_value) AS fields
++      FROM parallax.viewer_fields(viewer.workspace_id, viewer.principal_id) AS field
++      JOIN targets AS target USING (publication_id)
++      GROUP BY field.publication_id, field.revision_id, target.first_seen
++    )
++    SELECT coalesce(jsonb_agg(jsonb_build_object(
++      'kind', 'projection', 'publication_id', publication_id, 'revision_id', revision_id, 'fields', fields
++    ) ORDER BY first_seen), '[]'::jsonb) INTO projected
++    FROM authorised;
++
++    -- Raw deletion markers and hidden IDs stay internal. Access changes make
++    -- stale cursors rebuild, so omission never leaves a revoked projection live.
++    RETURN boundary || jsonb_build_object('position', scanned::text, 'entries', projected, 'has_more', scanned < head);
++  END
++  $$;
++
++REVOKE ALL ON FUNCTION parallax.sync_read(bytea, uuid, uuid, uuid, text, bigint, integer) FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION parallax.sync_read(bytea, uuid, uuid, uuid, text, bigint, integer) TO parallax_request;
++
++-- migrate:down
++DROP FUNCTION parallax.sync_read(bytea, uuid, uuid, uuid, text, bigint, integer);
++DROP INDEX parallax.feed_retention_window;
+diff --git a/docker-compose.yml b/docker-compose.yml
+index ba8ee8f..ca00664 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -30,4 +30,5 @@ services:
+     environment:
+       DATABASE_URL: postgres://tandem_web:${TANDEM_WEB_DB_PASSWORD:?set TANDEM_WEB_DB_PASSWORD in .env}@postgres:5432/tandem?sslmode=disable
++      TANDEM_PARALLAX_CURSOR_KEY: "${TANDEM_PARALLAX_CURSOR_KEY:-}"
+       TANDEM_RP_ID: localhost
+       TANDEM_RP_ORIGIN: http://localhost:${TANDEM_EDGE_PORT:-8787}

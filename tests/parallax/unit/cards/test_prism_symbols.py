@@ -1,4 +1,4 @@
-"""P4 · S02: symbol anchors for non-Python files through PRISM's parsers."""
+"""P4 · S02: symbol anchors for non-Python files through native Tree-sitter parsers."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import dataclasses
 import pytest
 
 from parallax.cards import anchors
-from parallax.cards.anchors import prism_parser_version, symbol_probe
+from parallax.cards.anchors import symbol_probe
 from parallax.cards.applicability import check
 from parallax.contracts.cards import Applicability
 from tests.parallax.unit.cards.conftest import Cards
@@ -25,7 +25,7 @@ def test_without_prism_other_languages_are_unsupported(
     cards.repo.write("web/cart.ts", CART_TS)
     monkeypatch.setattr(anchors, "prism_parser_version", lambda rel: None)
     probe = symbol_probe(cards.repo.path, "web/cart.ts", "Cart.total")
-    assert probe.status == "unsupported" and "prism-ctx" in probe.detail
+    assert probe.status == "unsupported" and "native parser" in probe.detail
     with pytest.raises(ValueError, match="unsupported"):
         cards.anchor("web/cart.ts", "symbol_digest", "Cart.total")
 
@@ -36,21 +36,10 @@ def test_python_symbols_never_need_prism(cards: Cards, monkeypatch: pytest.Monke
     assert anchor.parser_version == anchors.PYTHON_PARSER
 
 
-prism = pytest.importorskip("prism.parsing.base_parser", reason="prism-ctx is not installed")
-
-
-@pytest.fixture
-def ts_supported() -> None:
-    if prism_parser_version("web/cart.ts") is None:
-        pytest.skip("this PRISM install has no TypeScript parser")
-
-
-def test_prism_symbol_anchor_and_change_detection(cards: Cards, ts_supported: None) -> None:
+def test_prism_symbol_anchor_and_change_detection(cards: Cards) -> None:
     cards.repo.write("web/cart.ts", CART_TS)
     anchor = cards.anchor("web/cart.ts", "symbol_digest", "Cart.total")
-    assert anchor.parser_version.startswith("prism-") and anchor.parser_version.endswith(
-        "/typescript"
-    )
+    assert anchor.parser_version.startswith("tree-sitter-")
     rev = cards.store.latest(
         cards.concluded(
             "Cart total",
@@ -65,7 +54,7 @@ def test_prism_symbol_anchor_and_change_detection(cards: Cards, ts_supported: No
     assert check(rev, cards.repo.path).result is Applicability.CHANGED
 
 
-def test_parser_change_is_unknown_not_changed(cards: Cards, ts_supported: None) -> None:
+def test_parser_change_is_unknown_not_changed(cards: Cards) -> None:
     cards.repo.write("web/cart.ts", CART_TS)
     anchor = cards.anchor("web/cart.ts", "symbol_digest", "Cart.total")
     old = dataclasses.replace(anchor, parser_version="prism-0.0.0/typescript")
@@ -81,10 +70,9 @@ def test_parser_change_is_unknown_not_changed(cards: Cards, ts_supported: None) 
     )
 
 
-def test_prism_ambiguous_and_missing(cards: Cards, ts_supported: None) -> None:
+def test_prism_ambiguous_and_missing(cards: Cards) -> None:
     cards.repo.write("web/cart.ts", CART_TS)
     assert symbol_probe(cards.repo.path, "web/cart.ts", "Cart.nope").status == "missing"
-    # PRISM keeps the later of two same-named declarations, as JavaScript does at
-    # runtime, so this is one symbol (the second), not an ambiguous one.
+    # Duplicate declarations are uncertain; never silently pick a winner.
     cards.repo.write("web/dup.ts", DUPLICATED_TS)
-    assert symbol_probe(cards.repo.path, "web/dup.ts", "f").status == "ok"
+    assert symbol_probe(cards.repo.path, "web/dup.ts", "f").status == "ambiguous"

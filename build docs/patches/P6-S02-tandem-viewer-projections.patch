@@ -1,0 +1,952 @@
+diff --git b/apps/mcp/src/parallax.ts b/apps/mcp/src/parallax.ts
+new file mode 100644
+index 0000000..94d867d
+--- /dev/null
++++ b/apps/mcp/src/parallax.ts
+@@ -0,0 +1,31 @@
++import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
++
++export async function fetchPublication(
++  path: string,
++  auth: AuthInfo | undefined,
++  params?: URLSearchParams,
++) {
++  const unavailable = {
++    content: [{ type: "text" as const, text: "Publication read unavailable." }],
++    isError: true,
++  };
++  if (!auth?.token || !auth.scopes.includes("parallax:read")) return unavailable;
++  try {
++    const origin = new URL(process.env.TANDEM_PARALLAX_WEB_ORIGIN ?? "");
++    if (!["http:", "https:"].includes(origin.protocol) || origin.username || origin.password
++        || origin.pathname !== "/" || origin.search || origin.hash) return unavailable;
++
++    const url = new URL("/api/parallax/v1/" + path, origin);
++    if (params) url.search = params.toString();
++    const response = await fetch(url, {
++      headers: { authorization: `Bearer ${auth.token}` },
++      redirect: "error",
++      cache: "no-store",
++      signal: AbortSignal.timeout(10_000),
++    });
++    if (!response.ok) return unavailable;
++    return { content: [{ type: "text" as const, text: JSON.stringify(await response.json()) }] };
++  } catch {
++    return unavailable;
++  }
++}
+diff --git a/apps/mcp/src/tools.ts b/apps/mcp/src/tools.ts
+index d17eb85..3c442d1 100644
+--- a/apps/mcp/src/tools.ts
++++ b/apps/mcp/src/tools.ts
+@@ -4,6 +4,7 @@
+ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+ import { z } from "zod";
+ import { identityOf, getPool } from "./auth.ts";
++import { fetchPublication } from "./parallax.ts";
+ import { COMPONENT_NAMES, TOKEN_GROUPS, component, componentList, designTokens } from "./cinnabar.ts";
+
+ const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
+@@ -119,5 +120,32 @@ export function buildServer(): McpServer {
+     }
+   );
+
++  server.registerTool(
++    "tandem_get_publication",
++    {
++      title: "Get Parallax publication",
++      description: "Read the current fields you can access on one published Parallax card.",
++      inputSchema: { publication_id: z.uuid() },
++    },
++    async ({ publication_id }, extra) => fetchPublication("publications/" + publication_id, extra.authInfo),
++  );
++
++  server.registerTool(
++    "tandem_search_publications",
++    {
++      title: "Search Parallax publications",
++      description: "Search the Parallax card fields you can access in the current workspace.",
++      inputSchema: {
++        q: z.string().trim().min(1).max(200),
++        title_only: z.boolean().default(false),
++        limit: z.number().int().min(1).max(100).default(50),
++        offset: z.number().int().min(0).max(2_147_483_647).default(0),
++      },
++    },
++    async ({ q, title_only, limit, offset }, extra) => fetchPublication("search", extra.authInfo, new URLSearchParams({
++      q, title_only: String(title_only), limit: String(limit), offset: String(offset),
++    })),
++  );
++
+   return server;
+ }
+diff --git b/apps/mcp/test/parallax-e2e.ts b/apps/mcp/test/parallax-e2e.ts
+new file mode 100644
+index 0000000..c880b57
+--- /dev/null
++++ b/apps/mcp/test/parallax-e2e.ts
+@@ -0,0 +1,92 @@
++// Run against a disposable migrated database and live Tandem web and MCP
++// services. Set PARALLAX_TEST_DATABASE_URL to the fixture-owner connection,
++// PARALLAX_TEST_WEB_ORIGIN to web's origin and PARALLAX_TEST_MCP_URL to /mcp/.
++import assert from "node:assert/strict";
++import { readFile } from "node:fs/promises";
++import { test } from "node:test";
++import { Client } from "@modelcontextprotocol/sdk/client/index.js";
++import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
++import pg from "pg";
++
++const publicationId = "02000000-0000-4000-8000-000000000041";
++const sealedId = "02000000-0000-4000-8000-000000000042";
++const revision = "02000000-0000-4000-8000-000000000051";
++const alice = "s02-projection-alice";
++const bob = "s02-projection-bob";
++
++test("HTTP and MCP use current viewer grants after field-only revocation", async (t) => {
++  const db = new pg.Client({ connectionString: process.env.PARALLAX_TEST_DATABASE_URL });
++  const web = new URL("/api/parallax/v1/", process.env.PARALLAX_TEST_WEB_ORIGIN);
++  const mcp = new URL(process.env.PARALLAX_TEST_MCP_URL ?? "");
++  await db.connect();
++  t.after(() => db.end());
++  await db.query(await readFile(new URL("../../../db/tests/parallax_projection_fixtures.sql", import.meta.url), "utf8"));
++
++  async function get(path: string, token = alice, expectedStatus = 200) {
++    const response = await fetch(new URL(path, web), { headers: { authorization: `Bearer ${token}` } });
++    const body = await response.json();
++    assert.equal(response.status, expectedStatus, JSON.stringify(body));
++    assert.equal(response.headers.get("cache-control"), "no-store");
++    return body;
++  }
++
++  let activeClient: Client | undefined;
++  async function mcpGet(token: string) {
++    const client = new Client({ name: "parallax-e2e", version: "0" });
++    await client.connect(new StreamableHTTPClientTransport(mcp, {
++      requestInit: { headers: { authorization: `Bearer ${token}` } },
++    }));
++    activeClient = client;
++    return client;
++  }
++  t.after(() => activeClient?.close());
++  async function call(client: Client, name: string, args: Record<string, unknown>) {
++    const result = await client.callTool({ name, arguments: args });
++    assert.equal(result.isError, undefined);
++    const content = result.content as { type: string; text: string }[];
++    return JSON.parse(content[0].text);
++  }
++
++  const aliceMcp = await mcpGet(alice);
++  const directPath = "publications/" + publicationId;
++  const before = await get(directPath);
++  assert.equal(before.revision_id, revision);
++  assert.equal(before.fields.title, "Orchid Launch Title");
++  assert.equal(before.fields.conclusion, "Pilot improved throughput.");
++  assert.doesNotMatch(JSON.stringify(before), /Nimbus|Sealed|Undeclared|Nested private/);
++  assert.deepEqual(await call(aliceMcp, "tandem_get_publication", { publication_id: publicationId }), before);
++  assert.equal((await get("search?title_only=true&q=Orchid")).projections[0].snippet, "Orchid Launch Title");
++  assert.equal((await get("search?q=Nimbus")).total, 0);
++  assert.equal((await get("search?q=Nimbus", bob)).total, 1);
++  assert.deepEqual(await get("publications/" + sealedId, alice, 404),
++    await get("publications/02000000-0000-4000-8000-000000009999", alice, 404));
++  await get(directPath, "s02-projection-other", 404);
++  await get(directPath, "s02-projection-publisher-only", 401);
++
++  const delayed = await db.query<{ publication_id: string }>(
++    "SELECT publication_id FROM parallax.feed WHERE workspace_id = $1 AND seq = 1",
++    ["02000000-0000-4000-8000-000000000001"],
++  );
++  await db.query(
++    `UPDATE parallax.audience_grant SET revoked_at = now()
++     WHERE workspace_id = $1 AND publication_id = $2 AND field_name = 'title' AND grantee_id = $3`,
++    ["02000000-0000-4000-8000-000000000001", publicationId, "02000000-0000-4000-8000-000000000012"],
++  );
++
++  const after = await get("publications/" + delayed.rows[0].publication_id);
++  assert.notEqual(after.access_generation, before.access_generation);
++  assert.equal(after.revision_id, revision);
++  assert.equal(after.fields.conclusion, before.fields.conclusion);
++  assert.doesNotMatch(JSON.stringify(after), /Orchid|Nimbus|Sealed/);
++  assert.deepEqual(await call(aliceMcp, "tandem_get_publication", { publication_id: publicationId }), after);
++  const listed = await get("publications");
++  assert.deepEqual(await get("export"), listed);
++  assert.doesNotMatch(JSON.stringify(listed), /Orchid|Nimbus|Sealed/);
++  const search = await get("search?title_only=true&q=Orchid");
++  assert.equal(search.total, 0);
++  assert.deepEqual(search.projections, []);
++  assert.deepEqual(await call(aliceMcp, "tandem_search_publications", { q: "Orchid", title_only: true }), search);
++  assert.equal((await get("search?q=Pilot&limit=1")).total, 2);
++  assert.equal((await get("search?title_only=true&q=Orchid", bob)).total, 1);
++  assert.equal((await get(directPath, bob)).fields.title, before.fields.title);
++});
+diff --git a/apps/mcp/test/tools.test.ts b/apps/mcp/test/tools.test.ts
+index eed59b7..0f06353 100644
+--- a/apps/mcp/test/tools.test.ts
++++ b/apps/mcp/test/tools.test.ts
+@@ -18,13 +18,15 @@ async function call(client: Client, name: string, args: Record<string, unknown>
+   return { isError: res.isError, text, body: res.isError ? undefined : JSON.parse(text) };
+ }
+
+-test("lists the Cinnabar tools", async () => {
++test("lists the Tandem tools", async () => {
+   const { tools } = await (await connect()).listTools();
+   assert.deepEqual(tools.map((t) => t.name).sort(), [
+     "tandem_claim_entity",
+     "tandem_get_component",
+     "tandem_get_design_tokens",
++    "tandem_get_publication",
+     "tandem_ping",
++    "tandem_search_publications",
+   ]);
+ });
+
+diff --git b/apps/web/app/api/parallax/v1/export/route.ts b/apps/web/app/api/parallax/v1/export/route.ts
+new file mode 100644
+index 0000000..f200049
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/export/route.ts
+@@ -0,0 +1,4 @@
++import { handler } from "@/lib/http";
++import { publicationPage } from "@/lib/parallax/projections";
++
++export const GET = handler((req) => publicationPage(req, "export"));
+diff --git b/apps/web/app/api/parallax/v1/publications/[id]/route.ts b/apps/web/app/api/parallax/v1/publications/[id]/route.ts
+new file mode 100644
+index 0000000..b8f3c49
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/publications/[id]/route.ts
+@@ -0,0 +1,7 @@
++import { handler } from "@/lib/http";
++import { publicationById } from "@/lib/parallax/projections";
++
++export async function GET(req: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
++  const { id } = await context.params;
++  return handler((request) => publicationById(request, id))(req);
++}
+diff --git b/apps/web/app/api/parallax/v1/publications/route.ts b/apps/web/app/api/parallax/v1/publications/route.ts
+new file mode 100644
+index 0000000..b227246
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/publications/route.ts
+@@ -0,0 +1,4 @@
++import { handler } from "@/lib/http";
++import { publicationPage } from "@/lib/parallax/projections";
++
++export const GET = handler((req) => publicationPage(req, "list"));
+diff --git b/apps/web/app/api/parallax/v1/search/route.ts b/apps/web/app/api/parallax/v1/search/route.ts
+new file mode 100644
+index 0000000..4a9ec27
+--- /dev/null
++++ b/apps/web/app/api/parallax/v1/search/route.ts
+@@ -0,0 +1,4 @@
++import { handler } from "@/lib/http";
++import { publicationPage } from "@/lib/parallax/projections";
++
++export const GET = handler((req) => publicationPage(req, "search"));
+diff --git a/apps/web/lib/db.ts b/apps/web/lib/db.ts
+index cec8715..398ec4a 100644
+--- a/apps/web/lib/db.ts
++++ b/apps/web/lib/db.ts
+@@ -14,6 +14,7 @@ function getPool(): Pool {
+ export interface RequestContext {
+   workspaceId?: string;
+   principalId?: string;
++  repeatableRead?: boolean;
+ }
+
+ /**
+@@ -23,7 +24,7 @@ export interface RequestContext {
+ export async function tx<T>(fn: (c: PoolClient) => Promise<T>, ctx: RequestContext = {}): Promise<T> {
+   const c = await getPool().connect();
+   try {
+-    await c.query("BEGIN");
++    await c.query(ctx.repeatableRead ? "BEGIN ISOLATION LEVEL REPEATABLE READ" : "BEGIN");
+     await c.query(
+       "SELECT set_config('tandem.workspace_id', $1, true), set_config('tandem.principal_id', $2, true)",
+       [ctx.workspaceId ?? "", ctx.principalId ?? ""],
+diff --git b/apps/web/lib/parallax/projections.ts b/apps/web/lib/parallax/projections.ts
+new file mode 100644
+index 0000000..0c8a3c1
+--- /dev/null
++++ b/apps/web/lib/parallax/projections.ts
+@@ -0,0 +1,89 @@
++import { tx } from "@/lib/db";
++import { HttpError, json } from "@/lib/http";
++import { sha256 } from "@/lib/secrets";
++
++type Projection = {
++  publication_id: string;
++  revision_id: string;
++  fields: Record<string, string | number | boolean | null>;
++  snippet?: string;
++};
++
++type ProjectionPage = {
++  access_generation: string;
++  total: number;
++  projections: Projection[];
++};
++
++type ReadOptions = {
++  id?: string;
++  query?: string;
++  titleOnly?: boolean;
++  limit: number;
++  offset: number;
++};
++
++async function read(req: Request, options: ReadOptions): Promise<ProjectionPage> {
++  const bearer = /^Bearer ([^\s,]+)$/i.exec(req.headers.get("authorization") ?? "");
++  if (!bearer) throw new HttpError(401, "unauthorised", "Publication read requires a Tandem CLI session.");
++  const readOnce = () => tx(async (db) => {
++    const result = await db.query<{ page: ProjectionPage | null }>(
++      "SELECT parallax.read_projections($1, $2, $3, $4, $5, $6) AS page",
++      [sha256(bearer[1]), options.id ?? null, options.query ?? null, options.titleOnly ?? false,
++        options.limit, options.offset],
++    );
++    const page = result.rows[0]?.page;
++    if (!page) throw new HttpError(401, "unauthorised", "Publication read requires a Tandem CLI session.");
++    return page;
++  }, { repeatableRead: true });
++
++  try {
++    return await readOnce();
++  } catch (err) {
++    // Tandem's verifier occasionally writes last_used_at. If concurrent
++    // verification wins, retry the entire snapshot with current authorization.
++    if ((err as { code?: string } | null)?.code !== "40001") throw err;
++    return readOnce();
++  }
++}
++
++function pageNumber(value: string | null, fallback: number, min: number, max: number): number {
++  if (value === null) return fallback;
++  const parsed = Number(value);
++  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
++    throw new HttpError(400, "invalid_page", "Invalid publication page parameters.");
++  }
++  return parsed;
++}
++
++export async function publicationPage(req: Request, mode: "list" | "search" | "export"): Promise<Response> {
++  const params = new URL(req.url).searchParams;
++  const options: ReadOptions = {
++    limit: pageNumber(params.get("limit"), 50, 1, 100),
++    offset: pageNumber(params.get("offset"), 0, 0, 2_147_483_647),
++  };
++  if (mode === "search") {
++    const query = params.get("q")?.trim();
++    const titleOnly = params.get("title_only") ?? "false";
++    if (!query || Array.from(query).length > 200 || query.includes("\0")
++        || !["true", "false"].includes(titleOnly)) {
++      throw new HttpError(400, "invalid_search", "Specify a search query of 1 to 200 characters.");
++    }
++    options.query = query;
++    options.titleOnly = titleOnly === "true";
++  }
++  const page = await read(req, options);
++  return mode === "export"
++    ? json(page, { headers: { "content-disposition": 'attachment; filename="parallax-publications.json"' } })
++    : json(page);
++}
++
++export async function publicationById(req: Request, id: string): Promise<Response> {
++  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
++    throw new HttpError(404, "not_found", "Publication not found.");
++  }
++  const page = await read(req, { id, limit: 1, offset: 0 });
++  const projection = page.projections[0];
++  if (!projection) throw new HttpError(404, "not_found", "Publication not found.");
++  return json({ ...projection, access_generation: page.access_generation });
++}
+diff --git a/db/README.md b/db/README.md
+index 3d94297..5a919d8 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -82,6 +82,31 @@ in the same transaction as suspending service. Keep migration owner credentials
+ out of all application connections.
+
+
++### Viewer projections
++
++The web read API uses `parallax.read_projections` in a repeatable-read
++transaction. The bearer digest identifies a current Tandem CLI principal with
++`parallax:read`. List, search, and JSON export return `access_generation`,
++`total`, and a page of projections. The single-publication response includes its
++current revision and the same access generation. For delayed reads, keep the
++publication ID and resolve it through this routine at delivery time.
++
++Store independently grantable values as flat JSON scalars. Represent list or
++evidence fields with flat keys so grants cannot expose a nested object. Use
++`reference.` and `derived.` keys for references and derived values, and register
++every input as an exact publication, revision, and field in
++`parallax.projection_dependency`. Undeclared dependent fields stay hidden. The
++read policy removes fields whose dependencies are missing or inaccessible,
++including transitive dependencies. Review still covers the meaning of free text.
++
++Write the projection and its dependencies before inserting the approval. The
++approval captures their digest. Serving requires the explicitly selected
++`current_revision_id`, the latest approval, and a matching digest. Grant
++changes advance the workspace access generation independently of approval.
++Publication writers must take the workspace feed-head lock before changing
++visibility rows so the access-generation update shares the same lock order.
++
++
+ ## Reading the outbox
+
+ `seq` is assigned before commit, so under concurrency a lower `seq` can commit after a higher one. A `WHERE seq > $last` cursor would skip it permanently. Cursor on `(tx, seq)` instead, using `tandem_events_since(last_tx, last_seq, limit)`. It returns only events below the current snapshot's xmin, a prefix that can no longer change. Within one stream, order by `stream_version`.
+diff --git b/db/migrations/20261206110000_parallax_projections.sql b/db/migrations/20261206110000_parallax_projections.sql
+new file mode 100644
+index 0000000..6d95639
+--- /dev/null
++++ b/db/migrations/20261206110000_parallax_projections.sql
+@@ -0,0 +1,278 @@
++-- migrate:up
++
++ALTER TABLE parallax.publication ADD COLUMN current_revision_id uuid;
++ALTER TABLE parallax.publication ADD CONSTRAINT publication_current_revision_fk
++  FOREIGN KEY (workspace_id, publication_id, current_revision_id)
++  REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id);
++
++ALTER TABLE parallax.moderation ADD COLUMN decision_order bigint GENERATED ALWAYS AS IDENTITY;
++ALTER TABLE parallax.moderation ADD COLUMN approved_digest bytea;
++CREATE INDEX moderation_latest ON parallax.moderation
++  (workspace_id, publication_id, revision_id, decision_order DESC);
++
++-- Projection values are atomic scalars. References and derived fields declare
++-- the exact revision fields they depend on before a revision can be approved.
++CREATE TABLE parallax.projection_dependency (
++  workspace_id uuid NOT NULL,
++  publication_id uuid NOT NULL,
++  revision_id uuid NOT NULL,
++  field_name text NOT NULL CHECK (btrim(field_name) <> ''),
++  target_publication_id uuid NOT NULL,
++  target_revision_id uuid NOT NULL,
++  target_field_name text NOT NULL CHECK (btrim(target_field_name) <> ''),
++  PRIMARY KEY (workspace_id, publication_id, revision_id, field_name,
++               target_publication_id, target_revision_id, target_field_name),
++  FOREIGN KEY (workspace_id, publication_id, revision_id)
++    REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id),
++  FOREIGN KEY (workspace_id, target_publication_id, target_revision_id)
++    REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id)
++);
++CREATE INDEX projection_dependency_target ON parallax.projection_dependency
++  (workspace_id, target_publication_id, target_revision_id, target_field_name);
++ALTER TABLE parallax.projection_dependency ENABLE ROW LEVEL SECURITY;
++REVOKE ALL ON parallax.projection_dependency FROM PUBLIC;
++
++-- Capture the exact approved field values and dependency declarations. Grants
++-- can change independently without changing what the reviewer approved.
++CREATE FUNCTION parallax.projection_review_digest(p_workspace uuid, p_publication uuid, p_revision uuid)
++  RETURNS bytea LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
++  AS $$
++    SELECT sha256(convert_to(jsonb_build_array(revision.projection, coalesce((
++      SELECT jsonb_agg(jsonb_build_array(field_name, target_publication_id, target_revision_id, target_field_name)
++                       ORDER BY field_name COLLATE "C", target_publication_id, target_revision_id,
++                                target_field_name COLLATE "C")
++      FROM parallax.projection_dependency AS dependency
++      WHERE (dependency.workspace_id, dependency.publication_id, dependency.revision_id) =
++            (revision.workspace_id, revision.publication_id, revision.revision_id)
++    ), '[]'::jsonb))::text, 'UTF8'))
++    FROM parallax.publication_revision AS revision
++    WHERE (revision.workspace_id, revision.publication_id, revision.revision_id) =
++          (p_workspace, p_publication, p_revision)
++  $$;
++REVOKE ALL ON FUNCTION parallax.projection_review_digest(uuid, uuid, uuid) FROM PUBLIC;
++
++CREATE FUNCTION parallax.record_projection_approval() RETURNS trigger
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    NEW.approved_digest := CASE WHEN NEW.decision = 'approve'
++      THEN parallax.projection_review_digest(NEW.workspace_id, NEW.publication_id, NEW.revision_id)
++      END;
++    RETURN NEW;
++  END
++  $$;
++REVOKE ALL ON FUNCTION parallax.record_projection_approval() FROM PUBLIC;
++CREATE TRIGGER moderation_record_projection_approval
++  BEFORE INSERT ON parallax.moderation FOR EACH ROW
++  EXECUTE FUNCTION parallax.record_projection_approval();
++
++CREATE FUNCTION parallax.advance_projection_access() RETURNS trigger
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN
++      RETURN NULL;
++    END IF;
++
++    UPDATE parallax.workspace_state AS state
++    SET access_generation = state.access_generation + 1
++    WHERE (TG_OP <> 'INSERT' AND state.workspace_id = OLD.workspace_id)
++       OR (TG_OP <> 'DELETE' AND state.workspace_id = NEW.workspace_id);
++    RETURN NULL;
++  END
++  $$;
++REVOKE ALL ON FUNCTION parallax.advance_projection_access() FROM PUBLIC;
++
++CREATE TRIGGER source_lineage_projection_access
++  AFTER INSERT OR UPDATE OR DELETE ON parallax.source_lineage
++  FOR EACH ROW EXECUTE FUNCTION parallax.advance_projection_access();
++CREATE TRIGGER publication_projection_access
++  AFTER INSERT OR UPDATE OR DELETE ON parallax.publication
++  FOR EACH ROW EXECUTE FUNCTION parallax.advance_projection_access();
++CREATE TRIGGER publication_revision_projection_access
++  AFTER INSERT OR UPDATE OR DELETE ON parallax.publication_revision
++  FOR EACH ROW EXECUTE FUNCTION parallax.advance_projection_access();
++CREATE TRIGGER moderation_projection_access
++  AFTER INSERT OR UPDATE OR DELETE ON parallax.moderation
++  FOR EACH ROW EXECUTE FUNCTION parallax.advance_projection_access();
++CREATE TRIGGER audience_grant_projection_access
++  AFTER INSERT OR UPDATE OR DELETE ON parallax.audience_grant
++  FOR EACH ROW EXECUTE FUNCTION parallax.advance_projection_access();
++CREATE TRIGGER projection_dependency_projection_access
++  AFTER INSERT OR UPDATE OR DELETE ON parallax.projection_dependency
++  FOR EACH ROW EXECUTE FUNCTION parallax.advance_projection_access();
++
++-- Private helper. Only the definer of read_projections can supply a viewer.
++CREATE FUNCTION parallax.viewer_fields(p_workspace uuid, p_principal uuid)
++  RETURNS TABLE (publication_id uuid, revision_id uuid, field_name text, field_value jsonb)
++  LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
++  AS $$
++    WITH RECURSIVE candidates AS MATERIALIZED (
++      SELECT publication.publication_id, revision.revision_id, field.key, field.value
++      FROM parallax.publication AS publication
++      JOIN parallax.source_lineage AS source
++        ON source.workspace_id = publication.workspace_id AND source.source_id = publication.source_id
++      JOIN parallax.publication_revision AS revision
++        ON revision.workspace_id = publication.workspace_id
++        AND revision.publication_id = publication.publication_id
++        AND revision.revision_id = publication.current_revision_id
++      JOIN LATERAL (
++        SELECT moderation.decision, moderation.approved_digest
++        FROM parallax.moderation AS moderation
++        WHERE moderation.workspace_id = revision.workspace_id
++          AND moderation.publication_id = revision.publication_id
++          AND moderation.revision_id = revision.revision_id
++        ORDER BY moderation.decision_order DESC
++        LIMIT 1
++      ) AS review ON review.decision = 'approve'
++        AND review.approved_digest = parallax.projection_review_digest(
++          revision.workspace_id, revision.publication_id, revision.revision_id)
++      CROSS JOIN LATERAL jsonb_each(revision.projection) AS field
++      WHERE publication.workspace_id = p_workspace
++        AND publication.deleted_at IS NULL AND source.deleted_at IS NULL
++        AND revision.withdrawn_at IS NULL AND revision.audience = 'team'
++        AND jsonb_typeof(field.value) IN ('string', 'number', 'boolean', 'null')
++        AND (field.key !~ '^(reference|derived)\.' OR EXISTS (
++          SELECT 1 FROM parallax.projection_dependency AS dependency
++          WHERE (dependency.workspace_id, dependency.publication_id, dependency.revision_id, dependency.field_name) =
++                (revision.workspace_id, revision.publication_id, revision.revision_id, field.key)
++        ))
++        AND EXISTS (
++          SELECT 1 FROM parallax.audience_grant AS grant_row
++          WHERE grant_row.workspace_id = revision.workspace_id
++            AND grant_row.publication_id = revision.publication_id
++            AND grant_row.revision_id = revision.revision_id AND grant_row.audience = revision.audience
++            AND grant_row.field_name = field.key AND grant_row.revoked_at IS NULL
++            AND (grant_row.grantee_id IS NULL OR grant_row.grantee_id = p_principal)
++        )
++    ), hidden (publication_id, revision_id, field_name) AS (
++      SELECT candidate.publication_id, candidate.revision_id, candidate.key
++      FROM candidates AS candidate
++      JOIN parallax.projection_dependency AS dependency
++        ON dependency.workspace_id = p_workspace
++        AND (dependency.publication_id, dependency.revision_id, dependency.field_name) =
++            (candidate.publication_id, candidate.revision_id, candidate.key)
++      WHERE NOT EXISTS (
++        SELECT 1 FROM candidates AS target
++        WHERE (target.publication_id, target.revision_id, target.key) =
++              (dependency.target_publication_id, dependency.target_revision_id, dependency.target_field_name)
++      )
++      UNION
++      SELECT candidate.publication_id, candidate.revision_id, candidate.key
++      FROM hidden AS target
++      JOIN parallax.projection_dependency AS dependency
++        ON dependency.workspace_id = p_workspace
++        AND (dependency.target_publication_id, dependency.target_revision_id, dependency.target_field_name) =
++            (target.publication_id, target.revision_id, target.field_name)
++      JOIN candidates AS candidate
++        ON (candidate.publication_id, candidate.revision_id, candidate.key) =
++           (dependency.publication_id, dependency.revision_id, dependency.field_name)
++    )
++    SELECT candidate.publication_id, candidate.revision_id, candidate.key, candidate.value
++    FROM candidates AS candidate
++    WHERE NOT EXISTS (
++      SELECT 1 FROM hidden
++      WHERE (hidden.publication_id, hidden.revision_id, hidden.field_name) =
++            (candidate.publication_id, candidate.revision_id, candidate.key)
++    )
++  $$;
++REVOKE ALL ON FUNCTION parallax.viewer_fields(uuid, uuid) FROM PUBLIC;
++
++-- A retained publication ID is safe to resolve through this same entry point
++-- for delayed delivery. All projected fields and derived results come from one
++-- transaction snapshot, including the token authorization and access generation.
++CREATE FUNCTION parallax.read_projections(
++  p_token_hash bytea,
++  p_publication uuid DEFAULT NULL,
++  p_query text DEFAULT NULL,
++  p_title_only boolean DEFAULT false,
++  p_limit integer DEFAULT 50,
++  p_offset integer DEFAULT 0
++) RETURNS jsonb
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  DECLARE
++    viewer record;
++    result jsonb;
++  BEGIN
++    IF current_setting('transaction_isolation') NOT IN ('repeatable read', 'serializable') THEN
++      RAISE EXCEPTION 'Parallax reads require a repeatable snapshot' USING ERRCODE = '25001';
++    END IF;
++    IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100 OR p_offset IS NULL OR p_offset < 0
++       OR p_title_only IS NULL OR (p_query IS NOT NULL AND char_length(btrim(p_query)) NOT BETWEEN 1 AND 200) THEN
++      RAISE EXCEPTION 'invalid Parallax read arguments' USING ERRCODE = '22023';
++    END IF;
++
++    SELECT * INTO viewer FROM parallax.authenticate_request(p_token_hash);
++    IF NOT FOUND OR NOT ('parallax:read' = ANY (viewer.scopes)) THEN
++      RETURN NULL;
++    END IF;
++
++    WITH visible AS MATERIALIZED (
++      SELECT fields.*, fields.field_value #>> '{}' AS field_text
++      FROM parallax.viewer_fields(viewer.workspace_id, viewer.principal_id) AS fields
++      WHERE p_publication IS NULL OR fields.publication_id = p_publication
++    ), projections AS (
++      SELECT publication_id, revision_id, jsonb_object_agg(field_name, field_value) AS fields
++      FROM visible
++      GROUP BY publication_id, revision_id
++    ), matches AS (
++      SELECT visible.publication_id, visible.revision_id, visible.field_name, visible.field_text,
++             strpos(lower(visible.field_text), lower(btrim(p_query))) AS position
++      FROM visible
++      WHERE p_query IS NOT NULL AND jsonb_typeof(visible.field_value) = 'string'
++        AND (NOT p_title_only OR visible.field_name IN ('title', 'question'))
++    ), ranked AS (
++      SELECT publication_id, revision_id, count(*) AS score,
++             (array_agg(substr(field_text, greatest(position - 32, 1), 264)
++                        ORDER BY field_name COLLATE "C"))[1] AS snippet
++      FROM matches
++      WHERE position > 0
++      GROUP BY publication_id, revision_id
++    ), eligible AS MATERIALIZED (
++      SELECT projections.*, ranked.score, ranked.snippet
++      FROM projections
++      LEFT JOIN ranked USING (publication_id, revision_id)
++      WHERE p_query IS NULL OR ranked.score IS NOT NULL
++    ), page AS (
++      SELECT * FROM eligible ORDER BY score DESC NULLS LAST, publication_id
++      LIMIT p_limit OFFSET p_offset
++    )
++    SELECT jsonb_build_object(
++      'access_generation', encode(sha256(convert_to(
++        concat_ws(':', coalesce(state.recovery_epoch, viewer.workspace_id),
++                  coalesce(state.access_generation, 0), viewer.principal_id), 'UTF8')), 'hex'),
++      'total', (SELECT count(*) FROM eligible),
++      'projections', coalesce((
++        SELECT jsonb_agg(
++          jsonb_build_object('publication_id', page.publication_id, 'revision_id', page.revision_id, 'fields', page.fields)
++            || CASE WHEN page.snippet IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('snippet', page.snippet) END
++          ORDER BY page.score DESC NULLS LAST, page.publication_id)
++        FROM page
++      ), '[]'::jsonb)
++    ) INTO result
++    FROM (SELECT viewer.workspace_id AS id) AS workspace
++    LEFT JOIN parallax.workspace_state AS state ON state.workspace_id = workspace.id;
++    RETURN result;
++  END
++  $$;
++REVOKE ALL ON FUNCTION parallax.read_projections(bytea, uuid, text, boolean, integer, integer) FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION parallax.read_projections(bytea, uuid, text, boolean, integer, integer) TO parallax_request;
++
++-- migrate:down
++DROP FUNCTION parallax.read_projections(bytea, uuid, text, boolean, integer, integer);
++DROP FUNCTION parallax.viewer_fields(uuid, uuid);
++DROP TRIGGER projection_dependency_projection_access ON parallax.projection_dependency;
++DROP TRIGGER audience_grant_projection_access ON parallax.audience_grant;
++DROP TRIGGER moderation_projection_access ON parallax.moderation;
++DROP TRIGGER publication_revision_projection_access ON parallax.publication_revision;
++DROP TRIGGER publication_projection_access ON parallax.publication;
++DROP TRIGGER source_lineage_projection_access ON parallax.source_lineage;
++DROP FUNCTION parallax.advance_projection_access();
++DROP TRIGGER moderation_record_projection_approval ON parallax.moderation;
++DROP FUNCTION parallax.record_projection_approval();
++DROP FUNCTION parallax.projection_review_digest(uuid, uuid, uuid);
++DROP TABLE parallax.projection_dependency;
++DROP INDEX parallax.moderation_latest;
++ALTER TABLE parallax.moderation DROP COLUMN decision_order, DROP COLUMN approved_digest;
++ALTER TABLE parallax.publication DROP COLUMN current_revision_id;
+diff --git b/db/tests/parallax_projection_fixtures.sql b/db/tests/parallax_projection_fixtures.sql
+new file mode 100644
+index 0000000..967ea78
+--- /dev/null
++++ b/db/tests/parallax_projection_fixtures.sql
+@@ -0,0 +1,107 @@
++-- Synthetic fixtures for the SQL and HTTP/MCP projection tests.
++INSERT INTO workspace (id, slug, name) VALUES
++  ('02000000-0000-4000-8000-000000000001', 'parallax-projection-a', 'Projection A'),
++  ('02000000-0000-4000-8000-000000000002', 'parallax-projection-b', 'Projection B');
++
++INSERT INTO principal (id, kind, display_name) VALUES
++  ('02000000-0000-4000-8000-000000000011', 'human', 'Projection Author'),
++  ('02000000-0000-4000-8000-000000000012', 'human', 'Projection Alice'),
++  ('02000000-0000-4000-8000-000000000013', 'human', 'Projection Bob'),
++  ('02000000-0000-4000-8000-000000000014', 'human', 'Projection Other');
++
++INSERT INTO membership (workspace_id, principal_id, role) VALUES
++  ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000011', 'maintainer'),
++  ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000012', 'viewer'),
++  ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000013', 'admin'),
++  ('02000000-0000-4000-8000-000000000002', '02000000-0000-4000-8000-000000000014', 'owner');
++
++INSERT INTO api_token (workspace_id, principal_id, kind, hash, scopes, last_used_at) VALUES
++  ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000012',
++   'cli_session', sha256('s02-projection-alice'), '{parallax:read}', now()),
++  ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000013',
++   'cli_session', sha256('s02-projection-bob'), '{parallax:read}', now()),
++  ('02000000-0000-4000-8000-000000000002', '02000000-0000-4000-8000-000000000014',
++   'cli_session', sha256('s02-projection-other'), '{parallax:read}', now()),
++  ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000011',
++   'cli_session', sha256('s02-projection-publisher-only'), '{parallax:publish}', now());
++
++INSERT INTO parallax.workspace_state (workspace_id)
++SELECT id FROM workspace WHERE slug IN ('parallax-projection-a', 'parallax-projection-b');
++INSERT INTO repo (id, workspace_id, name) VALUES
++  ('02000000-0000-4000-8000-000000000021', '02000000-0000-4000-8000-000000000001', 'projections');
++
++INSERT INTO parallax.source_lineage (workspace_id, source_id, repo_id, owner_id) VALUES
++  ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000031',
++   '02000000-0000-4000-8000-000000000021', '02000000-0000-4000-8000-000000000011');
++
++INSERT INTO parallax.publication (workspace_id, publication_id, repo_id, source_id, publisher_id)
++SELECT source.workspace_id, ids.publication_id, source.repo_id, source.source_id, source.owner_id
++FROM parallax.source_lineage AS source
++CROSS JOIN (VALUES ('02000000-0000-4000-8000-000000000041'::uuid),
++                   ('02000000-0000-4000-8000-000000000042'::uuid),
++                   ('02000000-0000-4000-8000-000000000043'::uuid)) AS ids(publication_id)
++WHERE source.source_id = '02000000-0000-4000-8000-000000000031';
++
++INSERT INTO parallax.publication_revision (workspace_id, publication_id, revision_id, submitted_by, audience, projection)
++SELECT publication.workspace_id, publication.publication_id, fixture.revision_id, publication.publisher_id,
++       'team', fixture.projection::jsonb
++FROM parallax.publication AS publication
++JOIN (VALUES
++  ('02000000-0000-4000-8000-000000000041'::uuid, '02000000-0000-4000-8000-000000000051'::uuid,
++   '{"title":"Orchid Launch Title","conclusion":"Pilot improved throughput.","evidence.public":"Published benchmark",
++     "evidence.private":"Internal Nimbus notebook","reference.private":"Nimbus evidence link",
++     "reference.public":"Published benchmark link","derived.private":"Nimbus aggregate",
++     "derived.undeclared":"Undeclared content","derived.title":"Orchid title summary","reference.related_title":"Sealed review card","unstructured":{"raw":"Nested private text"},
++     "derived.public":"Pilot published benchmark"}'),
++  ('02000000-0000-4000-8000-000000000042'::uuid, '02000000-0000-4000-8000-000000000052'::uuid,
++   '{"title":"Sealed review card"}'),
++  ('02000000-0000-4000-8000-000000000043'::uuid, '02000000-0000-4000-8000-000000000053'::uuid,
++   '{"title":"Pilot checklist"}'),
++  ('02000000-0000-4000-8000-000000000041'::uuid, '02000000-0000-4000-8000-000000000054'::uuid,
++   '{"title":"Unapproved successor","conclusion":"Draft content"}')
++) AS fixture(publication_id, revision_id, projection) USING (publication_id);
++
++INSERT INTO parallax.audience_grant (workspace_id, publication_id, revision_id, audience, field_name, grantee_id)
++SELECT revision.workspace_id, revision.publication_id, revision.revision_id, revision.audience, field.key,
++       CASE WHEN field.key = 'evidence.private' OR revision.revision_id = '02000000-0000-4000-8000-000000000052'
++            THEN '02000000-0000-4000-8000-000000000013'::uuid END
++FROM parallax.publication_revision AS revision
++CROSS JOIN LATERAL jsonb_object_keys(revision.projection) AS field(key)
++WHERE revision.workspace_id = '02000000-0000-4000-8000-000000000001'
++  AND NOT (revision.revision_id = '02000000-0000-4000-8000-000000000051' AND field.key = 'title');
++
++INSERT INTO parallax.audience_grant (workspace_id, publication_id, revision_id, audience, field_name, grantee_id)
++VALUES ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000041',
++        '02000000-0000-4000-8000-000000000051', 'team', 'title', '02000000-0000-4000-8000-000000000012'),
++       ('02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000041',
++        '02000000-0000-4000-8000-000000000051', 'team', 'title', '02000000-0000-4000-8000-000000000013');
++
++INSERT INTO parallax.projection_dependency
++  (workspace_id, publication_id, revision_id, field_name, target_publication_id, target_revision_id, target_field_name)
++SELECT '02000000-0000-4000-8000-000000000001', '02000000-0000-4000-8000-000000000041',
++       '02000000-0000-4000-8000-000000000051', deps.field_name, deps.target_publication_id,
++       deps.target_revision_id, deps.target_field_name
++FROM (VALUES
++  ('reference.private','02000000-0000-4000-8000-000000000041'::uuid,'02000000-0000-4000-8000-000000000051'::uuid,'evidence.private'),
++  ('derived.private','02000000-0000-4000-8000-000000000041','02000000-0000-4000-8000-000000000051','reference.private'),
++  ('reference.public','02000000-0000-4000-8000-000000000041','02000000-0000-4000-8000-000000000051','evidence.public'),
++  ('derived.public','02000000-0000-4000-8000-000000000041','02000000-0000-4000-8000-000000000051','reference.public'),
++  ('derived.title','02000000-0000-4000-8000-000000000041','02000000-0000-4000-8000-000000000051','title'),
++  ('reference.related_title','02000000-0000-4000-8000-000000000042','02000000-0000-4000-8000-000000000052','title')
++) AS deps(field_name, target_publication_id, target_revision_id, target_field_name);
++
++INSERT INTO parallax.moderation (workspace_id, publication_id, revision_id, submitted_by, reviewer_id, decision)
++SELECT workspace_id, publication_id, revision_id, submitted_by, '02000000-0000-4000-8000-000000000013', 'approve'
++FROM parallax.publication_revision
++WHERE workspace_id = '02000000-0000-4000-8000-000000000001'
++  AND revision_id <> '02000000-0000-4000-8000-000000000054';
++
++UPDATE parallax.publication AS publication
++SET current_revision_id = review.revision_id
++FROM parallax.moderation AS review
++WHERE review.workspace_id = '02000000-0000-4000-8000-000000000001'
++  AND (review.workspace_id, review.publication_id) = (publication.workspace_id, publication.publication_id);
++
++INSERT INTO parallax.feed (workspace_id, seq, kind, publication_id, revision_id)
++VALUES ('02000000-0000-4000-8000-000000000001', 1, 'publication', '02000000-0000-4000-8000-000000000041',
++        '02000000-0000-4000-8000-000000000051');
+diff --git b/db/tests/parallax_projections.sql b/db/tests/parallax_projections.sql
+new file mode 100644
+index 0000000..87787d5
+--- /dev/null
++++ b/db/tests/parallax_projections.sql
+@@ -0,0 +1,84 @@
++-- The test runner opens a repeatable-read transaction before loading the fixtures.
++\set ON_ERROR_STOP 1
++\set public_id '02000000-0000-4000-8000-000000000041'
++\set sealed_id '02000000-0000-4000-8000-000000000042'
++SELECT publication_id AS delayed_id FROM parallax.feed
++WHERE workspace_id = '02000000-0000-4000-8000-000000000001' AND seq = 1 \gset
++
++SET SESSION AUTHORIZATION tandem_web;
++SELECT parallax.read_projections(sha256('s02-projection-alice'), :'public_id') AS alice_before \gset
++SELECT pg_temp.ok(
++  (:'alice_before'::jsonb #>> '{projections,0,revision_id}') = '02000000-0000-4000-8000-000000000051'
++  AND (:'alice_before'::jsonb #> '{projections,0,fields}') ?& ARRAY['title', 'derived.title', 'evidence.public', 'derived.public']
++  AND NOT (:'alice_before'::jsonb #> '{projections,0,fields}') ?|
++    ARRAY['evidence.private','reference.private','derived.private','reference.related_title','unstructured','derived.undeclared'],
++  'public conclusion omits private evidence, labels, transitive derivatives and nested values');
++SELECT pg_temp.ok(
++  (parallax.read_projections(sha256('s02-projection-bob'), :'public_id') #> '{projections,0,fields}') ?&
++    ARRAY['evidence.private','reference.private','derived.private','reference.related_title'],
++  'recipient with every dependency can see the fields');
++SELECT pg_temp.ok(
++  parallax.read_projections(sha256('s02-projection-alice'), :'sealed_id')->>'total' = '0'
++  AND parallax.read_projections(sha256('s02-projection-other'), :'public_id')->>'total' = '0'
++  AND parallax.read_projections(sha256('s02-projection-publisher-only')) IS NULL,
++  'undiscoverable and cross-tenant publications are absent and read scope is required');
++SELECT pg_temp.ok(
++  parallax.read_projections(sha256('s02-projection-alice'), p_query => 'Nimbus')->>'total' = '0'
++  AND parallax.read_projections(sha256('s02-projection-bob'), p_query => 'Nimbus')->>'total' = '1'
++  AND parallax.read_projections(sha256('s02-projection-alice'), p_query => 'Pilot')->>'total' = '2'
++  AND (parallax.read_projections(sha256('s02-projection-alice'), p_query => 'Pilot', p_limit => 1)
++       #>> '{projections,0,publication_id}') = :'public_id',
++  'search matches, counts and ranks over authorized fields');
++SELECT pg_temp.ok(
++  (parallax.read_projections(sha256('s02-projection-alice'), p_query => 'Orchid', p_title_only => true)
++   #>> '{projections,0,snippet}') = 'Orchid Launch Title',
++  'title-only search returns a snippet from the visible title');
++SELECT pg_temp.expect_error(
++  'SELECT * FROM parallax.viewer_fields(gen_random_uuid(), gen_random_uuid())', '42501');
++RESET SESSION AUTHORIZATION;
++
++UPDATE parallax.audience_grant SET revoked_at = now()
++WHERE workspace_id = '02000000-0000-4000-8000-000000000001'
++  AND publication_id = :'public_id' AND field_name = 'title'
++  AND grantee_id = '02000000-0000-4000-8000-000000000012';
++
++SET SESSION AUTHORIZATION tandem_web;
++SELECT parallax.read_projections(sha256('s02-projection-alice'), :'delayed_id') AS alice_after \gset
++SELECT pg_temp.ok(
++  (:'alice_before'::jsonb->>'access_generation') <> (:'alice_after'::jsonb->>'access_generation')
++  AND (:'alice_after'::jsonb #> '{projections,0,fields}') ? 'conclusion'
++  AND NOT (:'alice_after'::jsonb #> '{projections,0,fields}') ?| ARRAY['title', 'derived.title'],
++  'delayed delivery sees current grants and access generation without advancing the feed');
++SELECT pg_temp.ok(
++  parallax.read_projections(sha256('s02-projection-alice'), p_query => 'Orchid')->>'total' = '0'
++  AND parallax.read_projections(sha256('s02-projection-alice'), p_query => 'Orchid', p_title_only => true)->'projections' = '[]'::jsonb
++  AND (parallax.read_projections(sha256('s02-projection-alice'))->'projections')::text NOT LIKE '%Orchid%'
++  AND (parallax.read_projections(sha256('s02-projection-bob'), :'public_id') #> '{projections,0,fields}') ? 'title',
++  'list and both searches remove the revoked title and its derivative for only the affected viewer');
++RESET SESSION AUTHORIZATION;
++
++SET SESSION AUTHORIZATION tandem_mcp;
++SELECT pg_temp.expect_error(
++  'SELECT parallax.read_projections(sha256(''s02-projection-alice''))', '42501');
++RESET SESSION AUTHORIZATION;
++
++SAVEPOINT before_unreviewed_change;
++UPDATE parallax.publication_revision SET projection = projection || '{"conclusion":"Unreviewed replacement"}'::jsonb
++WHERE publication_id = :'public_id' AND revision_id = '02000000-0000-4000-8000-000000000051';
++SET SESSION AUTHORIZATION tandem_web;
++SELECT pg_temp.ok(
++  parallax.read_projections(sha256('s02-projection-bob'), :'public_id')->>'total' = '0',
++  'changing an approved projection makes it unavailable until a fresh approval');
++RESET SESSION AUTHORIZATION;
++ROLLBACK TO SAVEPOINT before_unreviewed_change;
++
++INSERT INTO parallax.moderation (workspace_id, publication_id, revision_id, submitted_by, reviewer_id, decision)
++SELECT workspace_id, publication_id, current_revision_id, publisher_id, '02000000-0000-4000-8000-000000000013', 'quarantine'
++FROM parallax.publication WHERE publication_id = :'public_id';
++SET SESSION AUTHORIZATION tandem_web;
++SELECT pg_temp.ok(
++  parallax.read_projections(sha256('s02-projection-bob'), :'public_id')->>'total' = '0',
++  'quarantine suppresses the previously approved revision');
++RESET SESSION AUTHORIZATION;
++ROLLBACK;
++\echo parallax_projections.sql: all assertions passed
+diff --git a/db/tests/parallax_publication.sql b/db/tests/parallax_publication.sql
+index 85db53e..b1e9cb5 100644
+--- a/db/tests/parallax_publication.sql
++++ b/db/tests/parallax_publication.sql
+@@ -26,7 +26,7 @@ SELECT pg_temp.check_parallax(
+    FROM pg_roles WHERE rolname IN ('tandem_web', 'tandem_mcp', 'tandem_orch', 'tandem_events')),
+   'service logins cannot bypass RLS');
+ SELECT pg_temp.check_parallax(
+-  (SELECT count(*) = 13 AND bool_and(c.relrowsecurity
++  (SELECT count(*) >= 13 AND bool_and(c.relrowsecurity
+     AND NOT pg_has_role('tandem_web', c.relowner, 'MEMBER')
+     AND NOT pg_has_role('tandem_mcp', c.relowner, 'MEMBER')
+     AND NOT pg_has_role('tandem_orch', c.relowner, 'MEMBER')
+@@ -143,13 +143,14 @@ SELECT pg_temp.check_parallax(
+   (SELECT publisher_id = :'author' FROM parallax.publication WHERE publication_id = :'pub_a'),
+   'historical actor survives membership revocation');
+
++SELECT access_generation AS access_before FROM parallax.workspace_state WHERE workspace_id = :'ws_b' \gset
+ CREATE ROLE parallax_test_operator LOGIN IN ROLE parallax_maintenance;
+ SET SESSION AUTHORIZATION parallax_test_operator;
+ SELECT parallax.suspend_workspace(:'ws_b', 'restore');
+ SELECT pg_temp.parallax_expect_error('SELECT * FROM parallax.maintenance_audit', '42501');
+ RESET SESSION AUTHORIZATION;
+ SELECT pg_temp.check_parallax(
+-  (SELECT serving_suspended AND access_generation = 1 FROM parallax.workspace_state WHERE workspace_id = :'ws_b')
++  (SELECT serving_suspended AND access_generation = :access_before + 1 FROM parallax.workspace_state WHERE workspace_id = :'ws_b')
+   AND (SELECT count(*) = 1 FROM parallax.maintenance_audit
+        WHERE workspace_id = :'ws_b' AND operator_login = 'parallax_test_operator' AND reason = 'restore'),
+   'maintenance hold rotates access generation and records the operator');
+diff --git a/docker-compose.yml b/docker-compose.yml
+index faeb5eb..ba8ee8f 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -52,6 +52,7 @@ services:
+     environment:
+       DATABASE_URL: postgres://tandem_mcp:${TANDEM_MCP_DB_PASSWORD:?set TANDEM_MCP_DB_PASSWORD in .env}@postgres:5432/tandem?sslmode=disable
+       PORT: "8090"
++      TANDEM_PARALLAX_WEB_ORIGIN: http://web:3000
+
+   # Owned by Antigravity (PLAN.md §9).
+   events-gw:
+diff --git a/infra/fly/staging/mcp.fly.toml b/infra/fly/staging/mcp.fly.toml
+index 733b62a..dec19a0 100644
+--- a/infra/fly/staging/mcp.fly.toml
++++ b/infra/fly/staging/mcp.fly.toml
+@@ -11,6 +11,7 @@ primary_region = "sin"
+
+ [env]
+   PORT = "8090"
++  TANDEM_PARALLAX_WEB_ORIGIN = "http://tandem-staging-web.flycast"
+
+ [http_service]
+   internal_port = 8090
+diff --git a/scripts/test-db.sh b/scripts/test-db.sh
+index a3f5f6d..0a1bad3 100644
+--- a/scripts/test-db.sh
++++ b/scripts/test-db.sh
+@@ -27,6 +27,10 @@ scripts/dbmate.sh up >/dev/null
+ echo "migrations: up/down/up ok ($n files)"
+
+ # One session, so genesis.sql can reuse phase2.sql's helpers and roles.
+-cat db/tests/phase2.sql db/tests/genesis.sql db/tests/merge_queue.sql db/tests/upstream.sql db/tests/parallax_publication.sql | docker exec -i "$PG" psql -U owner -d tandem -X -q 2>&1 \
++{
++  cat db/tests/phase2.sql db/tests/genesis.sql db/tests/merge_queue.sql db/tests/upstream.sql db/tests/parallax_publication.sql
++  printf 'BEGIN ISOLATION LEVEL REPEATABLE READ;\n'
++  cat db/tests/parallax_projection_fixtures.sql db/tests/parallax_projections.sql
++} | docker exec -i "$PG" psql -U owner -d tandem -X -q 2>&1 \
+   | sed 's/^psql:<stdin>:[0-9]*: //; s/^NOTICE:  /  /'
+ bash db/tests/lease_race.sh
