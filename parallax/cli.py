@@ -422,6 +422,12 @@ def resume(
             )
             raise typer.Exit(3) from None
         err.print("Takeover committed. The approved delivery block is on stdout.")
+        if outcome.result.handoff is not None:
+            typer.echo(
+                "Recorded evidence: parallax understanding brief --handoff "
+                + outcome.result.handoff.handoff_id,
+                err=True,
+            )
 
 
 @worktree_app.command("new")
