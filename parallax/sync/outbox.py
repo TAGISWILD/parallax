@@ -246,8 +246,19 @@ class Outbox:
 
     @staticmethod
     def _supersede(db: sqlite3.Connection, intents: list[_Intent]) -> None:
-        for item in intents:
+        # Retire submissions first so only surviving dependencies protect a registration.
+        for item in sorted(intents, key=lambda intent: intent.action == "register_source"):
             key = (item.scope, item.operation_id)
+            if (
+                item.action == "register_source"
+                and db.execute(
+                    "SELECT 1 FROM outbox JOIN sync_intent USING (scope,operation_id) "
+                    "CROSS JOIN json_each(outbox.request_json, '$.depends_on') AS dependency "
+                    "WHERE outbox.scope=? AND sync_intent.state='pending' AND dependency.value=? LIMIT 1",
+                    key,
+                ).fetchone()
+            ):
+                continue
             db.execute(
                 "UPDATE sync_intent SET state='review',result='superseded' "
                 "WHERE scope=? AND operation_id=?",

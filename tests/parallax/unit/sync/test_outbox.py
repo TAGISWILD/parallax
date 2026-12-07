@@ -171,6 +171,53 @@ def test_unverified_foreign_ticket_is_preserved(tmp_path: Path) -> None:
         assert original.operation(old)["state"] == "pending"
 
 
+def test_replacement_revision_preserves_an_earlier_pending_registration(tmp_path: Path) -> None:
+    tandem = Tandem()
+    tandem.lost_response = False
+    with SqliteLedgerStore(tmp_path / "store") as ledger:
+        original = Outbox(ledger, tandem)
+        earlier = original.publish("repo", "card", "revision-a", {"title": "First preview"})
+        tandem.scope = "replacement"
+        tandem.remote = PublicationState(None, None, False, frozenset({"1"}))
+        replacement = Outbox(ledger, tandem)
+        later = replacement.publish("repo", "card", "revision-b", {"title": "Second preview"})
+
+        assert tandem.reconciled[-1][-1] == ("1",)
+        assert not tandem.requests
+        assert original.operation("1")["state"] == "pending"
+        assert original.operation(earlier)["state"] == "pending"
+        assert replacement.operation(later)["state"] == "pending"
+
+        original.flush()
+        assert [request["operation_id"] for request in tandem.requests] == ["1", earlier]
+        assert tandem.requests[-1]["depends_on"] == ["1"]
+        assert original.operation(earlier)["state"] == "applied"
+        assert replacement.operation(later)["state"] == "pending"
+
+
+def test_replacement_can_retire_a_registration_with_its_only_pending_submission(
+    tmp_path: Path,
+) -> None:
+    tandem = Tandem()
+    with SqliteLedgerStore(tmp_path / "store") as ledger:
+        original = Outbox(ledger, tandem)
+        operation = original.publish("repo", "card", "revision", {"title": "Reviewed"})
+        tandem.scope = "replacement"
+        tandem.remote = PublicationState(None, None, False, frozenset({"1", operation}))
+        replacement = Outbox(ledger, tandem)
+        replacement.publish("repo", "card", "revision", {"title": "Reviewed"})
+
+        assert original.operation(operation)["result"] == "superseded"
+        assert original.operation("1")["result"] == "superseded"
+        with ledger.read_connection() as db:
+            assert (
+                db.execute(
+                    "SELECT count(*) FROM outbox WHERE scope=?", (original.scope,)
+                ).fetchone()[0]
+                == 0
+            )
+
+
 def test_reconciliation_requires_the_current_publication_version(tmp_path: Path) -> None:
     tandem = Tandem()
     with SqliteLedgerStore(tmp_path / "store") as ledger:
