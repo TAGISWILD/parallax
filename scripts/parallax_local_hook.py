@@ -25,19 +25,28 @@ def main() -> int:
         from parallax.adapters.base import parse_version
         from parallax.adapters.registry import get
 
+        host = get(adapter)
         version = parse_version(result.stdout)
-        if not version or get(adapter).manifest(version) is None:
+        if not version or host.manifest(version) is None:
             return 0
         os.environ[f"PARALLAX_{adapter.upper()}_VERSION"] = version
-        # Only explicitly registered worktrees with a selected task are captured.
-        os.environ.setdefault("PARALLAX", "1")
-        os.environ.setdefault("PARALLAX_CAPTURE", "1")
         # This capture-only bridge never starts optional delivery or model work.
         for feature in ("CARDS", "DISTILL", "SYNC"):
             os.environ[f"PARALLAX_{feature}"] = "0"
-        from parallax.hook import main as hook_main
+        from parallax.hook import parse_payload, run_hook
 
-        return hook_main([event, "--adapter", adapter])
+        payload = parse_payload(sys.stdin.read())
+        # Every explicit version must agree, including lower-priority aliases.
+        # Payload fields otherwise override the binary-probed environment version.
+        for key in host.version_keys:
+            if key in payload:
+                declared = payload[key]
+                if not isinstance(declared, str) or parse_version(declared) != version:
+                    return 0
+        # The normal resolver owns opt-in: environment, project/user config,
+        # then disabled defaults. No output collector means no delivery.
+        run_hook(event, payload, adapter=adapter)
+        return 0
     except (OSError, subprocess.SubprocessError, ValueError):
         return 0
 

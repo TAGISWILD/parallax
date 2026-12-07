@@ -39,5 +39,7 @@ Use a scratch Git repo with invented task content. Record the full CLI version a
 Invoke it with an absolute Python interpreter and `PARALLAX_HOST_BINARY` pointing
   to the actual host executable. It detects the installed version every time,
   refuses unrecorded versions and never enables cards, distillation or sync.
-  It preserves an explicit `PARALLAX=0` or `PARALLAX_CAPTURE=0`.
+  It uses the normal flag resolver, honoring project/user opt-outs and requiring
+  explicit opt-in. It refuses every payload version that disagrees with the
+  probed executable.
   Register and select a task with the CLI before expecting capture.

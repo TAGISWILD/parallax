@@ -27,10 +27,11 @@ Review/trust new Codex hooks through `/hooks`, then restart the host sessions.
 No hook-trust bypass is needed for normal use. Keep optional cards, distillation
 and sync disabled during capture qualification; the bridge enforces this.
 
-For each project, explicitly register its worktree and select a task:
+For each project, explicitly enable capture, register its worktree and select a task:
 
 ```sh
 export PARALLAX=1
+export PARALLAX_CAPTURE=1
 parallax repo register --shared-worktree
 parallax task start 'The task you are actually working on'
 parallax task status
@@ -38,7 +39,21 @@ parallax task status
 
 Choose isolated-worktree mode instead if the agents have separate Git worktrees.
 Unregistered worktrees and worktrees with no selected task capture nothing.
-`PARALLAX=0` or `PARALLAX_CAPTURE=0` disables bridge capture. Upgrading a host to
+The bridge never sets the master or capture flag. Ensure the app inherits your
+explicit opt-in, or persist it in the project's `pyproject.toml`:
+
+```toml
+[tool.prism]
+parallax = true
+parallax_capture = true
+```
+
+The normal resolver honors environment overrides, then project settings, then
+user settings in `<PRISM_CONFIG_HOME>/config.toml` (by default
+`~/.config/prism/config.toml`). An explicit false value disables capture unless
+an explicit higher-priority setting overrides it. With no opt-in, capture stays
+disabled. Conflicting or malformed payload version fields are refused, even if
+another payload version field matches the probed executable. Upgrading a host to
 an unrecorded version refuses capture until that exact version has evidence and
 a capability manifest. Do not pretend a newer host is an older version.
 
