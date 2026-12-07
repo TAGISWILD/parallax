@@ -89,7 +89,7 @@ Each store was written by the code of the historical revision itself, then opene
 | History | Writer | Result at v12 |
 |---|---|---|
 | `main` v9 | `43f0010` | Store ID and all rows kept, including cards, a working note, an understanding revision and transcript entries |
-| Original P6 v5 | `296a6ea` | Store ID, private records, projection cache and queued write kept |
+| Original P6 v5 | `296a6ea` | Store ID, private records, projection cache and outbox row kept. The row was inserted directly because no outbox writer existed yet |
 | Original P6 v6 | `420cd1e` | Same |
 | Original P6 v7 | `13767b1` | Same, with both pending intents; the queued registration and submission replayed once, in order |
 
