@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | Not started |
+| **Status** | S00 plan updated. S01 awaits D9–D12. |
 
 ## Goal
 
@@ -22,48 +22,76 @@ Fill in `decisions.md` D9 (publication and review roles), D10 (deletion scope an
 
 ## Read before coding
 
-- `docs/parallax/01-contracts.md` §4.3 (sync records)
+- [`01-contracts.md` §4.3](../01-contracts.md#43-sync-parallaxcontractssyncpy-extended-by-p6) (sync records)
 - `tandem-core`: `README.md`, `docs/PLAN.md`, `docs/TANDEM_TECHNICAL_SPECIFICATION.md`, `apps/mcp/src/tools.ts`, and the existing `workspace`, `principal`, `entity_lease`, `event`/outbox tables and RLS policies
-- PostgreSQL row security docs for the deployed version (owners and `BYPASSRLS` roles bypass policies; row policies do not give field-level projections)
+- [PostgreSQL 16 row security](https://www.postgresql.org/docs/16/ddl-rowsecurity.html), the version pinned by Tandem Compose. Verify the hosted major version before running deployment checks.
 - `parallax/cards/publish.py` (P4 S10 preview)
 
 ## Owned paths
 
 - `prism`: `parallax/sync/`, `parallax/contracts/schema/004_sync.sql` (via contracts PR), `tests/parallax/unit/sync/`, `tests/parallax/acceptance/test_c_*.py`, `docker-compose.parallax.yml` for CI.
-- `tandem-core`: a new `apps/parallax-publication/` (or the location chosen in S00), its migrations and tests, and `contracts/parallax/` (pinned copy of the sync contract, 02-git-workflow §9).
+- `tandem-core`: HTTP handlers in `apps/web/app/api/parallax/v1/`, publication logic in `apps/web/lib/parallax/`, and tests in `apps/web/test/`. Use `db/migrations/` and `db/tests/` for schema and role tests, `apps/mcp/` for projection adapters, and `services/events-gw/` plus `infra/nginx/templates/tandem.conf.template` for wake-ups. Pin the sync contract in `contracts/parallax/` (02-git-workflow §9).
 
 ## Provides / consumes
 
 - **Provides:** publication HTTP API (below), current viewer-specific projections, durable pull protocol, wake-up channel, deletion pipeline; client commands `parallax sync login|status|publish|withdraw|pull|rebuild`.
 - **Consumes:** P4 card revisions and preview; P5 deletion-generation checks (jobs must not outlive deletion); Tandem auth and principals.
 
-### API sketch (refine in S00)
+### API sketch
+
+HTTP routes are relative to `/api/parallax/v1` and served by `apps/web`. Nginx routes the exact `/api/parallax/v1/wake` upgrade path to `services/events-gw`.
 
 ```
-POST /v1/ops                      body: SyncOperation + payload  → Receipt
-GET  /v1/feed?cursor=…&limit=…    → { entries: [projection | tombstone], cursor, access_generation }
-GET  /v1/snapshot                 → { projections[], watermark, access_generation }
-GET  /v1/publications/{id}        → current viewer projection (fresh authorisation)
-GET  /v1/search?q=…               → grants applied before matching, snippets, ranking, counts
-WS   /v1/wake                     → opaque wake-ups only (no content)
+POST /ops                      wire operation fields + payload → Receipt
+GET  /feed?cursor=…&limit=…    → { entries: [projection | tombstone], cursor, access_generation }
+GET  /snapshot                 → { projections[], watermark, access_generation }
+GET  /publications/{id}        → current viewer projection (fresh authorisation)
+GET  /search?q=…               → grants applied before matching, snippets, ranking, counts
+WS   /wake                     → opaque wake-ups only (no content)
 ```
+
+The authenticated Tandem principal supplies `SyncOperation.actor`. The server authorises the requested scope against that principal's workspace access and computes the canonical request digest used to bind retries. Receipts contain operation metadata only. See [sync records](../01-contracts.md#43-sync-parallaxcontractssyncpy-extended-by-p6) and [design v5 §8](../design/parallax-design-v5.md#8-team-authorization-sync-and-recovery).
+
+Manual discovery uses search and publication reads. Search applies current field grants before matching, snippets, ranking, and counts. Feed and snapshot requests authorise projections at read time and return the current access generation. Wake-ups prompt an authorised pull.
 
 ---
 
 ## Slices
 
-### S00 · Inspect tandem-core and fix the plan  [ ]
+### S00 · Inspect tandem-core and fix the plan  [x]
 
 - Read the files above. Write findings into this doc: where auth, principals, RLS, events and outbox live; whether to extend existing services or add `apps/parallax-publication`; how tenants map to workspaces; which runtime database roles exist and their privileges.
 - Confirm that the prerequisite MCP tools from earlier designs (`tandem_release_entity` and friends) are not needed for manual discovery; list anything that is.
 - Update the API sketch and slices below if the inspection changes them. Merge as a docs-only PR.
 
+#### Tandem findings and integration decisions
+
+Source inspected on 2026-12-06 from the supplied `tandem-core-main` tree, through migration `20261103140000_auction_events.sql`. The tree has no Git metadata. The role findings describe source and deployment configuration. Live hosted configuration remains to be verified against the role tests in S01 and S09.
+
+| Area | Finding and P6 consequence |
+|---|---|
+| Authentication | `apps/web/lib/session.ts` handles browser cookies. `apps/cli/src/auth-loopback.ts` and `apps/web/app/api/auth/cli/` implement passkey-backed CLI login with a PKCE exchange. `apps/mcp/src/server.ts` authenticates bearer requests via `apps/mcp/src/auth.ts`. Both services use `tandem_authenticate` from `20261103100200_auth.sql`. It checks revocation, expiry and current workspace membership, and intersects token scopes with the current role's scope cap. P6 reuses the CLI exchange and the database verifier. Publication permissions and eligible token kinds follow D9. |
+| Tenant boundaries | `20261103100000_tenancy.sql` defines one tenant per `workspace.id`. `principal` is global and `membership(workspace_id, principal_id)` relates it to workspaces. Repos have a workspace and a workspace-unique name. `apps/web/lib/db.ts` sets `tandem.workspace_id` and `tandem.principal_id` for the transaction. P6 takes both values from authenticated identity. `20261103100300_entity_lease.sql` scopes lease reads by workspace, and its functions verify the repo and holder against that workspace. Its separate foreign keys do not establish those relationships on their own. P6 uses composite workspace-qualified keys for tenant-owned relationships. |
+| Event store and outbox | `20261103100100_event_store.sql` writes a partitioned, append-only `event` log, with a locked `event_stream` head per workspace and stream. The event log doubles as the outbox. `services/events-gw/src/outbox-consumer.ts` polls `tandem_events_since` using `(tx, seq)` below snapshot `xmin` and persists it in `event_cursor`. Its legacy fallback uses `seq` alone. `services/events-gw/src/gateway.ts` sends event envelopes and scopes principal subscriptions by workspace. P6 uses the separate workspace-locked feed proposed in D11 and adds an opaque wake-up path with fresh delivery authorisation. |
+| HTTP and MCP placement | Extend `apps/web` for HTTP. Its existing ingress, CLI login and transaction wrapper cover the publication request path. Keep socket delivery in `services/events-gw`. For MCP projection reads, use a thin adapter in `apps/mcp` that forwards authenticated caller credentials to the same HTTP read policy. This keeps field filtering in one place and avoids giving MCP a direct read grant on publication tables. |
+
+The local role definitions are in `db/dev-init/10-roles.sh` and `docker-compose.yml`. `db/README.md` and the Fly staging manifests describe the Neon setup. The configured login roles below have no `SUPERUSER` or `BYPASSRLS` grant. PostgreSQL separates role attributes, table ownership, and RLS policies. [PostgreSQL 16 row security](https://www.postgresql.org/docs/16/ddl-rowsecurity.html)
+
+| Login | Group | Existing access and P6 use |
+|---|---|---|
+| `tandem_web`, `tandem_mcp`, `tandem_git` | `tandem_app` | Workspace-scoped RLS and granted routine calls. Grant publication database access narrowly to the web request role. MCP uses the projection adapter. Git needs no publication access. |
+| `tandem_orch` | `tandem_worker` | Merge jobs via definer routines and role-specific cross-workspace policies for upstream sync (`20261103120000_merge_queue.sql`, `20261103130000_upstream_sync.sql`). Use narrowly scoped publication worker routines and verify tenant and deletion generation before writes. |
+| `tandem_events` | `tandem_relay` | Cross-workspace event reads and cursor updates by policy and grant. Migration ownership stays with the migration account. The relay receives opaque publication signals and needs no publication content access. |
+| Migration account (`tandem` in Compose) | Separate owner | `scripts/dbmate.sh` applies migrations. Table owners typically bypass RLS. S01 must establish and test an audited publication maintenance path separate from runtime access. |
+
+**Manual discovery prerequisites.** The current MCP registry has `tandem_ping`, `tandem_get_design_tokens`, `tandem_get_component`, and `tandem_claim_entity`. `tandem_release_entity` and `tandem_renew_lease` exist as database routines. Manual discovery requires a valid Tandem CLI session for the selected workspace and publication read permission. It requires no existing MCP tool, including `tandem_ping` or any lease tool.
+
 ### S01 · Server schema and roles  [ ]
 
 - Tables: `publication`, `publication_revision` (approved field projection per audience), `audience_grant`, `moderation`, `conflict_set` / `conflict_member`, `deletion_generation`, `operation_receipt`, `feed`, `advisory_claim`.
-- Tenant-scoped foreign keys; identity derived on the server, never taken from the client body.
+- Use tenant-scoped foreign keys, including `(workspace_id, repo_id)` for repository references. Validate active actor membership in the server request transaction and preserve historical actor IDs when membership is removed.
 - Runtime roles (request, MCP, worker) do not own protected tables and have no superuser or `BYPASSRLS`. Privileged maintenance roles are separate and audited (v5 §8).
-- **Tests:** run with the real runtime roles, not mocks.
+- **Tests:** extend `db/tests/` and `scripts/test-db.sh` to exercise the real request, MCP, and worker login grants and policies. Check effective role memberships, protected-table ownership, and tenant isolation across two workspaces.
 
 ### S02 · Viewer-specific projections  [ ]
 
@@ -94,6 +122,7 @@ WS   /v1/wake                     → opaque wake-ups only (no content)
 ### S06 · Live wake-ups and advisory claims  [ ]
 
 - WebSocket wake-ups are opaque, scoped to authorised subscriptions, and only trigger a pull. Delayed entries are reauthorised at delivery.
+- Add the dedicated upgrade path in the event gateway. Keep publication fields out of Tandem's general event envelopes and Redis fan-out. Recheck current workspace membership and publication read permission before sending each wake-up.
 - Advisory claims: session/task, repository scope, claim generation, server expiry. Expiry removes presence only, never history or edit rights.
 - Measure visibility latency: at least 95% of online claim updates visible within 5 seconds under the declared workload (v5 Stage C).
 
@@ -113,7 +142,7 @@ WS   /v1/wake                     → opaque wake-ups only (no content)
 
 ### S09 · Two-client CI and access matrix  [ ]
 
-- `docker-compose.parallax.yml`: Postgres + the publication service + two client containers. Loopback only, so the socket blocker stays meaningful for unit tests; acceptance runs in a separate CI job.
+- `docker-compose.parallax.yml`: Tandem Postgres, web and event gateway, plus two client containers. Loopback only, so the socket blocker stays meaningful for unit tests; acceptance runs in a separate CI job.
 - Access matrix tests over request, MCP, search, export, live-event and worker paths with real role privileges: `C · Production roles and tenant boundaries`.
 
 ### S10 · Run M3  [ ]
