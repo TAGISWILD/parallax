@@ -7,23 +7,25 @@ from pathlib import Path
 
 import pytest
 
-from parallax.contracts import ids
+from parallax.contracts import CONTRACT_VERSION, ids
 from parallax.store.errors import IncompatibleStoreError
 from parallax.store.migrate import MIGRATIONS, migrate, split_statements
 from parallax.store.sqlite import SqliteLedgerStore
 
 
-def test_real_pr21_v6_store_keeps_notes_and_gains_understanding(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [6, 9])
+def test_main_store_keeps_notes_and_gains_sync(tmp_path: Path, version: int) -> None:
     root = tmp_path / "store"
     root.mkdir(mode=0o700)
     conn = sqlite3.connect(root / "ledger.db", isolation_level=None)
     conn.execute("PRAGMA foreign_keys=ON")
-    migrate(conn, root / "m.lock", migrations=MIGRATIONS[:5])
-    fixture = Path(__file__).parents[2] / "fixtures/migrations/006_working_notes_pr21.sql"
+    original = migrate(conn, root / "m.lock", migrations=MIGRATIONS[: 5 if version == 6 else 9])
     conn.execute("BEGIN EXCLUSIVE")
-    for statement in split_statements(fixture.read_text()):
-        conn.execute(statement)
-    conn.execute("UPDATE schema_meta SET value='6' WHERE key='contract_version'")
+    if version == 6:
+        fixture = Path(__file__).parents[2] / "fixtures/migrations/006_working_notes_pr21.sql"
+        for statement in split_statements(fixture.read_text()):
+            conn.execute(statement)
+        conn.execute("UPDATE schema_meta SET value='6' WHERE key='contract_version'")
     repo, task, note = ids.new_id(), ids.new_id(), ids.new_id()
     conn.execute(
         "INSERT INTO repo_registration VALUES (?,?,?,'fixture',NULL,'now')",
@@ -40,6 +42,8 @@ def test_real_pr21_v6_store_keeps_notes_and_gains_understanding(tmp_path: Path) 
     conn.execute("COMMIT")
     conn.close()
     with SqliteLedgerStore(root) as ledger:
+        assert ledger.contract_version == CONTRACT_VERSION
+        assert ledger.store_id == original.store_id
         assert (
             ledger.conn.execute(
                 "SELECT text FROM working_note WHERE note_id=?", (note,)
@@ -54,6 +58,10 @@ def test_real_pr21_v6_store_keeps_notes_and_gains_understanding(tmp_path: Path) 
             "understanding_revision",
             "transcript_source",
             "transcript_entry",
+            "sync_state",
+            "projection_cache",
+            "outbox",
+            "sync_intent",
         } <= tables
         assert not ledger.conn.execute("PRAGMA foreign_key_check").fetchall()
 

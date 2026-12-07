@@ -276,6 +276,65 @@ def test_later_migrations_apply_in_order(tmp_path: Path) -> None:
     conn.close()
 
 
+@pytest.mark.parametrize("version", [5, 6, 7])
+def test_original_p6_store_upgrades_without_replaying_sync_sql(
+    tmp_path: Path, version: int
+) -> None:
+    lock = tmp_path / MIGRATION_LOCK_FILENAME
+    conn = connect(tmp_path / DB_FILENAME)
+    old_sync_files = {
+        "005_sync.sql": "010_sync.sql",
+        "006_projection_cache_expiry.sql": "011_projection_cache_expiry.sql",
+        "007_sync_intents.sql": "012_sync_intents.sql",
+    }
+    old_plan = MIGRATIONS[:4] + tuple(
+        Migration(number, name) for number, name in enumerate(old_sync_files, start=5)
+    )
+    original = migrate(
+        conn,
+        lock,
+        migrations=old_plan[:version],
+        loader=lambda name: load_schema(old_sync_files.get(name, name)),
+    )
+    conn.execute(
+        "INSERT INTO sync_state(scope,cursor,snapshot_watermark,access_generation) "
+        "VALUES ('scope','cursor','watermark','generation')"
+    )
+    if version >= 6:
+        conn.execute("UPDATE sync_state SET validated_at='validated'")
+    conn.execute("INSERT INTO projection_cache VALUES ('scope','pub','rev','{}')")
+    conn.execute("INSERT INTO outbox VALUES ('scope','op','expiry','{}')")
+    if version == 7:
+        conn.execute(
+            "INSERT INTO sync_intent VALUES ('scope','op','repo','pub','submit','rev','pending',NULL,NULL)"
+        )
+    conn.close()
+
+    with SqliteLedgerStore(tmp_path) as store:
+        assert store.contract_version == CONTRACT_VERSION
+        assert store.store_id == original.store_id
+        assert store.conn.execute("SELECT * FROM sync_state").fetchall() == [
+            ("scope", "cursor", "watermark", "generation", "validated" if version >= 6 else "")
+        ]
+        assert store.conn.execute("SELECT * FROM projection_cache").fetchall() == [
+            ("scope", "pub", "rev", "{}")
+        ]
+        assert store.conn.execute("SELECT * FROM outbox").fetchall() == [
+            ("scope", "op", "expiry", "{}")
+        ]
+        assert store.conn.execute("SELECT operation_id,state FROM sync_intent").fetchall() == (
+            [("op", "pending")] if version == 7 else []
+        )
+        assert {
+            "distill_card_origin",
+            "working_note",
+            "understanding_revision",
+            "transcript_source",
+        } <= tables(store.conn)
+        assert not store.conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert migrate(store.conn, lock).from_version == CONTRACT_VERSION
+
+
 def test_failed_migration_rolls_back_completely(tmp_path: Path) -> None:
     conn = connect(tmp_path / DB_FILENAME)
     migrate(conn, tmp_path / "lock")

@@ -14,6 +14,9 @@ SCHEMA_FILES: tuple[str, ...] = (
     "007_understanding.sql",
     "008_transcripts.sql",
     "009_transcript_integrity.sql",
+    "010_sync.sql",
+    "011_projection_cache_expiry.sql",
+    "012_sync_intents.sql",
 )
 
 

@@ -23,6 +23,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from parallax.contracts import CONTRACT_VERSION
 from parallax.contracts.schema import load_schema
 from parallax.contracts.understanding import WITHHELD_MARK
 from parallax.store.limits import DB_FILENAME
@@ -307,7 +308,7 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
         try:
             for statement in split_statements(load_schema("006_working_notes.sql")):
                 target.execute(statement)
-            with closing(reference(9, legacy=False)) as canonical:
+            with closing(reference(CONTRACT_VERSION, legacy=False)) as canonical:
                 _rebuild_understanding(target, canonical)
                 if version == 7:
                     target.execute("ALTER TABLE transcript_source RENAME TO old_transcript_source")
@@ -324,7 +325,13 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
                     for name in ("008_transcripts.sql", "009_transcript_integrity.sql"):
                         for statement in split_statements(load_schema(name)):
                             target.execute(statement)
-                target.execute("UPDATE schema_meta SET value='9' WHERE key='contract_version'")
+                for migration in MIGRATIONS[9:]:
+                    for statement in split_statements(load_schema(migration.name)):
+                        target.execute(statement)
+                target.execute(
+                    "UPDATE schema_meta SET value=? WHERE key='contract_version'",
+                    (str(CONTRACT_VERSION),),
+                )
                 if schema(target) != schema(canonical):
                     raise ValueError("converted schema does not match current contract")
             if target.execute("PRAGMA foreign_key_check").fetchone():
@@ -334,7 +341,7 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
                     continue
                 if _table_hash(target, table, original_columns[table]) != prior:
                     raise ValueError("original rows were not preserved")
-            metadata["contract_version"] = "9"
+            metadata["contract_version"] = str(CONTRACT_VERSION)
             if dict(target.execute("SELECT key,value FROM schema_meta")) != metadata:
                 raise ValueError("store metadata changed unexpectedly")
             sanitised = _sanitise_tools(target) if version == 7 else 0
@@ -366,7 +373,7 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
         target = None
         report = {
             "from_version": version,
-            "to_version": 9,
+            "to_version": CONTRACT_VERSION,
             "store_id": store_id,
             "counts": {t: n for t, (n, d) in before.items()},
             "source_unchanged": True,
@@ -378,7 +385,8 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
         manifest = staging / "conversion.json"
         manifest.write_text(json.dumps(report, sort_keys=True, indent=2))
         manifest.chmod(0o600)
-        with (staging / DB_FILENAME).open("rb") as database_stream:
+        # Windows requires write access to flush a file handle.
+        with (staging / DB_FILENAME).open("r+b") as database_stream:
             os.fsync(database_stream.fileno())
         # Last check immediately before publication. This is detection, not a
         # writer fence: clients must remain stopped through the separate cutover.
@@ -387,7 +395,7 @@ def convert(source: Path, destination: Path) -> dict[str, Any]:
             or _auxiliary(source) != auxiliary
         ):
             raise ValueError("source changed before publication; stop clients and retry")
-        with manifest.open("rb") as manifest_stream:
+        with manifest.open("r+b") as manifest_stream:
             os.fsync(manifest_stream.fileno())
         marker.unlink()
         # Publication is all-or-nothing; handled failures remove our temporary

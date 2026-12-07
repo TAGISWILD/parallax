@@ -1,0 +1,567 @@
+diff --git a/apps/web/lib/cli-params.ts b/apps/web/lib/cli-params.ts
+index 951d7e1..af29541 100644
+--- a/apps/web/lib/cli-params.ts
++++ b/apps/web/lib/cli-params.ts
+@@ -1,7 +1,10 @@
+ // Shared by the /cli/auth page (from its query string) and the authorize
+ // endpoint (from the POST body), so both reject the same inputs.
+
+-export const CLI_SCOPES = ["git:read", "git:write", "mcp:lease", "events:read", "tokens:delegate"] as const;
++export const CLI_SCOPES = [
++  "git:read", "git:write", "mcp:lease", "events:read", "tokens:delegate",
++  "parallax:read", "parallax:publish", "parallax:review",
++] as const;
+ const DEFAULT_SCOPES = ["git:read", "git:write", "mcp:lease", "events:read"];
+
+ export interface CliParams {
+@@ -49,4 +52,7 @@ export const SCOPE_LABELS: Record<string, string> = {
+   "mcp:lease": "Claim and release entity leases",
+   "events:read": "Read the workspace event stream",
+   "tokens:delegate": "Create tokens for your agents",
++  "parallax:read": "Discover published Parallax revisions",
++  "parallax:publish": "Submit and manage your Parallax publications",
++  "parallax:review": "Review and moderate Parallax publications",
+ };
+diff --git a/db/README.md b/db/README.md
+index 1cfba1c..3d94297 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -59,6 +59,29 @@ SELECT * FROM tandem_bootstrap_workspace('tandem', 'Tandem');
+
+ Then open `/register?invite=<invite_code>` and create a passkey.
+
++## Parallax publication roles
++
++The publication migration creates `parallax_request`, `parallax_worker`, and
++`parallax_maintenance` as NOLOGIN roles with routine grants only. The migration
++owner holds the Parallax tables. Each table has RLS enabled and publication
++runtime roles receive no direct table grants.
++
++Compose binds the first two roles to the existing web and orchestrator logins
++when the migration runs. If hosted logins were created after migration, run
++these grants once using the provisioning role:
++
++```sql
++GRANT parallax_request TO tandem_web;
++GRANT parallax_worker TO tandem_orch;
++```
++
++MCP and the event relay need no Parallax database grants. For maintenance,
++grant `parallax_maintenance` to separately provisioned named operator logins.
++The hold routine records the database login, workspace, reason and timestamp
++in the same transaction as suspending service. Keep migration owner credentials
++out of all application connections.
++
++
+ ## Reading the outbox
+
+ `seq` is assigned before commit, so under concurrency a lower `seq` can commit after a higher one. A `WHERE seq > $last` cursor would skip it permanently. Cursor on `(tx, seq)` instead, using `tandem_events_since(last_tx, last_seq, limit)`. It returns only events below the current snapshot's xmin, a prefix that can no longer change. Within one stream, order by `stream_version`.
+diff --git b/db/migrations/20261206100000_parallax_publication.sql b/db/migrations/20261206100000_parallax_publication.sql
+new file mode 100644
+index 0000000..ebe7f43
+--- /dev/null
++++ b/db/migrations/20261206100000_parallax_publication.sql
+@@ -0,0 +1,305 @@
++-- migrate:up
++
++CREATE SCHEMA parallax;
++REVOKE ALL ON SCHEMA parallax FROM PUBLIC;
++
++CREATE ROLE parallax_request NOLOGIN NOSUPERUSER NOBYPASSRLS;
++CREATE ROLE parallax_worker NOLOGIN NOSUPERUSER NOBYPASSRLS;
++CREATE ROLE parallax_maintenance NOLOGIN NOSUPERUSER NOBYPASSRLS;
++GRANT USAGE ON SCHEMA parallax TO parallax_request, parallax_worker, parallax_maintenance;
++
++-- Compose provisions logins before dbmate. For a fresh hosted database, see db/README.md.
++DO $$
++BEGIN
++  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tandem_web') THEN
++    GRANT parallax_request TO tandem_web;
++  END IF;
++  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tandem_orch') THEN
++    GRANT parallax_worker TO tandem_orch;
++  END IF;
++END
++$$;
++
++INSERT INTO public.role_scope (role, scope) VALUES
++  ('owner', 'parallax:read'), ('admin', 'parallax:read'),
++  ('maintainer', 'parallax:read'), ('viewer', 'parallax:read'),
++  ('owner', 'parallax:publish'), ('admin', 'parallax:publish'), ('maintainer', 'parallax:publish'),
++  ('owner', 'parallax:review'), ('admin', 'parallax:review');
++
++ALTER TABLE public.repo ADD CONSTRAINT repo_workspace_id_unique UNIQUE (workspace_id, id);
++
++CREATE TABLE parallax.workspace_state (
++  workspace_id uuid PRIMARY KEY REFERENCES public.workspace(id),
++  feed_head bigint NOT NULL DEFAULT 0 CHECK (feed_head >= 0),
++  access_generation bigint NOT NULL DEFAULT 0 CHECK (access_generation >= 0),
++  recovery_epoch uuid NOT NULL DEFAULT gen_random_uuid(),
++  serving_suspended boolean NOT NULL DEFAULT false
++);
++
++-- Preserve this identity and generation after deletion. The row contains no source content.
++CREATE TABLE parallax.source_lineage (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  source_id uuid NOT NULL,
++  repo_id uuid NOT NULL,
++  owner_id uuid NOT NULL REFERENCES public.principal(id),
++  generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
++  deleted_at timestamptz,
++  PRIMARY KEY (workspace_id, source_id),
++  UNIQUE (workspace_id, repo_id, source_id),
++  FOREIGN KEY (workspace_id, repo_id) REFERENCES public.repo (workspace_id, id)
++);
++
++CREATE TABLE parallax.publication (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  publication_id uuid NOT NULL DEFAULT gen_random_uuid(),
++  repo_id uuid NOT NULL,
++  source_id uuid NOT NULL,
++  publisher_id uuid NOT NULL REFERENCES public.principal(id),
++  version bigint NOT NULL DEFAULT 0 CHECK (version >= 0),
++  deleted_at timestamptz,
++  created_at timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (workspace_id, publication_id),
++  UNIQUE (workspace_id, repo_id, publication_id),
++  FOREIGN KEY (workspace_id, repo_id, source_id)
++    REFERENCES parallax.source_lineage (workspace_id, repo_id, source_id)
++);
++
++CREATE TABLE parallax.publication_revision (
++  workspace_id uuid NOT NULL,
++  publication_id uuid NOT NULL,
++  revision_id uuid NOT NULL DEFAULT gen_random_uuid(),
++  submitted_by uuid NOT NULL REFERENCES public.principal(id),
++  audience text NOT NULL CHECK (audience = 'team'),
++  projection jsonb CHECK (jsonb_typeof(projection) = 'object'),
++  withdrawn_at timestamptz,
++  created_at timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (workspace_id, publication_id, revision_id),
++  UNIQUE (workspace_id, publication_id, revision_id, submitted_by),
++  UNIQUE (workspace_id, publication_id, revision_id, audience),
++  FOREIGN KEY (workspace_id, publication_id)
++    REFERENCES parallax.publication (workspace_id, publication_id)
++);
++
++CREATE TABLE parallax.audience_grant (
++  workspace_id uuid NOT NULL,
++  publication_id uuid NOT NULL,
++  revision_id uuid NOT NULL,
++  audience text NOT NULL,
++  field_name text NOT NULL CHECK (btrim(field_name) <> ''),
++  -- NULL grants the field to the team. A principal grant still requires live workspace membership.
++  grantee_id uuid REFERENCES public.principal(id),
++  revoked_at timestamptz,
++  UNIQUE NULLS NOT DISTINCT (workspace_id, publication_id, revision_id, field_name, grantee_id),
++  FOREIGN KEY (workspace_id, publication_id, revision_id, audience)
++    REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id, audience)
++);
++
++CREATE TABLE parallax.moderation (
++  workspace_id uuid NOT NULL,
++  publication_id uuid NOT NULL,
++  revision_id uuid NOT NULL,
++  moderation_id uuid NOT NULL DEFAULT gen_random_uuid(),
++  submitted_by uuid NOT NULL,
++  reviewer_id uuid NOT NULL REFERENCES public.principal(id),
++  decision text NOT NULL CHECK (decision IN ('approve', 'reject', 'quarantine')),
++  recorded_at timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (workspace_id, publication_id, revision_id, moderation_id),
++  CHECK (reviewer_id <> submitted_by),
++  FOREIGN KEY (workspace_id, publication_id, revision_id, submitted_by)
++    REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id, submitted_by)
++);
++
++CREATE TABLE parallax.conflict_set (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  repo_id uuid NOT NULL,
++  conflict_id uuid NOT NULL DEFAULT gen_random_uuid(),
++  resolved_at timestamptz,
++  PRIMARY KEY (workspace_id, repo_id, conflict_id),
++  FOREIGN KEY (workspace_id, repo_id) REFERENCES public.repo (workspace_id, id)
++);
++
++CREATE TABLE parallax.conflict_member (
++  workspace_id uuid NOT NULL,
++  repo_id uuid NOT NULL,
++  conflict_id uuid NOT NULL,
++  publication_id uuid NOT NULL,
++  revision_id uuid NOT NULL,
++  PRIMARY KEY (workspace_id, repo_id, conflict_id, publication_id, revision_id),
++  FOREIGN KEY (workspace_id, repo_id, conflict_id)
++    REFERENCES parallax.conflict_set (workspace_id, repo_id, conflict_id),
++  FOREIGN KEY (workspace_id, repo_id, publication_id)
++    REFERENCES parallax.publication (workspace_id, repo_id, publication_id),
++  FOREIGN KEY (workspace_id, publication_id, revision_id)
++    REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id)
++);
++
++CREATE TABLE parallax.deletion_generation (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  deletion_id uuid NOT NULL DEFAULT gen_random_uuid(),
++  generation bigint NOT NULL CHECK (generation > 0),
++  actor_id uuid NOT NULL REFERENCES public.principal(id),
++  source_id uuid,
++  publication_id uuid,
++  revision_id uuid,
++  recorded_at timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (workspace_id, deletion_id),
++  UNIQUE NULLS NOT DISTINCT (workspace_id, source_id, publication_id, revision_id, generation),
++  CHECK (
++    (source_id IS NOT NULL AND publication_id IS NULL AND revision_id IS NULL)
++    OR (source_id IS NULL AND publication_id IS NOT NULL)
++  ),
++  FOREIGN KEY (workspace_id, source_id) REFERENCES parallax.source_lineage (workspace_id, source_id),
++  FOREIGN KEY (workspace_id, publication_id) REFERENCES parallax.publication (workspace_id, publication_id),
++  FOREIGN KEY (workspace_id, publication_id, revision_id)
++    REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id)
++);
++
++CREATE TABLE parallax.operation_receipt (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  operation_id uuid NOT NULL,
++  actor_id uuid NOT NULL REFERENCES public.principal(id),
++  repo_id uuid NOT NULL,
++  action text NOT NULL CHECK (btrim(action) <> ''),
++  request_digest bytea NOT NULL CHECK (octet_length(request_digest) = 32),
++  protocol_version integer NOT NULL CHECK (protocol_version > 0),
++  result text NOT NULL CHECK (result IN ('applied', 'conflict', 'rejected', 'expired')),
++  object_version bigint CHECK (object_version >= 0),
++  recorded_at timestamptz NOT NULL DEFAULT now(),
++  expires_at timestamptz NOT NULL,
++  CHECK (expires_at > recorded_at),
++  PRIMARY KEY (workspace_id, operation_id),
++  FOREIGN KEY (workspace_id, repo_id) REFERENCES public.repo (workspace_id, id)
++);
++
++-- Access-generation changes can have a feed position without a publication or receipt.
++CREATE TABLE parallax.feed (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  seq bigint NOT NULL CHECK (seq > 0),
++  kind text NOT NULL CHECK (kind IN ('publication', 'tombstone', 'access_changed')),
++  operation_id uuid,
++  publication_id uuid,
++  revision_id uuid,
++  recorded_at timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (workspace_id, seq),
++  CHECK ((kind = 'access_changed') = (publication_id IS NULL)),
++  CHECK (publication_id IS NOT NULL OR revision_id IS NULL),
++  -- The feed window is longer than the receipt window.
++  FOREIGN KEY (workspace_id, operation_id) REFERENCES parallax.operation_receipt (workspace_id, operation_id)
++    ON DELETE SET NULL (operation_id),
++  FOREIGN KEY (workspace_id, publication_id) REFERENCES parallax.publication (workspace_id, publication_id),
++  FOREIGN KEY (workspace_id, publication_id, revision_id)
++    REFERENCES parallax.publication_revision (workspace_id, publication_id, revision_id)
++);
++
++CREATE TABLE parallax.advisory_claim (
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  repo_id uuid NOT NULL,
++  session_id uuid NOT NULL,
++  task_id uuid NOT NULL,
++  holder_id uuid NOT NULL REFERENCES public.principal(id),
++  generation bigint NOT NULL CHECK (generation > 0),
++  expires_at timestamptz NOT NULL,
++  PRIMARY KEY (workspace_id, repo_id, session_id, task_id),
++  FOREIGN KEY (workspace_id, repo_id) REFERENCES public.repo (workspace_id, id)
++);
++
++CREATE TABLE parallax.maintenance_audit (
++  audit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  workspace_id uuid NOT NULL REFERENCES parallax.workspace_state(workspace_id),
++  operator_login name NOT NULL,
++  reason text NOT NULL CHECK (reason IN ('restore', 'security_hold')),
++  recorded_at timestamptz NOT NULL DEFAULT now()
++);
++
++-- S01 ships no base-table runtime grants. Subsequent slices expose scoped operations and projections.
++ALTER TABLE parallax.workspace_state ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.source_lineage ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.publication ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.publication_revision ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.audience_grant ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.moderation ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.conflict_set ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.conflict_member ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.deletion_generation ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.operation_receipt ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.feed ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.advisory_claim ENABLE ROW LEVEL SECURITY;
++ALTER TABLE parallax.maintenance_audit ENABLE ROW LEVEL SECURITY;
++REVOKE ALL ON ALL TABLES IN SCHEMA parallax FROM PUBLIC;
++
++-- Hash the bearer secret in the trusted server. No client-provided actor or workspace
++-- appears in this interface. Call it in the transaction that uses the identity.
++CREATE FUNCTION parallax.authenticate_request(p_token_hash bytea)
++  RETURNS TABLE (workspace_id uuid, principal_id uuid, scopes text[])
++  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++    SELECT auth.workspace_id, auth.principal_id, granted.scopes
++    FROM public.tandem_authenticate(p_token_hash) AS auth
++    JOIN public.principal AS principal ON principal.id = auth.principal_id
++    LEFT JOIN parallax.workspace_state AS state ON state.workspace_id = auth.workspace_id
++    CROSS JOIN LATERAL (
++      SELECT ARRAY(
++        SELECT scope FROM unnest(auth.scopes) AS requested(scope)
++        WHERE scope IN ('parallax:read', 'parallax:publish', 'parallax:review')
++      ) AS scopes
++    ) AS granted
++    WHERE auth.kind = 'cli_session'
++      AND principal.kind = 'human'
++      AND cardinality(granted.scopes) > 0
++      AND state.serving_suspended IS DISTINCT FROM true
++  $$;
++
++-- Hold both rows until the caller commits its output. A concurrent deletion or
++-- suspension must take an incompatible row lock on the row it updates.
++CREATE FUNCTION parallax.lock_current_source(p_workspace uuid, p_source uuid, p_generation bigint)
++  RETURNS boolean
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    -- The feed head comes first in the lock order for all publication writes.
++    PERFORM 1 FROM parallax.workspace_state
++    WHERE workspace_id = p_workspace AND NOT serving_suspended
++    FOR UPDATE;
++    IF NOT FOUND THEN
++      RETURN false;
++    END IF;
++
++    PERFORM 1 FROM parallax.source_lineage
++    WHERE workspace_id = p_workspace AND source_id = p_source
++      AND generation = p_generation AND deleted_at IS NULL
++    FOR SHARE;
++    RETURN FOUND;
++  END
++  $$;
++
++CREATE FUNCTION parallax.suspend_workspace(p_workspace uuid, p_reason text)
++  RETURNS void
++  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
++  AS $$
++  BEGIN
++    UPDATE parallax.workspace_state
++    SET serving_suspended = true, access_generation = access_generation + 1,
++        recovery_epoch = gen_random_uuid()
++    WHERE workspace_id = p_workspace;
++    IF NOT FOUND THEN
++      RAISE EXCEPTION 'unknown Parallax workspace' USING ERRCODE = '22023';
++    END IF;
++
++    INSERT INTO parallax.maintenance_audit (workspace_id, operator_login, reason)
++    VALUES (p_workspace, session_user, p_reason);
++  END
++  $$;
++
++REVOKE ALL ON FUNCTION parallax.authenticate_request(bytea) FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.lock_current_source(uuid, uuid, bigint) FROM PUBLIC;
++REVOKE ALL ON FUNCTION parallax.suspend_workspace(uuid, text) FROM PUBLIC;
++GRANT EXECUTE ON FUNCTION parallax.authenticate_request(bytea) TO parallax_request;
++GRANT EXECUTE ON FUNCTION parallax.lock_current_source(uuid, uuid, bigint) TO parallax_worker;
++GRANT EXECUTE ON FUNCTION parallax.suspend_workspace(uuid, text) TO parallax_maintenance;
++
++-- migrate:down
++DROP SCHEMA parallax CASCADE;
++ALTER TABLE public.repo DROP CONSTRAINT repo_workspace_id_unique;
++DELETE FROM public.role_scope
++WHERE scope IN ('parallax:read', 'parallax:publish', 'parallax:review');
++DROP ROLE parallax_request, parallax_worker, parallax_maintenance;
+diff --git b/db/tests/parallax_publication.sql b/db/tests/parallax_publication.sql
+new file mode 100644
+index 0000000..85db53e
+--- /dev/null
++++ b/db/tests/parallax_publication.sql
+@@ -0,0 +1,166 @@
++-- Real service roles are provisioned by db/dev-init. Fixtures roll back.
++\set ON_ERROR_STOP 1
++BEGIN;
++
++CREATE FUNCTION pg_temp.check_parallax(passed boolean, label text) RETURNS void LANGUAGE plpgsql AS $body$
++BEGIN
++  IF passed IS NOT TRUE THEN
++    RAISE EXCEPTION 'FAILED: %', label;
++  END IF;
++  RAISE NOTICE 'ok  %', label;
++END
++$body$;
++
++CREATE FUNCTION pg_temp.parallax_expect_error(query text, want_state text)
++  RETURNS void LANGUAGE plpgsql AS $body$
++BEGIN
++  EXECUTE query;
++  RAISE EXCEPTION 'expected SQLSTATE %', want_state;
++EXCEPTION WHEN OTHERS THEN
++  IF SQLSTATE <> want_state THEN RAISE; END IF;
++END
++$body$;
++
++SELECT pg_temp.check_parallax(
++  (SELECT count(*) = 4 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)
++   FROM pg_roles WHERE rolname IN ('tandem_web', 'tandem_mcp', 'tandem_orch', 'tandem_events')),
++  'service logins cannot bypass RLS');
++SELECT pg_temp.check_parallax(
++  (SELECT count(*) = 13 AND bool_and(c.relrowsecurity
++    AND NOT pg_has_role('tandem_web', c.relowner, 'MEMBER')
++    AND NOT pg_has_role('tandem_mcp', c.relowner, 'MEMBER')
++    AND NOT pg_has_role('tandem_orch', c.relowner, 'MEMBER')
++    AND NOT pg_has_role('tandem_events', c.relowner, 'MEMBER'))
++   FROM pg_class c WHERE c.relnamespace = 'parallax'::regnamespace AND c.relkind = 'r'),
++  'protected tables have RLS and separate ownership');
++SELECT pg_temp.check_parallax(
++  NOT EXISTS (
++    SELECT 1 FROM pg_roles elevated CROSS JOIN pg_roles runtime
++    WHERE (elevated.rolsuper OR elevated.rolbypassrls OR elevated.rolname = 'parallax_maintenance')
++      AND runtime.rolname IN ('tandem_web', 'tandem_mcp', 'tandem_orch', 'tandem_events')
++      AND pg_has_role(runtime.oid, elevated.oid, 'MEMBER')
++  ), 'runtime logins cannot assume privileged roles');
++SELECT pg_temp.check_parallax(
++  NOT EXISTS (
++    SELECT 1 FROM pg_class c CROSS JOIN pg_roles r
++    WHERE c.relnamespace = 'parallax'::regnamespace AND c.relkind = 'r'
++      AND r.rolname IN ('tandem_web', 'tandem_mcp', 'tandem_orch', 'tandem_events')
++      AND has_table_privilege(r.oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
++  ), 'runtime roles have no base-table grants');
++
++INSERT INTO workspace (slug, name) VALUES ('parallax-a', 'Parallax A') RETURNING id AS ws_a \gset
++INSERT INTO workspace (slug, name) VALUES ('parallax-b', 'Parallax B') RETURNING id AS ws_b \gset
++INSERT INTO repo (workspace_id, name) VALUES (:'ws_a', 'core') RETURNING id AS repo_a \gset
++INSERT INTO repo (workspace_id, name) VALUES (:'ws_b', 'core') RETURNING id AS repo_b \gset
++INSERT INTO principal (kind, display_name) VALUES ('human', 'Author') RETURNING id AS author \gset
++INSERT INTO principal (kind, display_name) VALUES ('human', 'Other') RETURNING id AS other \gset
++INSERT INTO principal (kind, display_name) VALUES ('agent', 'Agent') RETURNING id AS agent \gset
++INSERT INTO membership (workspace_id, principal_id, role) VALUES
++  (:'ws_a', :'author', 'owner'), (:'ws_b', :'other', 'viewer'), (:'ws_a', :'agent', 'agent');
++INSERT INTO api_token (workspace_id, principal_id, kind, hash, scopes, expires_at) VALUES
++  (:'ws_a', :'author', 'cli_session', sha256('p6-s01-author-token'), '{parallax:read,parallax:publish,parallax:review}', now() + interval '1 hour'),
++  (:'ws_b', :'other', 'cli_session', sha256('p6-s01-viewer-token'), '{parallax:read,parallax:review}', now() + interval '1 hour'),
++  (:'ws_a', :'author', 'web_session', sha256('p6-s01-browser-token'), '{parallax:read}', now() + interval '1 hour'),
++  (:'ws_a', :'agent', 'agent', sha256('p6-s01-agent-token'), '{parallax:read}', now() + interval '1 hour'),
++  (:'ws_a', :'author', 'cli_session', sha256('p6-s01-expired-token'), '{parallax:read}', now() - interval '1 hour');
++INSERT INTO parallax.workspace_state (workspace_id) VALUES (:'ws_a'), (:'ws_b');
++INSERT INTO parallax.source_lineage (workspace_id, repo_id, source_id, owner_id)
++VALUES (:'ws_a', :'repo_a', gen_random_uuid(), :'author') RETURNING source_id AS source_a \gset
++INSERT INTO parallax.source_lineage (workspace_id, repo_id, source_id, owner_id)
++VALUES (:'ws_b', :'repo_b', gen_random_uuid(), :'other') RETURNING source_id AS source_b \gset
++INSERT INTO parallax.publication (workspace_id, repo_id, source_id, publisher_id)
++VALUES (:'ws_a', :'repo_a', :'source_a', :'author') RETURNING publication_id AS pub_a \gset
++INSERT INTO parallax.publication_revision (workspace_id, publication_id, submitted_by, audience, projection)
++VALUES (:'ws_a', :'pub_a', :'author', 'team', '{"conclusion":"fixture"}') RETURNING revision_id AS rev_a \gset
++INSERT INTO parallax.conflict_set (workspace_id, repo_id)
++VALUES (:'ws_b', :'repo_b') RETURNING conflict_id AS conflict_b \gset
++
++SELECT pg_temp.parallax_expect_error(format(
++  'INSERT INTO parallax.source_lineage (workspace_id, repo_id, source_id, owner_id) VALUES (%L, %L, gen_random_uuid(), %L)',
++  :'ws_a', :'repo_b', :'author'), '23503');
++SELECT pg_temp.parallax_expect_error(format(
++  'INSERT INTO parallax.publication (workspace_id, repo_id, source_id, publisher_id) VALUES (%L, %L, %L, %L)',
++  :'ws_a', :'repo_a', :'source_b', :'author'), '23503');
++SELECT pg_temp.parallax_expect_error(format(
++  'INSERT INTO parallax.audience_grant (workspace_id, publication_id, revision_id, audience, field_name) VALUES (%L, %L, %L, %L, %L)',
++  :'ws_b', :'pub_a', :'rev_a', 'team', 'conclusion'), '23503');
++SELECT pg_temp.parallax_expect_error(format(
++  'INSERT INTO parallax.conflict_member VALUES (%L, %L, %L, %L, %L)',
++  :'ws_b', :'repo_b', :'conflict_b', :'pub_a', :'rev_a'), '23503');
++SELECT pg_temp.parallax_expect_error(format(
++  'INSERT INTO parallax.moderation (workspace_id, publication_id, revision_id, submitted_by, reviewer_id, decision) VALUES (%L, %L, %L, %L, %L, %L)',
++  :'ws_a', :'pub_a', :'rev_a', :'author', :'author', 'approve'), '23514');
++
++SET SESSION AUTHORIZATION tandem_web;
++SELECT set_config('tandem.workspace_id', :'ws_b', true), set_config('tandem.principal_id', :'other', true) \gset
++SELECT pg_temp.check_parallax(
++  (SELECT workspace_id = :'ws_a' AND principal_id = :'author' AND 'parallax:publish' = ANY(scopes)
++   FROM parallax.authenticate_request(sha256('p6-s01-author-token'))),
++  'web identity comes from the token even with a different transaction context');
++SELECT pg_temp.check_parallax(
++  (SELECT workspace_id = :'ws_b' AND principal_id = :'other' AND scopes = '{parallax:read}'
++   FROM parallax.authenticate_request(sha256('p6-s01-viewer-token'))),
++  'live role caps viewer scopes');
++SELECT pg_temp.check_parallax(
++  NOT EXISTS (SELECT FROM parallax.authenticate_request(sha256('p6-s01-browser-token')))
++  AND NOT EXISTS (SELECT FROM parallax.authenticate_request(sha256('p6-s01-agent-token')))
++  AND NOT EXISTS (SELECT FROM parallax.authenticate_request(sha256('p6-s01-expired-token')))
++  AND NOT EXISTS (SELECT FROM parallax.authenticate_request(sha256('p6-s01-invalid-token'))),
++  'non-CLI, expired and unknown tokens fail closed');
++SELECT pg_temp.parallax_expect_error('SELECT projection FROM parallax.publication_revision', '42501');
++SELECT pg_temp.parallax_expect_error('SELECT parallax.suspend_workspace(gen_random_uuid(), ''restore'')', '42501');
++RESET SESSION AUTHORIZATION;
++
++SET SESSION AUTHORIZATION tandem_mcp;
++SELECT pg_temp.parallax_expect_error('SELECT * FROM parallax.authenticate_request(sha256(''author-token''))', '42501');
++SELECT pg_temp.parallax_expect_error('SELECT projection FROM parallax.publication_revision', '42501');
++RESET SESSION AUTHORIZATION;
++
++SET SESSION AUTHORIZATION tandem_orch;
++SELECT pg_temp.check_parallax(parallax.lock_current_source(:'ws_a', :'source_a', 0), 'worker can lock live lineage');
++SELECT pg_temp.check_parallax(
++  NOT parallax.lock_current_source(:'ws_a', :'source_a', 1)
++  AND NOT parallax.lock_current_source(:'ws_a', :'source_b', 0),
++  'worker rejects stale generation and mismatched tenant');
++SELECT pg_temp.parallax_expect_error('SELECT projection FROM parallax.publication_revision', '42501');
++SELECT pg_temp.parallax_expect_error('SELECT parallax.suspend_workspace(gen_random_uuid(), ''restore'')', '42501');
++RESET SESSION AUTHORIZATION;
++
++UPDATE parallax.source_lineage SET generation = 1, deleted_at = now() WHERE workspace_id = :'ws_a';
++SET SESSION AUTHORIZATION tandem_orch;
++SELECT pg_temp.check_parallax(
++  NOT parallax.lock_current_source(:'ws_a', :'source_a', 0)
++  AND NOT parallax.lock_current_source(:'ws_a', :'source_a', 1),
++  'deleted lineage is fenced at both generations');
++RESET SESSION AUTHORIZATION;
++
++DELETE FROM membership WHERE workspace_id = :'ws_a' AND principal_id = :'author';
++SET SESSION AUTHORIZATION tandem_web;
++SELECT pg_temp.check_parallax(NOT EXISTS (
++  SELECT FROM parallax.authenticate_request(sha256('p6-s01-author-token'))), 'membership revocation rejects the token');
++RESET SESSION AUTHORIZATION;
++SELECT pg_temp.check_parallax(
++  (SELECT publisher_id = :'author' FROM parallax.publication WHERE publication_id = :'pub_a'),
++  'historical actor survives membership revocation');
++
++CREATE ROLE parallax_test_operator LOGIN IN ROLE parallax_maintenance;
++SET SESSION AUTHORIZATION parallax_test_operator;
++SELECT parallax.suspend_workspace(:'ws_b', 'restore');
++SELECT pg_temp.parallax_expect_error('SELECT * FROM parallax.maintenance_audit', '42501');
++RESET SESSION AUTHORIZATION;
++SELECT pg_temp.check_parallax(
++  (SELECT serving_suspended AND access_generation = 1 FROM parallax.workspace_state WHERE workspace_id = :'ws_b')
++  AND (SELECT count(*) = 1 FROM parallax.maintenance_audit
++       WHERE workspace_id = :'ws_b' AND operator_login = 'parallax_test_operator' AND reason = 'restore'),
++  'maintenance hold rotates access generation and records the operator');
++
++SET SESSION AUTHORIZATION tandem_web;
++SELECT pg_temp.check_parallax(NOT EXISTS (
++  SELECT FROM parallax.authenticate_request(sha256('p6-s01-viewer-token'))), 'suspended workspace rejects publication requests');
++RESET SESSION AUTHORIZATION;
++SET SESSION AUTHORIZATION tandem_orch;
++SELECT pg_temp.check_parallax(
++  NOT parallax.lock_current_source(:'ws_b', :'source_b', 0), 'suspended workspace also fences workers');
++RESET SESSION AUTHORIZATION;
++ROLLBACK;
++\echo parallax_publication.sql: all assertions passed
+diff --git a/scripts/test-db.sh b/scripts/test-db.sh
+index 0ff4ff8..a3f5f6d 100644
+--- a/scripts/test-db.sh
++++ b/scripts/test-db.sh
+@@ -12,7 +12,12 @@ trap cleanup EXIT
+
+ docker network create "$NET" >/dev/null
+ docker run -d --name "$PG" --network "$NET" -e POSTGRES_USER=owner -e POSTGRES_PASSWORD=owner \
+-  -e POSTGRES_DB=tandem postgres:16-alpine >/dev/null
++  -e POSTGRES_DB=tandem \
++  -e TANDEM_WEB_DB_PASSWORD=test-web -e TANDEM_GIT_DB_PASSWORD=test-git \
++  -e TANDEM_MCP_DB_PASSWORD=test-mcp -e TANDEM_ORCH_DB_PASSWORD=test-orch \
++  -e TANDEM_RELAY_DB_PASSWORD=test-relay \
++  -v "$PWD/db/dev-init:/docker-entrypoint-initdb.d:ro" \
++  postgres:16-alpine >/dev/null
+
+ export DOCKER_NETWORK=$NET DATABASE_URL="postgres://owner:owner@$PG:5432/tandem?sslmode=disable"
+ scripts/dbmate.sh up >/dev/null
+@@ -22,6 +27,6 @@ scripts/dbmate.sh up >/dev/null
+ echo "migrations: up/down/up ok ($n files)"
+
+ # One session, so genesis.sql can reuse phase2.sql's helpers and roles.
+-cat db/tests/phase2.sql db/tests/genesis.sql db/tests/merge_queue.sql db/tests/upstream.sql | docker exec -i "$PG" psql -U owner -d tandem -X -q 2>&1 \
++cat db/tests/phase2.sql db/tests/genesis.sql db/tests/merge_queue.sql db/tests/upstream.sql db/tests/parallax_publication.sql | docker exec -i "$PG" psql -U owner -d tandem -X -q 2>&1 \
+   | sed 's/^psql:<stdin>:[0-9]*: //; s/^NOTICE:  /  /'
+ bash db/tests/lease_race.sh

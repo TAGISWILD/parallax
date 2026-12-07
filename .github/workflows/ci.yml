@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
   schedule:
     - cron: "15 3 * * *"
 
@@ -56,3 +57,45 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - run: python tests/benchmarks/parallax/gate.py M1
         if: steps.scope.outputs.run == 'true'
+
+  parallax-acceptance-s09:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      TANDEM_SOURCE: ${{ github.workspace }}/_tandem
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the pinned Tandem revision
+        env:
+          TANDEM_BASE: ${{ vars.TANDEM_P6_BASE_SHA }}
+        run: |
+          if [[ ! "$TANDEM_BASE" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::Set TANDEM_P6_BASE_SHA to the 40-character Tandem commit before the P6 patches."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: TAGISWILD/tandem-core
+          ref: ${{ vars.TANDEM_P6_BASE_SHA }}
+          token: ${{ secrets.TANDEM_SOURCE_TOKEN || github.token }}
+          path: _tandem
+          persist-credentials: false
+      - name: Apply the Tandem phase patches
+        run: |
+          set -euo pipefail
+          for slice in 01 02 03 04 05 06 07; do
+            patch=("$PWD"/"build docs"/patches/P6-S"${slice}"-*.patch)
+            test "${#patch[@]}" -eq 1
+            git -C "$TANDEM_SOURCE" apply --check "${patch[0]}"
+            git -C "$TANDEM_SOURCE" apply "${patch[0]}"
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e ".[dev]"
+      - run: bash scripts/parallax-s09.sh

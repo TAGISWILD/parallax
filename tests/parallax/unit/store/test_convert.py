@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from parallax.contracts import ids
+from parallax.contracts import CONTRACT_VERSION, ids
 from parallax.contracts.understanding import WITHHELD_MARK
 from parallax.installer import load_capture_consent, load_consent
 from parallax.store import convert as converter
@@ -147,13 +147,14 @@ def test_populated_conversion_preserves_identity_and_sanitises(
     assert not (destination / "backups").exists()
     assert not (destination / converter.INCOMPLETE).exists()
     assert report["clients_switched"] is False
+    assert report["to_version"] == CONTRACT_VERSION
     assert load_consent(source) == load_consent(destination) == {"codex"}
     assert load_capture_consent(source) == load_capture_consent(destination) == {"codex"}
     assert (destination / "delivery/receipts.jsonl").read_bytes() == (
         source / "delivery/receipts.jsonl"
     ).read_bytes()
     with SqliteLedgerStore(destination) as current:
-        assert read_version(current.conn) == 9
+        assert read_version(current.conn) == CONTRACT_VERSION
         assert read_store_id(current.conn) == keys["store"]
         assert current.conn.execute(
             "SELECT understanding_id,parent_id,content_json,withdrawn_at FROM understanding_revision ORDER BY revision_no"
@@ -311,7 +312,7 @@ def test_copy_keeps_malformed_consent_fail_closed(tmp_path: Path) -> None:
     assert load_capture_consent(tmp_path / "new") == set()
 
 
-def test_current_version_nine_not_accepted_as_experimental(tmp_path: Path) -> None:
+def test_current_version_not_accepted_as_experimental(tmp_path: Path) -> None:
     source = tmp_path / "current"
     tmp_path.chmod(0o700)
     with SqliteLedgerStore(source):

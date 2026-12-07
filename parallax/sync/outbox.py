@@ -1,0 +1,366 @@
+"""Durable, ticket-bound Tandem publication intents and ordered replay."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass, field
+from typing import Protocol
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from parallax.cards.publish import PublicationPreview
+from parallax.store.lock import FileLock
+from parallax.store.sqlite import SqliteLedgerStore
+from parallax.sync.transport import PublicationState, Receipt, Scalar, SyncReadError, Ticket
+
+
+class MutationTransport(Protocol):
+    @property
+    def scope(self) -> str: ...
+    def ticket(self, repo: str) -> Ticket: ...
+    def apply(self, operation: dict[str, object]) -> Receipt: ...
+    def publication_state(
+        self, repo: str, source: str, publication: str, revision: str, operations: tuple[str, ...]
+    ) -> PublicationState: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Intent:
+    scope: str
+    operation_id: str
+    action: str
+    revision_id: str | None
+    state: str
+    result: str | None
+    object_version: int | None
+
+
+_RECONCILE_RESULTS = {
+    "dependency_pending",
+    "dependency_requires_review",
+    "operation_denied",
+    "operation_expired",
+    "source_unavailable",
+    "superseded",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Mutation:
+    action: str
+    object_id: str
+    version: int | None = None
+    payload: dict[str, object] = field(default_factory=dict)
+    depends_on: tuple[str, ...] = ()
+
+
+def team_fields(preview: PublicationPreview) -> dict[str, Scalar]:
+    """Translate the reviewed fields to Tandem's scalar field names."""
+    fields: dict[str, Scalar] = {}
+    evidence_index = 0
+    for name, value in preview.visible.items():
+        if name.startswith("evidence[") and isinstance(value, dict):
+            for key, scalar in value.items():
+                fields[f"evidence.{evidence_index}.{key}"] = scalar
+            evidence_index += 1
+        elif name == "assumptions" and isinstance(value, list):
+            for index, text in enumerate(value):
+                fields[f"assumptions.{index}"] = text
+        elif value is None or isinstance(value, (str, int, float, bool)):
+            fields[name] = value
+        else:
+            raise ValueError("The publication preview contains an unsupported field.")
+    return fields
+
+
+class Outbox:
+    def __init__(self, ledger: SqliteLedgerStore, transport: MutationTransport) -> None:
+        self.ledger = ledger
+        self.transport = transport
+        self.scope = transport.scope
+
+    def _lock(self) -> FileLock:
+        return FileLock(self.ledger.root / "sync-outbox.lock", 5000)
+
+    @staticmethod
+    def source_id(repo: str, card_id: str) -> str:
+        return str(uuid5(NAMESPACE_URL, f"urn:parallax:{repo}:source:{card_id}"))
+
+    def publish(
+        self,
+        repo: str,
+        card_id: str,
+        revision_id: str,
+        fields: dict[str, Scalar],
+        version: int | None = None,
+    ) -> str:
+        source = self.source_id(repo, card_id)
+        publication = str(uuid5(NAMESPACE_URL, f"urn:parallax:{repo}:publication:{card_id}"))
+        with self._lock():
+            with self.ledger.read_connection() as db:
+                history = [
+                    _Intent(*row)
+                    for row in db.execute(
+                        "SELECT scope,operation_id,action,revision_id,state,result,object_version "
+                        "FROM sync_intent WHERE repo_id=? AND ((object_id=? AND action='submit') "
+                        "OR (object_id=? AND action='register_source')) ORDER BY rowid DESC",
+                        (repo, publication, source),
+                    )
+                ]
+            active = [item for item in history if item.scope == self.scope]
+            prior = next((item for item in active if item.revision_id == revision_id), None)
+            if prior is not None and prior.state in ("pending", "applied"):
+                return prior.operation_id
+            if any(item.action == "submit" and item.state == "pending" for item in active):
+                raise ValueError("Replay or reconcile the earlier submission before publishing.")
+
+            if prior is not None and prior.result == "conflict" and version != prior.object_version:
+                return prior.operation_id
+            if (
+                prior is not None
+                and prior.result not in _RECONCILE_RESULTS
+                and prior.result not in ("conflict", "invalid_operation")
+            ):
+                return prior.operation_id
+
+            registration = next((item for item in active if item.action == "register_source"), None)
+            superseded: list[_Intent] = []
+            source_generation = 0
+            needs_registration = registration is None
+            depends_on = (
+                (registration.operation_id,)
+                if registration and registration.state == "pending"
+                else ()
+            )
+
+            if (
+                any(item.scope != self.scope for item in history)
+                or (prior is not None and prior.result != "conflict")
+                or (registration is not None and registration.state == "review")
+            ):
+                candidates = [
+                    item
+                    for item in history
+                    if item.state != "applied"
+                    and (item.action == "register_source" or item.revision_id == revision_id)
+                ]
+                remote = self.transport.publication_state(
+                    repo,
+                    source,
+                    publication,
+                    revision_id,
+                    tuple(item.operation_id for item in candidates if item.scope != self.scope)[
+                        :16
+                    ],
+                )
+                # A replacement login cannot retire another scope's envelope
+                # unless Tandem confirms that this publisher owns its ticket.
+                superseded = [
+                    item
+                    for item in candidates
+                    if item.scope == self.scope or item.operation_id in remote.owned_operations
+                ]
+                if remote.submitted:
+                    with self.ledger.write_transaction() as db:
+                        self._supersede(db, superseded)
+                        operation_id = prior.operation_id if prior is not None else str(uuid4())
+                        db.execute(
+                            "INSERT INTO sync_intent VALUES (?,?,?,?,?,?,'applied','reconciled',?) "
+                            "ON CONFLICT(scope,operation_id) DO UPDATE SET state='applied', "
+                            "result='reconciled',object_version=excluded.object_version",
+                            (
+                                self.scope,
+                                operation_id,
+                                repo,
+                                publication,
+                                "submit",
+                                revision_id,
+                                remote.publication_version,
+                            ),
+                        )
+                    return operation_id
+                if prior is not None and prior.result == "invalid_operation":
+                    return prior.operation_id
+                if remote.publication_version != version:
+                    if remote.publication_version is None:
+                        raise ValueError(
+                            "Tandem has no publication at that version. Confirm again without --expected-version."
+                        )
+                    raise ValueError(
+                        f"Confirm again with --expected-version {remote.publication_version}."
+                    )
+                needs_registration = remote.source_generation is None
+                source_generation = remote.source_generation or 0
+                depends_on = ()
+            elif version is None and any(
+                item.action == "submit" and item.state == "applied" for item in active
+            ):
+                raise ValueError("Updating a publication requires its current --expected-version.")
+
+            queue: list[tuple[Ticket, Mutation]] = []
+            if needs_registration:
+                ticket = self.transport.ticket(repo)
+                queue.append((ticket, Mutation("register_source", source)))
+                depends_on = (ticket.operation_id,)
+            submit = Mutation(
+                "submit",
+                publication,
+                version=version,
+                payload={
+                    "source_id": source,
+                    "source_generation": source_generation,
+                    "revision_id": revision_id,
+                    "projection": fields,
+                    "preview_confirmed": True,
+                    "dependencies": [],
+                },
+                depends_on=depends_on,
+            )
+            ticket = self.transport.ticket(repo)
+            queue.append((ticket, submit))
+            self._enqueue(repo, queue, superseded)
+            return ticket.operation_id
+
+    def enqueue(self, repo: str, mutation: Mutation) -> str:
+        with self._lock():
+            with self.ledger.read_connection() as db:
+                pending = db.execute(
+                    "SELECT outbox.operation_id FROM outbox JOIN sync_intent USING (scope, operation_id) "
+                    "WHERE scope=? AND repo_id=? AND object_id=? AND action=? AND state='pending' "
+                    "AND json_extract(request_json,'$.expected_version') IS ? "
+                    "AND json_extract(request_json,'$.payload.revision_id') IS ?",
+                    (
+                        self.scope,
+                        repo,
+                        mutation.object_id,
+                        mutation.action,
+                        mutation.version,
+                        mutation.payload.get("revision_id"),
+                    ),
+                ).fetchone()
+            if pending is not None:
+                return str(pending[0])
+            ticket = self.transport.ticket(repo)
+            self._enqueue(repo, [(ticket, mutation)])
+            return ticket.operation_id
+
+    @staticmethod
+    def _supersede(db: sqlite3.Connection, intents: list[_Intent]) -> None:
+        # Retire submissions first so only surviving dependencies protect a registration.
+        for item in sorted(intents, key=lambda intent: intent.action == "register_source"):
+            key = (item.scope, item.operation_id)
+            if (
+                item.action == "register_source"
+                and db.execute(
+                    "SELECT 1 FROM outbox JOIN sync_intent USING (scope,operation_id) "
+                    "CROSS JOIN json_each(outbox.request_json, '$.depends_on') AS dependency "
+                    "WHERE outbox.scope=? AND sync_intent.state='pending' AND dependency.value=? LIMIT 1",
+                    key,
+                ).fetchone()
+            ):
+                continue
+            db.execute(
+                "UPDATE sync_intent SET state='review',result='superseded' "
+                "WHERE scope=? AND operation_id=?",
+                key,
+            )
+            db.execute("DELETE FROM outbox WHERE scope=? AND operation_id=?", key)
+
+    def _enqueue(
+        self,
+        repo: str,
+        queue: list[tuple[Ticket, Mutation]],
+        superseded: list[_Intent] | None = None,
+    ) -> None:
+        with self.ledger.write_transaction() as db:
+            if superseded:
+                self._supersede(db, superseded)
+            for ticket, mutation in queue:
+                request = {
+                    "operation_id": ticket.operation_id,
+                    "scope": repo,
+                    "object_type": "source"
+                    if mutation.action in ("register_source", "delete_source")
+                    else "publication",
+                    "object_id": mutation.object_id,
+                    "action": mutation.action,
+                    "protocol_version": 1,
+                    "expected_version": mutation.version,
+                    "payload": mutation.payload,
+                    "depends_on": list(mutation.depends_on),
+                }
+                db.execute(
+                    "INSERT INTO sync_intent (scope,operation_id,repo_id,object_id,action,revision_id,state) "
+                    "VALUES (?,?,?,?,?,?,'pending')",
+                    (
+                        self.scope,
+                        ticket.operation_id,
+                        repo,
+                        mutation.object_id,
+                        mutation.action,
+                        mutation.payload.get("revision_id"),
+                    ),
+                )
+                db.execute(
+                    "INSERT INTO outbox VALUES (?,?,?,?)",
+                    (
+                        self.scope,
+                        ticket.operation_id,
+                        ticket.expires_at,
+                        json.dumps(request, allow_nan=False),
+                    ),
+                )
+
+    def flush(self) -> None:
+        with self._lock():
+            with self.ledger.read_connection() as db:
+                rows = db.execute(
+                    "SELECT outbox.operation_id, request_json FROM outbox "
+                    "JOIN sync_intent USING (scope,operation_id) "
+                    "WHERE scope=? AND state='pending' ORDER BY outbox.rowid",
+                    (self.scope,),
+                ).fetchall()
+                states = dict(
+                    db.execute(
+                        "SELECT operation_id,state FROM sync_intent WHERE scope=?", (self.scope,)
+                    ).fetchall()
+                )
+            for operation_id, request_json in rows:
+                request = json.loads(request_json)
+                if any(states.get(parent) != "applied" for parent in request["depends_on"]):
+                    receipt = Receipt("dependency_requires_review")
+                else:
+                    try:
+                        receipt = self.transport.apply(request)
+                    except SyncReadError:
+                        # The server may have committed. Retain this exact ticket and envelope.
+                        return
+                state = "applied" if receipt.result == "applied" else "review"
+                with self.ledger.write_transaction() as db:
+                    db.execute(
+                        "UPDATE sync_intent SET state=?,result=?,object_version=? "
+                        "WHERE scope=? AND operation_id=?",
+                        (state, receipt.result, receipt.object_version, self.scope, operation_id),
+                    )
+                    if state == "applied":
+                        db.execute(
+                            "DELETE FROM outbox WHERE scope=? AND operation_id=?",
+                            (self.scope, operation_id),
+                        )
+                states[operation_id] = state
+
+    def status(self) -> list[dict[str, object]]:
+        return self._operations()
+
+    def operation(self, operation_id: str) -> dict[str, object]:
+        return self._operations(operation_id)[0]
+
+    def _operations(self, operation_id: str | None = None) -> list[dict[str, object]]:
+        with self.ledger.read_connection() as db:
+            cursor = db.execute(
+                "SELECT operation_id,repo_id,object_id,action,revision_id,state,result,object_version "
+                "FROM sync_intent WHERE scope=? AND (? IS NULL OR operation_id=?) ORDER BY rowid",
+                (self.scope, operation_id, operation_id),
+            )
+            columns = [item[0] for item in cursor.description]
+            return [dict(zip(columns, row, strict=True)) for row in cursor]

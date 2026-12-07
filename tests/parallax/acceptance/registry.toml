@@ -116,61 +116,61 @@ tests = ["test_b2_c_timeout_after_external_server_commit_provider.py"]
 name = "B2/C · Timeout after external/server commit"
 owner = "P5 (provider) + P6 (server)"
 milestone = "M3"
-tests = ["test_b2_c_timeout_after_external_server_commit_server.py"]
+tests = ["test_c_tandem_m3.py::test_http_operation_receipts_and_replay", "test_c_sync_cli.py"]
 
 [[scenario]]
 name = "C · Operation ID reused with changed payload or expired horizon"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_operation_id_reused_with_changed_payload_or_expired_horizon.py"]
+tests = ["test_c_tandem_m3.py::test_http_operation_receipts_and_replay"]
 
 [[scenario]]
 name = "C · Opposite commit order and dependent operations"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_opposite_commit_order_and_dependent_operations.py"]
+tests = ["test_c_tandem_m3.py::test_commit_order_and_dependencies"]
 
 [[scenario]]
 name = "C · Snapshot rebuild while new writes/access changes occur"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_snapshot_rebuild_while_new_writes_access_changes_occur.py"]
+tests = ["test_c_sync_rebuild.py"]
 
 [[scenario]]
 name = "C · Field-only revocation before cursor catch-up"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_field_only_revocation_before_cursor_catch_up.py"]
+tests = ["test_c_production_roles_and_tenant_boundaries.py", "test_c_tandem_m3.py::test_projection_access_after_field_revocation"]
 
 [[scenario]]
 name = "C · Revoked membership or unavailable online validation"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_revoked_membership_or_unavailable_online_validation.py"]
+tests = ["test_c_production_roles_and_tenant_boundaries.py", "test_c_sync_cli.py"]
 
 [[scenario]]
 name = "C · Private evidence behind a public conclusion"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_private_evidence_behind_a_public_conclusion.py"]
+tests = ["test_c_production_roles_and_tenant_boundaries.py", "test_c_tandem_m3.py::test_http_operation_receipts_and_replay", "test_c_tandem_m3.py::test_projection_access_after_field_revocation"]
 
 [[scenario]]
 name = "C · Offline stale edit, deleted source, new job/publication ID"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_offline_stale_edit_deleted_source_new_job_publication_id.py"]
+tests = ["test_c_sync_cli.py", "test_c_tandem_m3.py::test_deletion_retention_and_recovery", "test_c_tandem_m3.py::test_scheduled_active_store_purge"]
 
 [[scenario]]
 name = "C · Expired cursor and backup restore"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_expired_cursor_and_backup_restore.py"]
+tests = ["test_c_sync_rebuild.py", "test_c_sync_cli.py", "test_c_tandem_m3.py::test_deletion_retention_and_recovery"]
 
 [[scenario]]
 name = "C · Production roles and tenant boundaries"
 owner = "P6"
 milestone = "M3"
-tests = ["test_c_production_roles_and_tenant_boundaries.py"]
+tests = ["test_c_production_roles_and_tenant_boundaries.py", "test_c_tandem_m3.py::test_claim_visibility"]
 
 [[scenario]]
 name = "A/B · Synthetic release scoring"
