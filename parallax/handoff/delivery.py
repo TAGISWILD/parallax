@@ -170,63 +170,37 @@ def _exclusions(globs: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
             expression = "(?s:.*/)?".join(fnmatch.translate(p)[:-2] for p in form.split("**/"))
             if directory:
                 expression += "(?s:/.*)?"
-            expressions.append(re.compile(expression))
+            expressions.append(re.compile(f"{_START}(?:{expression}){_END}"))
     return tuple(expressions)
 
 
-# Prose is split into path-like tokens at whitespace, quotes and separators that
-# cannot appear unescaped in a reported path. Brackets stay inside tokens because
-# capture treats them as literal filename characters.
-_TOKEN_SPLIT = re.compile(r"[\s\"'`(){}<>,;|=]+")
-_TOKEN_TRIM = "[]*.:!?"
-
-
-def _path_candidates(value: str) -> set[str]:
-    """Every path-like token, plus each tail that starts after a ``/``, so a
-    pattern matches at any directory depth but never inside a word."""
-    out: set[str] = set()
-    for raw in _TOKEN_SPLIT.split(value):
-        for token in {raw, raw.strip(_TOKEN_TRIM)}:
-            if not token:
-                continue
-            out.add(token)
-            start = token.find("/")
-            while start != -1:
-                if token[start + 1 :]:
-                    out.add(token[start + 1 :])
-                start = token.find("/", start + 1)
-    return out
-
-
-def _spans_whitespace(pattern: re.Pattern[str]) -> bool:
-    # A glob containing whitespace cannot be matched token by token; fall back to
-    # substring search for it, which over-hides.
-    return re.search(r"\s", pattern.pattern) is not None
+# A match must start and end at a path boundary: it may not begin right after a
+# word character, "-" or "." (so "valid_cursor" and "process.env" are not read as
+# "id_*" or ".env") nor end right before a word character or "-". Spaces, "/",
+# quotes, brackets and source-location suffixes such as ".env:12" are boundaries,
+# so complete paths, filenames containing spaces and paths in prose still match.
+_START = r"(?<![\w.\-])"
+_END = r"(?![\w\-])"
+# JSON-escaped prose (a backslash-n before ".env") would otherwise glue the
+# escape letter to a path once backslashes are normalized to "/".
+_JSON_ESCAPE = re.compile(r'\\[nrtbf"]')
 
 
 def _excluded(value: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     # Search inside prose too: dropping an entire block is safer than emitting a
-    # target through its plan, scope or summary. Patterns match whole path-like
-    # tokens (or their tails after a "/"), not arbitrary substrings, so prose such
-    # as "valid_cursor" or "process.env" is not mistaken for "**/id_*" or ".env".
+    # target through its plan, scope or summary. Matching is anchored to path
+    # boundaries (see _START/_END) and otherwise intentionally over-hides.
     # This is not secret detection or decoding obfuscated text.
-    value = _privacy_text(value)
-    # Path boundaries in prose/serialized structures are ambiguous, especially
-    # with spaces. Never let a later ../ erase an earlier item: withhold such
-    # blocks entirely, even when the traversal might refer to a public path.
-    if "../" in value or "/.." in value:
-        return True
-    while "/./" in value:
-        value = value.replace("/./", "/")
-    candidates: set[str] | None = None
-    for pattern in patterns:
-        if _spans_whitespace(pattern):
-            if pattern.search(value):
-                return True
-            continue
-        if candidates is None:
-            candidates = _path_candidates(value)
-        if any(pattern.fullmatch(c) for c in candidates):
+    for variant in {value, _JSON_ESCAPE.sub(" ", value)}:
+        text = _privacy_text(variant)
+        # Path boundaries in prose/serialized structures are ambiguous, especially
+        # with spaces. Never let a later ../ erase an earlier item: withhold such
+        # blocks entirely, even when the traversal might refer to a public path.
+        if "../" in text or "/.." in text:
+            return True
+        while "/./" in text:
+            text = text.replace("/./", "/")
+        if any(pattern.search(text) for pattern in patterns):
             return True
     return False
 

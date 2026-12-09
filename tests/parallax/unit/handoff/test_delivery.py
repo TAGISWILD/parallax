@@ -1073,3 +1073,32 @@ def test_default_exclusions_still_match_paths_in_prose(text: str) -> None:
 def test_exclusion_glob_with_spaces_keeps_substring_matching() -> None:
     assert is_excluded("Open private notes/today.txt", ("private notes/**",))
     assert not is_excluded("Open public notes/today.txt", ("private notes/**",))
+
+
+@pytest.mark.parametrize(
+    "text", ["private notes.txt", "Summary: see private notes.txt for details"]
+)
+def test_wildcard_matches_filenames_containing_spaces(text: str) -> None:
+    assert is_excluded(text, ("private*.txt",))
+
+
+def test_wildcard_with_spaces_withholds_block_by_dependency_path() -> None:
+    result = deliver(
+        DESTINATION,
+        [
+            DeliveryBlock(Field.PATHS, "an ordinary description", ("private notes.txt",)),
+            DeliveryBlock(Field.GOAL, "public-goal"),
+        ],
+        1000,
+        recorder=MemoryLog(),
+        approval=ALL,
+        explicit_resume=True,
+        exclude_globs=("private*.txt",),
+    )
+    assert "ordinary description" not in result.output
+    assert "public-goal" in result.output
+
+
+@pytest.mark.parametrize("text", [".env:12", "crash at config/.env:12:3", '{"msg": "line\n.env"}'])
+def test_source_location_suffixes_and_json_escapes_still_match(text: str) -> None:
+    assert is_excluded(text)
