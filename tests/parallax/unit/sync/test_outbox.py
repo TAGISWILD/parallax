@@ -17,6 +17,7 @@ from parallax.sync.outbox import Mutation, Outbox, team_fields
 from parallax.sync.transport import (
     PublicationState,
     Receipt,
+    Scalar,
     SyncReadError,
     TandemTransport,
     Ticket,
@@ -649,9 +650,9 @@ def test_expired_retry_records_the_original_receipt_at_once(cards: Cards) -> Non
         assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 0
 
 
-def _current_fields(ledger: SqliteLedgerStore, revision: CardRevision) -> dict[str, object]:
+def _current_fields(ledger: SqliteLedgerStore, revision: CardRevision) -> dict[str, Scalar]:
     cards = SqliteCardStore(ledger)
-    return dict(team_fields(preview(cards, cards.latest(revision.card_id), "team")))
+    return team_fields(preview(cards, cards.latest(revision.card_id), "team"))
 
 
 @pytest.mark.parametrize("owned", [True, False])
