@@ -152,16 +152,16 @@ def test_recovery_never_duplicates_or_takes_over_a_publication(
     assert author_one.operation(operation)["result"] == "applied"
     assert server(card) == "1|1|2"
 
-    # Expired after commit: replay cannot answer, reconciliation finds the commit.
+    # Expired after commit: replay cannot answer, but the receipt lookup finds the commit
+    # at once, so the entry is applied and no second ticket is minted.
     card, revision = new_card()
     lose = True
     operation = publish_revision(author_one, revision)
     author_one.flush()
     expire(operation)
     author_one.flush()
-    assert author_one.operation(operation)["result"] == "operation_expired"
-    again = publish_revision(author_one, revision)
-    assert author_one.operation(again)["result"] == "reconciled"
+    assert author_one.operation(operation)["result"] == "applied"
+    assert publish_revision(author_one, revision) == operation
     assert server(card).startswith("1|1|")
 
     # Expired before delivery: fresh tickets, one revision.
