@@ -15,17 +15,16 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 import pytest
 from typer.testing import CliRunner
 
+from parallax.cards.publish import preview
 from parallax.cli import app
-from parallax.sync.outbox import Outbox
-from parallax.sync.transport import Receipt, Scalar, SyncReadError, TandemTransport
+from parallax.sync.outbox import Outbox, team_fields
+from parallax.sync.transport import Receipt, SyncReadError, TandemTransport
 from tests.parallax.acceptance.test_c_production_roles_and_tenant_boundaries import (
     ENDPOINTS,
     Matrix,
 )
 from tests.parallax.unit.cards.conftest import Cards
 from tests.parallax.unit.cards.conftest import cards as cards
-
-FIELDS: dict[str, Scalar] = {"conclusion": "Previewed"}
 
 
 @pytest.mark.skipif(
@@ -123,31 +122,51 @@ def test_recovery_never_duplicates_or_takes_over_a_publication(
     assert json.loads(publish(answer="y\n", code=0))["result"] == "reconciled"
     assert server(card) == "1|1|1"
 
+    def new_card() -> tuple[str, str]:
+        card_id = cards.concluded("What did recovery show?", "The operation was reviewed")
+        return card_id, cards.store.latest(card_id).revision_id
+
+    def revise(card_id: str) -> str:
+        current = cards.store.latest(card_id)
+        return cards.store.revise(
+            card_id, current.revision_no, conclusion="The update was reviewed"
+        ).revision_id
+
+    def publish_revision(box: Outbox, revision_id: str, version: int | None = None) -> str:
+        reviewed = cards.store.revision(revision_id)
+        return box.publish(
+            repo,
+            reviewed.card_id,
+            revision_id,
+            team_fields(preview(cards.store, reviewed, "team")),
+            version,
+        )
+
     # Lost response: the same envelope replays without a second revision.
-    card, revision = str(uuid4()), str(uuid4())
+    card, revision = new_card()
     lose = True
-    operation = author_one.publish(repo, card, revision, FIELDS)
+    operation = publish_revision(author_one, revision)
     author_one.flush()
     assert author_one.operation(operation)["state"] == "pending"
     author_one.flush()
     assert author_one.operation(operation)["result"] == "applied"
     assert server(card) == "1|1|2"
 
-    # Expired after commit: replay cannot answer, reconciliation finds the commit.
-    card, revision = str(uuid4()), str(uuid4())
+    # Expired after commit: replay cannot answer, but the receipt lookup finds the commit
+    # at once, so the entry is applied and no second ticket is minted.
+    card, revision = new_card()
     lose = True
-    operation = author_one.publish(repo, card, revision, FIELDS)
+    operation = publish_revision(author_one, revision)
     author_one.flush()
     expire(operation)
     author_one.flush()
-    assert author_one.operation(operation)["result"] == "operation_expired"
-    again = author_one.publish(repo, card, revision, FIELDS)
-    assert author_one.operation(again)["result"] == "reconciled"
+    assert author_one.operation(operation)["result"] == "applied"
+    assert publish_revision(author_one, revision) == operation
     assert server(card).startswith("1|1|")
 
     # Expired before delivery: fresh tickets, one revision.
-    card, revision = str(uuid4()), str(uuid4())
-    operation = author_one.publish(repo, card, revision, FIELDS)
+    card, revision = new_card()
+    operation = publish_revision(author_one, revision)
     with ledger.read_connection() as db:
         queued = db.execute(
             "SELECT operation_id FROM outbox WHERE scope=?", (author_one.scope,)
@@ -156,55 +175,56 @@ def test_recovery_never_duplicates_or_takes_over_a_publication(
         expire(ticket)
     author_one.flush()
     assert author_one.operation(operation)["state"] == "review"
-    again = author_one.publish(repo, card, revision, FIELDS)
+    again = publish_revision(author_one, revision)
     author_one.flush()
     assert again != operation and author_one.operation(again)["result"] == "applied"
     assert server(card).startswith("1|1|")
 
     # Version conflict, including a version for a publication that does not exist.
-    card, revision = str(uuid4()), str(uuid4())
-    operation = author_one.publish(repo, card, revision, FIELDS, version=1)
+    card, revision = new_card()
+    operation = publish_revision(author_one, revision, version=1)
     author_one.flush()
     assert author_one.operation(operation)["result"] == "conflict"
     assert author_one.operation(operation)["object_version"] is None
-    again = author_one.publish(repo, card, revision, FIELDS)
+    again = publish_revision(author_one, revision)
     author_one.flush()
     assert author_one.operation(again)["result"] == "applied"
-    revision = str(uuid4())
-    operation = author_one.publish(repo, card, revision, FIELDS, version=0)
+    revision = revise(card)
+    operation = publish_revision(author_one, revision, version=0)
     author_one.flush()
     assert author_one.operation(operation)["result"] == "conflict"
-    assert author_one.publish(repo, card, revision, FIELDS, version=0) == operation
-    again = author_one.publish(repo, card, revision, FIELDS, version=1)
+    assert publish_revision(author_one, revision, version=0) == operation
+    again = publish_revision(author_one, revision, version=1)
     author_one.flush()
     assert author_one.operation(again)["result"] == "applied"
     assert server(card).startswith("2|2|")
 
     # A registration shared with a pending revision survives a newer replacement revision.
-    card, older, newer = str(uuid4()), str(uuid4()), str(uuid4())
-    pending = author_one.publish(repo, card, older, FIELDS)
-    later = author_two.publish(repo, card, newer, FIELDS)
+    card, older = new_card()
+    newer = revise(card)
+    pending = publish_revision(author_one, older)
+    later = publish_revision(author_two, newer)
     assert author_one.operation(pending)["state"] == "pending"
     author_one.flush()
     author_two.flush()
     assert author_one.operation(pending)["result"] == "applied"
     assert author_two.operation(later)["result"] == "dependency_requires_review"
     with pytest.raises(ValueError, match="--expected-version 1"):
-        author_two.publish(repo, card, newer, FIELDS)
-    again = author_two.publish(repo, card, newer, FIELDS, version=1)
+        publish_revision(author_two, newer)
+    again = publish_revision(author_two, newer, version=1)
     author_two.flush()
     assert author_two.operation(again)["result"] == "applied"
     assert server(card).startswith("2|2|")
 
     # Another publisher cannot retire the author's queued envelopes or take the card.
-    card, revision = str(uuid4()), str(uuid4())
-    operation = author_one.publish(repo, card, revision, FIELDS)
-    theirs = colleague_box.publish(repo, card, revision, FIELDS)
+    card, revision = new_card()
+    operation = publish_revision(author_one, revision)
+    theirs = publish_revision(colleague_box, revision)
     assert theirs != operation and author_one.operation(operation)["state"] == "pending"
     author_one.flush()
     colleague_box.flush()
     assert author_one.operation(operation)["result"] == "applied"
     assert colleague_box.operation(theirs)["state"] == "review"
     with pytest.raises(ValueError, match="unavailable"):
-        colleague_box.publish(repo, card, str(uuid4()), FIELDS, version=1)
+        publish_revision(colleague_box, revise(card), version=1)
     assert server(card).startswith("1|1|")

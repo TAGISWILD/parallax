@@ -124,7 +124,10 @@ def test_live_tandem_rebuild_catches_concurrent_writes_expiry_and_restore(cards:
 
     draft = cards.store.create(cards.repo_id, "Private draft", "dev", CardSource.EXPLICIT, None)
     with cards.ledger.write_transaction() as db:
-        db.execute("INSERT INTO outbox VALUES (?,?,?,?)", (alice.scope, "pending", "later", "{}"))
+        db.execute(
+            "INSERT INTO outbox (scope,operation_id,expires_at,request_json) VALUES (?,?,?,?)",
+            (alice.scope, "pending", "later", "{}"),
+        )
     racing = LiveRebuild(alice, origin, cards)
     client = SyncClient(cards.ledger, racing)
     fresh = client.rebuild()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the matrix against a Tandem checkout with S01–S07 already applied.
+# Run the matrix against a Tandem checkout with S01–S08 already applied.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

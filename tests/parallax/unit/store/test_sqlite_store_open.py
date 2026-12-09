@@ -320,7 +320,7 @@ def test_original_p6_store_upgrades_without_replaying_sync_sql(
             ("scope", "pub", "rev", "{}")
         ]
         assert store.conn.execute("SELECT * FROM outbox").fetchall() == [
-            ("scope", "op", "expiry", "{}")
+            ("scope", "op", "expiry", "{}", None, int(version == 7))
         ]
         assert store.conn.execute("SELECT operation_id,state FROM sync_intent").fetchall() == (
             [("op", "pending")] if version == 7 else []

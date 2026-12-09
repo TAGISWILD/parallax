@@ -98,7 +98,8 @@ def test_expired_and_unavailable_reads_only_invalidate_team_scope(tmp_path: Path
         client = SyncClient(ledger, transport)
         with ledger.write_transaction() as db:
             db.execute(
-                "INSERT INTO outbox VALUES (?,?,?,?)", (transport.scope, "pending", "later", "{}")
+                "INSERT INTO outbox (scope,operation_id,expires_at,request_json) VALUES (?,?,?,?)",
+                (transport.scope, "pending", "later", "{}"),
             )
             db.execute("INSERT INTO sync_state VALUES ('other','c','w','g',?)", (clock.now(),))
             db.execute("INSERT INTO projection_cache VALUES ('other','private-to-other','r','{}')")
@@ -124,7 +125,8 @@ def test_expiry_after_24_hours_rebuilds_without_old_cursor(tmp_path: Path) -> No
         assert client.pull() == (OLD,)
         with ledger.write_transaction() as db:
             db.execute(
-                "INSERT INTO outbox VALUES (?,?,?,?)", (transport.scope, "pending", "later", "{}")
+                "INSERT INTO outbox (scope,operation_id,expires_at,request_json) VALUES (?,?,?,?)",
+                (transport.scope, "pending", "later", "{}"),
             )
         fake.advance(timedelta(hours=24, seconds=1))
         assert client.pull() == (NEW,)

@@ -228,6 +228,27 @@ class TandemTransport:
             return Receipt(_text(error))
         raise SyncReadError(f"Tandem did not confirm the queued operation (HTTP {status}).")
 
+    def operation_receipt(self, repo: str, operation_id: str) -> Receipt | None:
+        """Look up a submission receipt without sending its original request."""
+        status, body = self._request("ops/receipt", {"scope": repo, "operation_id": operation_id})
+        if status != 200:
+            raise SyncReadError(f"Could not look up the Tandem operation receipt (HTTP {status}).")
+        if body.get("operation_id") != operation_id or "receipt" not in body:
+            raise SyncReadError("Invalid Tandem operation receipt.")
+        if body["receipt"] is None:
+            return None
+        receipt = _object(body["receipt"])
+        result = receipt.get("result")
+        version = receipt.get("object_version")
+        if (
+            result not in ("applied", "conflict")
+            or "object_version" not in receipt
+            or (version is None and result == "applied")
+            or (version is not None and (type(version) is not int or version < 0))
+        ):
+            raise SyncReadError("Invalid Tandem operation receipt.")
+        return Receipt(_text(result), version)
+
     def publication_state(
         self, repo: str, source: str, publication: str, revision: str, operations: tuple[str, ...]
     ) -> PublicationState:
