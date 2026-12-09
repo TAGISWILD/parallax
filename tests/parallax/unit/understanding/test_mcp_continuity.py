@@ -742,3 +742,76 @@ def test_final_selection_check_failure_preserves_committed_result(
     assert response["holder_generation"] == 1 and response["next_save"] is None
     assert response["ownership_current"] is None and response["reread_required"]
     assert response["validation_error"] and "private injected" not in json.dumps(response)
+
+
+def _save_delta(app: App, first: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """A follow-up revision that records only what changed since its parent."""
+    delta = {
+        **DISCOVERY,
+        "summary": "Reproduction complete; the investigation stops here as asked.",
+        "claims": [],
+        "approach": {"gap": "unknown"},
+        "rejected": [],
+        "failed_attempts": [],
+        "uncertainties": ["Whether clients cache cursors"],
+        "declared_coverage": "since_parent",
+        **changes,
+    }
+    saved = app.save(delta, first["next_save"])
+    assert saved["saved"] and saved["revision_no"] == 2, saved
+    return saved
+
+
+def test_partial_revision_hands_off_what_its_parent_recorded(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    _save_delta(claude, first)
+    codex = App(repo, "codex", "26.1013")
+    _approve_codex()
+    preview = codex.call("parallax_continue_preview")
+    accepted = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert accepted["took_over"], accepted
+    content = accepted["content"]
+    assert "Understanding revision 2" in content
+    assert "builds on (1)" in content
+    # The rejected approach and finding exist only in revision 1.
+    assert (
+        "(earlier revision 1 by claude_code) rejected approach: Make cursor a required query"
+        in content
+    )
+    assert "decode_cursor" in content
+    # The newer revision's own items come first and are not repeated as earlier ones.
+    assert content.index("Reproduction complete") < content.index("earlier revision 1")
+    assert "(earlier revision 1 by claude_code) uncertain: Whether clients cache cursors" not in (
+        content
+    )
+
+
+def test_whole_task_revision_does_not_pull_in_its_parent(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    _save_delta(claude, first, declared_coverage="whole_task")
+    _approve_codex()
+    codex = App(repo, "codex", "26.1013")
+    preview = codex.call("parallax_continue_preview")
+    accepted = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert accepted["took_over"], accepted
+    assert "earlier revision" not in accepted["content"]
+    assert "Make cursor a required query parameter" not in accepted["content"]
+
+
+def test_withdrawn_parent_is_not_handed_off(repo: Path) -> None:
+    from parallax.understanding.store import SqliteUnderstandingStore
+
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    _save_delta(claude, first)
+    with SqliteLedgerStore() as ledger:
+        SqliteUnderstandingStore(ledger).withdraw(first["understanding_id"])
+    _approve_codex()
+    codex = App(repo, "codex", "26.1013")
+    preview = codex.call("parallax_continue_preview")
+    accepted = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert accepted["took_over"], accepted
+    assert "earlier revision" not in accepted["content"]
+    assert "Make cursor a required query parameter" not in accepted["content"]
