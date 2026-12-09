@@ -442,6 +442,13 @@ class CardStore(Protocol):
 - No `LedgerStore` protocol change: notes are read and written through `parallax.capture.notes.NotesStore` on the SQLite ledger (in-memory stores have no notes).
 - New sub-flag `parallax_notes` (default off; `PARALLAX_NOTES`), new delivery field `notes` (P2's `Field.NOTES`), and `HandoffPacket.notes` (newest first, at most 3).
 
+#### Contract v15: working-note anchor (proposed; needs the three-owner review)
+
+- `015_note_anchor.sql`: `working_note` gains `checkpoint_id`, `holder_generation_at_commit` and `holder_session_id_at_commit`, all nullable. `NotesStore.add` fills them inside the note's own write transaction from the note's session's latest checkpoint and the task row, as checkpoints record ownership (v2). A caller cannot set them. Rows written earlier stay NULL: their order against checkpoints cannot be reconstructed from timestamps.
+- `WorkingNote` gains the same three optional fields.
+- Consumer: handoff evidence retrieval (`parallax/understanding/evidence.py`) includes a note only when its anchor is inside the handoff boundary and the note's session was the holder then.
+- The migration is additive and the store check refuses a version that disagrees with the columns. Clients older than v15 stop writing, as for every bump.
+
 ### 4.2 Hosted jobs (`parallax/contracts/jobs.py`, extended by P5)
 
 ```python

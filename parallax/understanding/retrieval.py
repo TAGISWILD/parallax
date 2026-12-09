@@ -37,7 +37,7 @@ MAX_QUERY_BYTES = 512
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 8
 
-CONTENT_FIELDS = frozenset({Field.UNDERSTANDING, Field.ACTIONS, Field.TESTS})
+CONTENT_FIELDS = frozenset({Field.UNDERSTANDING, Field.ACTIONS, Field.TESTS, Field.NOTES})
 EVIDENCE_FIELDS = CONTENT_FIELDS | {Field.CHECKPOINT, Field.CAPTURE}
 
 VERIFY = "Verify against the checkout before acting; anything not listed here is unknown."
@@ -119,6 +119,7 @@ _LATER_SECTIONS = {
     "uncertainty": (1, 1),
     "test_run": (2, 0),
     "file_edit": (2, 1),
+    "working_note": (2, 2),
     "rejected_approach": (3, 0),
     "failed_attempt": (3, 1),
     "command": (4, 0),
@@ -429,7 +430,7 @@ class HandoffEvidence:
         allowed = view.approval.fields
         out = [
             "Only records committed inside this handoff's boundary are covered.",
-            "Working notes are not included: they carry no checkpoint reference.",
+            "Working notes appear only when recorded with a checkpoint anchor; earlier notes cannot be placed.",
         ]
         if Field.CAPTURE in allowed:
             value, outside = evidence.coverage(self.ledger, view.boundary)

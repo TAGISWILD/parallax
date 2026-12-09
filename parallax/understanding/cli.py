@@ -51,7 +51,7 @@ def approve(
         bool,
         typer.Option(
             "--evidence",
-            help="Also share recorded actions, test results, checkpoint and capture coverage",
+            help="Also share recorded actions, test results, working notes, checkpoint and capture coverage",
         ),
     ] = False,
 ) -> None:

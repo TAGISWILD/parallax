@@ -45,7 +45,22 @@ From inside the boundary:
 - actions of those checkpoints;
 - the newest non-withdrawn understanding revision carried by one of them (older and
   later revisions are not searched);
+- working notes anchored inside the boundary (below);
 - the stored observation of the nearest checkpoint that has one. Nothing is scanned.
+
+### Working notes
+
+Contract v15 records, inside each note's own write transaction, the note's session's
+latest checkpoint and the task's holder at that moment. A note is eligible when that
+checkpoint is inside the boundary and the note's session held the task then. A note
+written later by a displaced session names the new holder and is left out, as are the
+successor's own notes, notes without a session and notes written before v15.
+
+A note says where it stands: `before_selected_checkpoint` (a later checkpoint of its
+session exists inside the boundary) or `after_selected_checkpoint` (it was written
+after the selected checkpoint was captured and may describe work that state lacks).
+Notes are free text and need the `notes` approval, which `--evidence` includes.
+A note longer than the remaining 4 KiB is omitted whole.
 
 ## Access
 
@@ -71,10 +86,9 @@ then proves nothing. `budget_truncated` means whole units did not fit in 4 KiB.
 
 ## Limitations
 
-- **Working notes are never included.** `working_note` has no checkpoint reference,
-  so a note's place relative to the boundary cannot be proven. The smallest fix is a
-  contract change: a nullable `checkpoint_id` on `working_note`, set in the note's
-  write transaction. It needs review and a migration, and old notes would stay out.
+- **Notes written before contract v15 are never included.** Before v15 a note carried
+  no checkpoint reference, so its place relative to the boundary could not be proven
+  and timestamps do not prove order. Those rows keep NULL anchors and stay out.
 - The request revision **at acceptance** is not stored on a handoff. Responses give
   the selected checkpoint's revision and label `request_changed` against the current
   one.
