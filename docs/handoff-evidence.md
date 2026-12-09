@@ -92,6 +92,10 @@ then proves nothing. `budget_truncated` means whole units did not fit in 4 KiB.
 
 ## Evaluation: not done
 
+`tests/benchmarks/parallax/evidence_arms.py` renders the three inputs of the planned
+comparison (handoff alone, plus brief, plus brief and a search tool note) from an
+accepted handoff. It runs no agent and records no result.
+
 The paired comparison (handoff alone, plus brief, plus brief and search) has not
 been run. `tests/benchmarks/parallax` schedules fixed arm sets and a frozen
 scorecard, has no arm set for this comparison, and needs a consented task inventory
