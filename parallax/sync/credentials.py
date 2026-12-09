@@ -41,6 +41,12 @@ def _keyring() -> Keyring | None:
     return None
 
 
+# A cold PowerShell start on a busy Windows host (CI runners, antivirus scans) can take
+# well over the old 10 seconds. Failing closed is still right: no secret is written until
+# the directory is restricted.
+_ACL_TIMEOUT_S = 60
+
+
 @dataclass(frozen=True, slots=True)
 class Credentials:
     origin: str
@@ -68,19 +74,24 @@ def _private_directory(path: Path) -> None:
         $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
     [IO.DirectoryInfo]::new($env:PARALLAX_CREDENTIAL_DIRECTORY).SetAccessControl($acl)
     """
-    result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
-        ],
-        env={**os.environ, "PARALLAX_CREDENTIAL_DIRECTORY": str(path)},
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+            ],
+            env={**os.environ, "PARALLAX_CREDENTIAL_DIRECTORY": str(path)},
+            capture_output=True,
+            timeout=_ACL_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError(
+            "Restricting the Tandem credential directory timed out; nothing was stored."
+        ) from exc
     if result.returncode:
         raise OSError("Could not restrict the Tandem credential directory to the current user.")
 

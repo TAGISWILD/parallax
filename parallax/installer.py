@@ -92,6 +92,9 @@ class Options:
     prism: bool = False  # deprecated compatibility field; never invokes PRISM
     context: bool = True
     replace_existing: bool = False
+    # Codex only: stop Codex asking before each Parallax tool call. Off by default,
+    # because Codex's own prompt is the person's check on what a tool may do.
+    approve_codex_tools: bool = False
 
 
 @dataclass
@@ -251,14 +254,19 @@ def _strip_unmanaged(text: str) -> tuple[str, bool]:
     return "".join(out), removed
 
 
-def _codex_block(spec: dict[str, Any]) -> str:
+APPROVAL_KEY = "default_tools_approval_mode"
+
+
+def _codex_block(spec: dict[str, Any], approve_tools: bool = False) -> str:
     q = json.dumps
     env_lines = "".join(f"{k} = {q(v)}\n" for k, v in spec["env"].items())
+    approval = f"{APPROVAL_KEY} = {q('approve')}\n" if approve_tools else ""
     return (
         f"# {MARK_START} (written by `parallax setup`; edits here are replaced)\n"
         f"[mcp_servers.{SERVER_NAME}]\n"
         f"command = {q(spec['command'])}\n"
-        f"args = [{', '.join(q(a) for a in spec['args'])}]\n\n"
+        f"args = [{', '.join(q(a) for a in spec['args'])}]\n"
+        f"{approval}\n"
         f"[mcp_servers.{SERVER_NAME}.env]\n"
         f"{env_lines}"
         f"# {MARK_END}\n"
@@ -284,7 +292,9 @@ def _codex_step(env: Env, spec: dict[str, Any], options: Options) -> Step:
         )
     managed = MARK_START in text
     cleaned, had_unmanaged = _strip_unmanaged(text)
-    if _same(current, spec) and managed and not had_unmanaged:
+    wanted_approval = "approve" if options.approve_codex_tools else None
+    approval_matches = isinstance(current, dict) and current.get(APPROVAL_KEY) == wanted_approval
+    if _same(current, spec) and approval_matches and managed and not had_unmanaged:
         return Step("codex", "Codex", str(config), "unchanged", "Parallax is already configured")
     if had_unmanaged and not options.replace_existing:
         return Step(
@@ -295,9 +305,15 @@ def _codex_step(env: Env, spec: dict[str, Any], options: Options) -> Step:
             "a [mcp_servers.parallax] entry not written by setup exists; rerun with "
             "--replace-existing to replace it",
         )
-    new_text = _replace_block(cleaned, _codex_block(spec), MARK_START, MARK_END)
+    new_text = _replace_block(
+        cleaned, _codex_block(spec, options.approve_codex_tools), MARK_START, MARK_END
+    )
     parsed = tomllib.loads(new_text).get("mcp_servers", {}).get(SERVER_NAME)
-    if not _same(parsed, spec):
+    if (
+        not _same(parsed, spec)
+        or not isinstance(parsed, dict)
+        or parsed.get(APPROVAL_KEY) != wanted_approval
+    ):
         return Step("codex", "Codex", str(config), "conflict", "could not produce a valid entry")
 
     def apply(backup_dir: Path) -> str:
@@ -307,6 +323,8 @@ def _codex_step(env: Env, spec: dict[str, Any], options: Options) -> Step:
 
     action = "update" if current else "add"
     note = " (replacing an entry not written by setup)" if had_unmanaged else ""
+    if options.approve_codex_tools:
+        note += "; Codex will NOT ask before Parallax tool calls"
     return Step(
         "codex", "Codex", str(config), action, f"{action} managed MCP block{note}", apply, (config,)
     )

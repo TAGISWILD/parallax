@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 6); starts after M1 |
 | **v5 stage** | B |
 | **Branch prefix** | `p4/` |
-| **Status** | Built (S01 to S11); automatic delivery still gated on Dhruv's B evaluation |
+| **Status** | Merged (S01 to S11 in #7). Automatic delivery remains gated on Dhruv's B evaluation, which has not been run. |
 
 ## Goal
 

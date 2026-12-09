@@ -6,7 +6,7 @@
 | **Wave** | 1 (weeks 1 to 3) |
 | **v5 stage** | A, capture half |
 | **Branch prefix** | `p1/` |
-| **Status** | Built (S01 to S12); gate pending CI on macOS/Linux and P3's pinned fixtures |
+| **Status** | Merged (S01 to S12 in #2, hooks in #19, working notes in #21). Hosted unit matrix green on Linux, macOS and Windows. M1 gate pending the scorecard freeze and a recorded live demo. |
 
 ## Goal
 
