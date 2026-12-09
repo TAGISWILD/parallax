@@ -10,7 +10,9 @@ from typing import Any
 import pytest
 
 from parallax.capture import identity
+from parallax.contracts.schema import load_schema
 from parallax.installer import CONSENT_FILE
+from parallax.store.migrate import split_statements
 from parallax.store.sqlite import SqliteLedgerStore
 from parallax.transcripts import read_claude_code, read_codex
 from parallax.understanding.mcp_server import Server
@@ -515,6 +517,10 @@ def _recreate_v8_schema(ledger: SqliteLedgerStore) -> None:
             conn.execute(f"DROP TABLE {table}")
         for column in ("file_identity", "prefix_bytes", "prefix_sha256"):
             conn.execute(f"ALTER TABLE transcript_source DROP COLUMN {column}")
+        # A v8 store has the v6 notes table: the v15 anchor columns do not exist yet.
+        conn.execute("DROP TABLE working_note")
+        for statement in split_statements(load_schema("006_working_notes.sql")):
+            conn.execute(statement)
         conn.execute("UPDATE schema_meta SET value='8' WHERE key='contract_version'")
 
 
