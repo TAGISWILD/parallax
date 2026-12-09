@@ -41,3 +41,16 @@ python tests/benchmarks/parallax/evidence_arms.py --cwd CHECKOUT --handoff HANDO
 ```
 
 It runs no agent and records no result. Scoring this comparison needs a stage in `run.py` and agreed scorecard margins; the scorecard is frozen and shared, so neither is added here. See `docs/handoff-evidence.md`.
+
+## Real-task demonstration and synthetic pilot
+
+`real_task_demo.py` hands one task between two real apps (Codex, then Claude Code) in a sandbox and runs the deterministic negative, ownership, stale-checkpoint and privacy cases through the real MCP server. `baseline_pilot.py` runs a small synthetic-task pilot of the three Stage A arms. Both use `demo_support.py`, which creates a throwaway repository and a private `PARALLAX_HOME` under `--root`, never reads or copies an app's authentication files, and gives only the Parallax MCP server the sandbox environment. They are not part of the scored `run.py` flow and do not replace the held-out comparison.
+
+```text
+python tests/benchmarks/parallax/real_task_demo.py protocol --out OUT   # no model; also run by pytest
+python tests/benchmarks/parallax/real_task_demo.py live --out OUT       # needs signed-in codex and claude; spends tokens
+python tests/benchmarks/parallax/real_task_demo.py all --out OUT
+python tests/benchmarks/parallax/baseline_pilot.py --out OUT            # about $1; Claude Code only
+```
+
+`--root DIR` (empty or new) keeps the sandbox somewhere you choose. Codex runs with `-m gpt-6.1-sol` by default (`--codex-model` to change it); Claude Code uses its configured model unless `--claude-model` is given. Recorded runs and their limits: `docs/evidence/m1-real-task-demo.md` and `docs/evidence/m1-baseline-pilot.md`.

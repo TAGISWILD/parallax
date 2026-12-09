@@ -637,7 +637,9 @@ _SCRUB: list[tuple[str, str]] = []
 
 def scrub_path(path: Path, placeholder: str) -> None:
     """Replace this path (and its JSON-escaped and forward-slash spellings) in dumped records."""
-    for text in {str(path), path.as_posix(), str(path).replace("\\", "\\\\")}:
+    raw = str(path)
+    # Plain, forward-slash, JSON-escaped and doubly JSON-escaped (JSON text inside JSON).
+    for text in {raw, path.as_posix(), raw.replace("\\", "\\\\"), raw.replace("\\", "\\" * 4)}:
         _SCRUB.append((text, placeholder))
     _SCRUB.sort(key=lambda pair: -len(pair[0]))  # longest first
 
