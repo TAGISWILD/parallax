@@ -22,7 +22,7 @@ Status words used in this repository, from weakest to strongest. A later word do
 | P2 handoff and ops | #4 to #6, #8, #10, #20, #22, #38, #39, #41 | M1 scripted demo; real Codex to Claude Code CLI handoff (2026-12-09, not scored) | Unit matrix green | No | M1 pending |
 | P3 qualification | #14 | Windows qualification evidence | Unit matrix green | n/a | Scorecard not frozen |
 | P4 cards | #7 | Fixtures | Unit matrix green | No | M2 pending: no B evaluation run |
-| P5 distillation | #12, #13, #16 to #18 (worker, contracts v4 and v5, draft materialization). The `p5/distillation` branch still holds unmerged commits. | Fixtures | Unit matrix green | No | M2 pending: no ablations or held-out comparison run |
+| P5 distillation | #12, #13, #16 to #18 (worker, contracts v4 and v5, draft materialization). The former `p5/distillation` branch was squash-merged in #13 and has been deleted. | Fixtures | Unit matrix green | No | M2 pending: no ablations or held-out comparison run |
 | P6 team sync | #26, #27, #35 to #37, #40 | M3 local run (2026-12-07) and recovery validation (2026-12-08) | S09 access matrix and recovery job green; the full M3 suite (`gate.py M3`) has not run in hosted CI | No: installed apps still run `43f0010` (issue #32) | M3 open: staging restore drill and hosted Stage C pending |
 
 The unit matrix on PR #41 (run 48394886549) needed one rerun of the Windows Python 3.13 job after a 10-second PowerShell timeout in the credentials test; the timeout was raised to 60 seconds afterwards.

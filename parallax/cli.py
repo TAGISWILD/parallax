@@ -530,10 +530,11 @@ def doctor_command(share: Annotated[bool, typer.Option("--share")] = False) -> N
     from parallax.store.paths import store_root
     from parallax.store.sqlite import SqliteLedgerStore
 
-    if not (store_root() / DB_FILENAME).exists():
-        _emit(not_initialised())
-        raise typer.Exit(0)
     try:
+        database = store_root() / DB_FILENAME
+        if not database.exists() and not database.is_symlink():
+            _emit(not_initialised())
+            raise typer.Exit(0)
         with SqliteLedgerStore(read_only=True) as store:
             data = report(store)
     except (StoreError, OSError, ValueError):
