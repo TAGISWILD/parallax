@@ -25,7 +25,7 @@ def ingress() -> Iterator[tuple[str, list[tuple[str, str, str]]]]:
         def respond(self) -> None:
             agent = self.headers.get("User-Agent", "")
             seen.append((self.path, agent, self.headers.get("Authorization", "")))
-            if agent != f"parallax-ctx/{__version__}":
+            if agent != f"parallaxio/{__version__}":
                 self.send_response(403)
                 self.end_headers()
                 self.wfile.write(b"Generic Python clients blocked by ingress")

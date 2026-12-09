@@ -45,7 +45,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(15, "015_note_anchor.sql"),
 )
 
-UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
+UPGRADE_HINT = "Upgrade Parallax (pip install -U parallaxio) before writing to this store."
 
 
 class MigrationResult(NamedTuple):
