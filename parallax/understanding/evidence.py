@@ -14,9 +14,12 @@ Where ownership cannot be proven (legacy rows, non-holder captures), only the
 explicitly selected checkpoint is kept and the walk stops.
 
 Eligible sources are checkpoint actions, the newest non-withdrawn understanding
-revision carried by a checkpoint inside the boundary, and stored observation
-metadata. Working notes are not eligible: contract v6 stores no checkpoint
-reference with a note, so its place relative to the boundary cannot be proven.
+revision carried by a checkpoint inside the boundary, working notes and stored
+observation metadata. A note is eligible only when contract v15 anchored it: it
+names the checkpoint that was its session's latest when it was written, and the
+task's holder then. It must be anchored to a checkpoint inside the boundary, by
+the session that held the task at that time. A note without an anchor (written
+before v15, or by no session) cannot be placed from timestamps and is left out.
 
 Source references are ``checkpoint:<id>#actions[<n>]`` and
 ``understanding:<id>#<field path>``. They name records; they grant no access.
@@ -88,6 +91,17 @@ class BoundaryCheckpoint:
     coverage: Coverage
     observation_id: str | None
     actions: tuple[ActionOutcome, ...]
+    generation: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NoteRecord:
+    note_id: str
+    session_id: str
+    author: str
+    source: str
+    text: str
+    checkpoint_id: str  # the anchor: the session's latest checkpoint when it was written
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +113,8 @@ class Boundary:
     lineage: tuple[BoundaryCheckpoint, ...]  # nearest to the selected checkpoint first
     sessions: Mapping[str, Session]
     ancestry_proven: bool
+    heads: frozenset[str] = frozenset()  # each segment's selected checkpoint
+    notes: tuple[NoteRecord, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,11 +158,14 @@ class Unit:
     outcome: str | None = None
     citations: tuple[Citation, ...] = ()
     run_key: str | None = None  # identifies repeat runs of one test command
+    timing: str | None = None  # a note's place relative to its checkpoint
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {"type": self.type, "ref": self.ref, "by": self.by, "text": self.text}
         if self.outcome is not None:
             out["outcome"] = self.outcome
+        if self.timing is not None:
+            out["timing"] = self.timing
         if self.citations:
             out["citations"] = [
                 {"cites": c.cites, "state": c.state, **({"ref": c.ref} if c.ref else {})}
@@ -189,6 +208,7 @@ def _admit(conn: sqlite3.Connection, row: tuple[Any, ...], scan: Scan) -> Bounda
         coverage=Coverage(row[5]),
         observation_id=None if row[6] is None else str(row[6]),
         actions=codec.decode_actions(str(actions)),
+        generation=None if row[8] is None else int(row[8]),
     )
 
 
@@ -205,6 +225,7 @@ def load_boundary(ledger: SqliteLedgerStore, handoff: Handoff, scan: Scan) -> Bo
         selected_request_seq = int(row[3])
         lineage: list[BoundaryCheckpoint] = []
         seen: set[str] = set()
+        heads: set[str] = set()
         proven = True
         while row is not None and not scan.reached:
             session_id, seq, generation, holder = str(row[1]), int(row[2]), row[8], row[9]
@@ -214,6 +235,7 @@ def load_boundary(ledger: SqliteLedgerStore, handoff: Handoff, scan: Scan) -> Bo
                 only = _admit(conn, row, scan)
                 if only is not None and only.checkpoint_id not in seen:
                     lineage.append(only)
+                    heads.add(only.checkpoint_id)
                 break
             rows = conn.execute(
                 f"SELECT {_META} FROM checkpoint WHERE session_id = ? AND seq <= ? "
@@ -229,6 +251,8 @@ def load_boundary(ledger: SqliteLedgerStore, handoff: Handoff, scan: Scan) -> Bo
                     break
                 seen.add(checkpoint.checkpoint_id)
                 lineage.append(checkpoint)
+                if item[0] == row[0]:
+                    heads.add(checkpoint.checkpoint_id)
             if scan.reached or int(generation) == 0:
                 break
             earlier = handoffs.get(int(generation))
@@ -244,6 +268,7 @@ def load_boundary(ledger: SqliteLedgerStore, handoff: Handoff, scan: Scan) -> Bo
             ):
                 proven = False
                 break
+        notes = _load_notes(ledger, conn, task.task_id, lineage, scan)
         return Boundary(
             handoff,
             task,
@@ -252,7 +277,54 @@ def load_boundary(ledger: SqliteLedgerStore, handoff: Handoff, scan: Scan) -> Bo
             tuple(lineage),
             sessions,
             proven,
+            frozenset(heads),
+            notes,
         )
+
+
+def _load_notes(
+    ledger: SqliteLedgerStore,
+    conn: sqlite3.Connection,
+    task_id: str,
+    lineage: list[BoundaryCheckpoint],
+    scan: Scan,
+) -> tuple[NoteRecord, ...]:
+    """Notes anchored inside the boundary, by the session that held the task then.
+
+    The anchor is a checkpoint of the note's own session, so a note written after the
+    handoff by a displaced session names a different holder and is left out, as is a
+    note whose anchor lies outside the boundary or that has no anchor at all.
+    """
+    if ledger.contract_version < 15 or not lineage or scan.reached:
+        return ()
+    by_id = {c.checkpoint_id: c for c in lineage}
+    marks = ", ".join("?" for _ in by_id)
+    rows = conn.execute(
+        "SELECT note_id, session_id, author, source, text, checkpoint_id, "
+        "holder_generation_at_commit, holder_session_id_at_commit, length(CAST(text AS BLOB)) "
+        f"FROM working_note WHERE task_id = ? AND checkpoint_id IN ({marks}) "
+        "AND session_id IS NOT NULL AND holder_session_id_at_commit = session_id "
+        "ORDER BY rowid DESC LIMIT ?",
+        (task_id, *by_id, MAX_SCAN_RECORDS + 1),
+    ).fetchall()
+    found: list[NoteRecord] = []
+    for row in rows:
+        anchor = by_id[str(row[5])]
+        if anchor.session_id != row[1] or anchor.generation != row[6]:
+            continue  # written in another holding period than its anchor's
+        if not scan.admit(int(row[8])):
+            break
+        found.append(
+            NoteRecord(
+                str(row[0]),
+                str(row[1]),
+                str(row[2]),
+                str(row[3]),
+                str(row[4]),
+                anchor.checkpoint_id,
+            )
+        )
+    return tuple(found)
 
 
 def revision_head(ledger: SqliteLedgerStore, boundary: Boundary) -> RevisionHead | None:
@@ -405,11 +477,14 @@ def _action_unit(boundary: Boundary, index: int, checkpoint: BoundaryCheckpoint,
 
 def _citations(refs: tuple[EvidenceRef, ...], boundary: Boundary) -> tuple[Citation, ...]:
     inside = {c.checkpoint_id for c in boundary.lineage}
+    noted = {n.note_id for n in boundary.notes}
     out = []
     for e in refs:
         cites = f"{e.kind.value}:{e.ref}"
         if e.kind.value == "checkpoint" and e.ref in inside:
             out.append(Citation(cites, "resolved", f"checkpoint:{e.ref}"))
+        elif e.kind.value == "note" and e.ref in noted:
+            out.append(Citation(cites, "resolved", f"note:{e.ref}"))
         elif e.kind.value in {"checkpoint", "note"}:
             out.append(Citation(cites, "unavailable"))
         else:
@@ -488,6 +563,30 @@ def _revision_units(boundary: Boundary, revision: Revision) -> list[Unit]:
     return out
 
 
+def _note_units(boundary: Boundary) -> list[Unit]:
+    index = {c.checkpoint_id: i for i, c in enumerate(boundary.lineage)}
+    return [
+        Unit(
+            ref=f"note:{note.note_id}",
+            type="working_note",
+            field=Field.NOTES,
+            session_id=note.session_id,
+            by=note.author,
+            text=note.text,
+            search_text=note.text,
+            paths=(),
+            order=(index[note.checkpoint_id], 500),
+            # After its segment's selected checkpoint: it may describe work that state lacks.
+            timing=(
+                "after_selected_checkpoint"
+                if note.checkpoint_id in boundary.heads
+                else "before_selected_checkpoint"
+            ),
+        )
+        for note in boundary.notes
+    ]
+
+
 def units(
     boundary: Boundary,
     revision: Revision | None,
@@ -506,6 +605,7 @@ def units(
     ]
     if revision is not None:
         found += _revision_units(boundary, revision)
+    found += _note_units(boundary)
     visible = []
     for unit in found:
         patterns = globs.get(unit.session_id)
@@ -542,6 +642,7 @@ __all__ = [
     "MAX_SCAN_RECORDS",
     "Boundary",
     "Citation",
+    "NoteRecord",
     "Revision",
     "RevisionHead",
     "Scan",

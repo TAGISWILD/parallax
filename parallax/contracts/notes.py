@@ -40,6 +40,12 @@ class WorkingNote:
     truncated: bool
     redactions: int  # how many secrets or paths were replaced
     recorded_at: str
+    # Contract v15, assigned inside the note's write transaction, never by the caller.
+    # ``checkpoint_id``: the session's latest checkpoint when the note was written.
+    # All None: written before anchoring existed, or by no session. Not placeable.
+    checkpoint_id: str | None = None
+    holder_generation_at_commit: int | None = None
+    holder_session_id_at_commit: str | None = None
 
     def __post_init__(self) -> None:
         if not self.text.strip():

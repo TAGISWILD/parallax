@@ -42,6 +42,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(12, "012_sync_intents.sql"),
     Migration(13, "013_sync_delivery.sql"),
     Migration(14, "014_sync_intent_origin.sql"),
+    Migration(15, "015_note_anchor.sql"),
 )
 
 UPGRADE_HINT = "Upgrade Parallax (pip install -U parallax-ctx) before writing to this store."
@@ -151,6 +152,14 @@ def _check_sync_schema(conn: sqlite3.Connection, tables: set[str], version: int)
         raise IncompatibleStoreError("sync schema does not match the store's contract version")
 
 
+def _check_note_anchor(conn: sqlite3.Connection, tables: set[str], version: int) -> None:
+    if "working_note" not in tables:
+        return
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(working_note)")}
+    if ("checkpoint_id" in columns) != (version >= 15):
+        raise IncompatibleStoreError("working note schema does not match the store's contract")
+
+
 def _pending_migrations(
     conn: sqlite3.Connection, version: int, migrations: Sequence[Migration]
 ) -> list[Migration]:
@@ -179,6 +188,7 @@ def _pending_migrations(
     _check_lineage(conn, version, migrations)
     if version >= 10:
         _check_sync_schema(conn, tables, version)
+        _check_note_anchor(conn, tables, version)
     return list(migrations[version:])
 
 

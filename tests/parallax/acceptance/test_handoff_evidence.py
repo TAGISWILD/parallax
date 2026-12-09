@@ -13,6 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from parallax.capture import identity
+from parallax.capture.notes import add_explicit
 from parallax.cli import app as cli_app
 from parallax.handoff.delivery import Destination, Field
 from parallax.store.sqlite import SqliteLedgerStore
@@ -581,3 +582,126 @@ def test_the_abrupt_stop_demo_runs(parallax_home: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "[test_run]" in result.stdout and "[rejected_approach]" in result.stdout
     assert not parallax_home.exists()  # the demo uses only its own disposable store
+
+
+# --------------------------------------------------------------------- notes
+
+
+def _note(capture: Capture, text: str, *, session: str | None = "cc-session-1") -> str:
+    """An explicit note by the agent's own session; returns its ID."""
+    with SqliteLedgerStore() as ledger:
+        found = None if session is None else ledger.find_session("claude_code", session)
+        note = add_explicit(
+            ledger,
+            capture.repo.path,
+            capture.task_id,
+            text,
+            "agent:claude",
+            None if found is None else found.session_id,
+        )
+        assert note is not None
+        return note.note_id
+
+
+def test_notes_inside_the_boundary_say_where_they_were_written(capture: Capture) -> None:
+    _stopped_agent(capture)
+    _note(capture, "Suspect the cookie domain, then try the proxy next.")
+    capture.hook("SessionEnd")  # a later checkpoint: the note now predates the selected one
+    _note(capture, "The last thing I did was rerun the redirect test.")
+    successor = _accept(capture)
+
+    brief = successor.brief()
+    notes = {i["text"]: i for i in brief["evidence"] if i["type"] == "working_note"}
+
+    assert notes["Suspect the cookie domain, then try the proxy next."]["timing"] == (
+        "before_selected_checkpoint"
+    )
+    assert notes["The last thing I did was rerun the redirect test."]["timing"] == (
+        "after_selected_checkpoint"
+    )
+    assert all(i["ref"].startswith("note:") and i["by"] == "agent:claude" for i in notes.values())
+    assert not any("not included" in line for line in brief["limitations"])
+    assert successor.search("proxy")["evidence"][0]["type"] == "working_note"
+
+
+def test_notes_that_cannot_be_placed_are_left_out(capture: Capture) -> None:
+    _stopped_agent(capture)
+    _note(capture, "A loose note with no session: quokka.", session=None)
+    with SqliteLedgerStore() as ledger, ledger.write_transaction() as db:
+        # A row as it exists after upgrading from before v15: no anchor at all.
+        db.execute(
+            "INSERT INTO working_note (note_id, task_id, session_id, source, hook, author, text, "
+            "original_chars, truncated, redactions, recorded_at) "
+            "VALUES ('01900000-0000-7000-8000-00000000000a', ?, NULL, 'explicit', NULL, "
+            "'agent:claude', 'An older note: wombat.', 20, 0, 0, '2026-12-01T00:00:00Z')",
+            (capture.task_id,),
+        )
+    successor = _accept(capture)
+
+    for word in ("quokka", "wombat"):
+        assert successor.search(word)["status"] == "empty"
+    assert not [i for i in successor.brief()["evidence"] if i["type"] == "working_note"]
+
+
+def test_a_displaced_holders_late_note_and_the_successors_own_stay_out(capture: Capture) -> None:
+    _stopped_agent(capture)
+    successor = _accept(capture)
+
+    _note(capture, "Written late by the old agent: zanzibar.")  # the holder is now the successor
+    with SqliteLedgerStore() as ledger:
+        mine = ledger.find_session("codex", "successor-thread")
+        assert mine is not None
+        add_explicit(
+            ledger,
+            capture.repo.path,
+            capture.task_id,
+            "My own view: numbat.",
+            "agent:codex",
+            mine.session_id,
+        )
+
+    for word in ("zanzibar", "numbat"):
+        assert successor.search(word)["status"] == "empty"
+    assert not [i for i in successor.brief()["evidence"] if i["type"] == "working_note"]
+
+
+def test_notes_need_their_own_approval_and_respect_exclusions(capture: Capture) -> None:
+    _stopped_agent(capture)
+    _note(capture, "Suspect the cookie domain: pangolin.")
+    successor = _accept(capture, approve=False)
+    _approve(fields=EVIDENCE_FIELDS - {Field.NOTES})
+
+    held_back = successor.search("pangolin")
+    assert held_back["status"] == "empty" and "notes" in held_back["approval"]
+
+    _approve()  # now with notes
+    assert successor.search("pangolin")["evidence"]
+    capture.repo.write("pyproject.toml", '[tool.prism]\nparallax_exclude = ["**/*cookie*"]\n')
+    assert successor.search("pangolin")["status"] == "empty"
+
+
+def test_an_authors_citation_of_an_eligible_note_resolves(capture: Capture) -> None:
+    _stopped_agent(capture)
+    note_id = _note(capture, "Checked the cookie flags by hand.")
+    _save_understanding(
+        capture,
+        {
+            "goal": "Fix the login redirect",
+            "summary": "short",
+            "claims": [
+                {
+                    "text": "the cookie theory holds",
+                    "status": "hypothesis",
+                    "evidence": [{"kind": "note", "ref": note_id}],
+                }
+            ],
+        },
+    )
+    successor = _accept(capture)
+
+    found = successor.search("cookie theory holds")["evidence"]
+    claim = next(i for i in found if i["type"] == "claim")
+
+    assert claim["citations"] == [
+        {"cites": f"note:{note_id}", "state": "resolved", "ref": f"note:{note_id}"}
+    ]
