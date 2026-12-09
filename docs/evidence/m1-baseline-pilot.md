@@ -5,13 +5,15 @@
 | | |
 |---|---|
 | Product commit | `ae72107f45ce4a87010755a75a92d406ba61d0e6` |
-| Harness commit | `346ba106e5821f76091bf8d7cbae3d089b1548cb` (clean tree). `baseline_pilot.py` is unchanged since; only `demo_support.py` gained a path-scrubbing fix for the committed records. |
+| Harness commit | `346ba106e5821f76091bf8d7cbae3d089b1548cb` (clean tree). Subsequent review fixes changed the harness; the historical results below were not rerun. |
 | Run | 2026-12-09, about 22:00 to 22:05 UTC, Windows 11 |
 | Successor | Claude Code `2.1.337`, model `claude-sonnet-5-5`, headless, same allowed tools in every arm (Parallax tools only in the `handoff` arm) |
 | Records | [`m1-baseline-pilot-results.json`](m1-baseline-pilot-results.json) |
 | Reproduce | `python tests/benchmarks/parallax/baseline_pilot.py --out OUT --root EMPTY_DIR` (about $1 and five minutes) |
 
 ## Design
+
+The recorded harness did not fully isolate global app hooks or transcript lookup. See the [isolation limits and review follow-up](m1-real-task-demo.md#how-to-reproduce). The current harness fixes those paths and POSIX consent permissions. The recorded pilot remains historical evidence with those limits; it is not a run of the corrected harness.
 
 Three tiny Node tasks, each interrupted part-way: `paging` (off-by-one cursor, plus a half-done fix), `slug` (accent transliteration, half done), `backoff` (exponent off by one, plus an abandoned experiment). In `backoff`, a later commit changes the configuration values the handover quotes, so a successor that trusts the handover without checking would reuse stale information. A hidden verifier, never shown to the successor, decides success; it also fails a solution that hard-codes the stale values.
 

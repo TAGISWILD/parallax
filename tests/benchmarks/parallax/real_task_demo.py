@@ -20,8 +20,9 @@ Usage (from the repository root, inside an environment with ``pip install -e .``
     python tests/benchmarks/parallax/real_task_demo.py protocol --out OUT
     python tests/benchmarks/parallax/real_task_demo.py live --out OUT
 
-The sandbox lives under ``--root`` (default: a temporary directory). Nothing outside it and
-``--out`` is written. Authentication files are never read or copied.
+Parallax state lives under ``--root`` (default: a temporary directory), with evidence
+under ``--out``. The apps retain their normal authentication and session-log behaviour;
+the harness never copies authentication files. Host Parallax hooks are disabled.
 """
 
 from __future__ import annotations
@@ -321,7 +322,11 @@ def protocol_cases(root: Path, python: str | None = None) -> list[Check]:
             )
         )
         # Return the task to A: the generation moves again and B's late write is refused.
+        assert _holder(b) == {"adapter": "claude_code", "generation": 1, "you_are_holder": True}, (
+            f"O2 requires B to hold the task after a successful takeover: {taken}"
+        )
         back_preview = a.call("parallax_continue_preview")
+        assert "selection_token" in back_preview, f"O2 requires a takeover preview: {back_preview}"
         back = a.call(
             "parallax_continue_accept", {"selection_token": back_preview["selection_token"]}
         )
@@ -535,6 +540,7 @@ def live_demo(
     t0 = time.monotonic()
     run_a = run_codex(sb, PROMPT_A, out, "agent-a-codex", model=codex_model)
     record["agent_a"] = run_a.summary()
+    record["a_final_save"] = _call_essentials(run_a, "parallax_understanding_save")
     record["tree_after_a"] = git(sb.repo, "status", "--porcelain")
     record["test_after_a"] = _node_test(sb.repo)
 
@@ -588,10 +594,13 @@ def live_demo(
         allowed=["mcp__parallax__*"],
     )
     record["agent_c"] = run_c.summary()
+    record["c_read"] = _call_essentials(run_c, "parallax_understanding_read")
     record["wall_total_s"] = round(time.monotonic() - t0, 1)
     record["a_calls"] = parallax_calls(run_a)
     record["b_calls"] = parallax_calls(run_b)
     record["c_calls"] = parallax_calls(run_c)
+    record["failures"] = live_failures(record)
+    record["success"] = not record["failures"]
     dump(out / "live-record.json", record)
     return record
 
@@ -619,6 +628,7 @@ def _call_essentials(run: AppRun, tool: str) -> dict[str, Any] | None:
                 "handoff_id": body.get("handoff_id"),
                 "holder_generation": body.get("holder_generation"),
                 "saved": body.get("saved"),
+                "content_available": bool(body.get("content")),
                 "revision_no": body.get("revision_no") or understanding.get("revision_no"),
                 "labels": understanding.get("labels"),
                 "understanding_id": body.get("understanding_id")
@@ -632,6 +642,36 @@ def _call_essentials(run: AppRun, tool: str) -> dict[str, Any] | None:
                 ],
             }
     return None
+
+
+def live_failures(record: dict[str, Any]) -> list[str]:
+    """Machine-checkable milestones; task completion alone is not a handoff demo."""
+    failures = []
+    for key in ("agent_a", "agent_b", "agent_c"):
+        run = record.get(key) or {}
+        if run.get("exit_code") != 0 or run.get("timed_out", False):
+            failures.append(f"{key}: failed, timed out or missing")
+    if (record.get("test_before") or {}).get("exit_code") != 1:
+        failures.append("initial task test did not demonstrate the expected failure")
+    if (record.get("test_after_b") or {}).get("exit_code") != 0:
+        failures.append("successor's final task test failed or is missing")
+    for key in ("a_final_save", "b_final_save"):
+        saved = record.get(key) or {}
+        if saved.get("saved") is not True or saved.get("is_error") is not False:
+            failures.append(f"{key}: understanding save failed or is missing")
+    taken = record.get("b_accept") or {}
+    if taken.get("took_over") is not True or not taken.get("handoff_id") or taken.get("is_error"):
+        failures.append("successor did not accept the handoff")
+    saved_id = (record.get("b_final_save") or {}).get("understanding_id")
+    read = record.get("c_read") or {}
+    if (
+        not saved_id
+        or read.get("understanding_id") != saved_id
+        or read.get("is_error") is not False
+        or read.get("content_available") is not True
+    ):
+        failures.append("fresh app did not read the successor's saved understanding")
+    return failures
 
 
 def _revision_table(history: Any) -> list[dict[str, Any]]:
@@ -693,6 +733,10 @@ def main(argv: list[str] | None = None) -> int:
             claude_model=args.claude_model,
             codex_model=args.codex_model,
         )
+        failures = live_failures(record)
+        status |= int(bool(failures))
+        if failures:
+            print("Live demonstration FAILED: " + "; ".join(failures))
         print(
             json.dumps(
                 {k: record[k] for k in ("task_id", "test_before", "test_after_b", "wall_total_s")},

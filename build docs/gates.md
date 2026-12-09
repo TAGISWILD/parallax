@@ -23,7 +23,7 @@ Status words used in this repository, from weakest to strongest. A later word do
 | P3 qualification | #14 | Windows qualification evidence; three-task synthetic pilot of the Stage A arms (not the gate) | Unit matrix green | n/a | Scorecard not frozen; no consented task inventory |
 | P4 cards | #7 | Fixtures | Unit matrix green | No | M2 pending: no B evaluation run |
 | P5 distillation | #12, #13, #16 to #18 (worker, contracts v4 and v5, draft materialization). The former `p5/distillation` branch was squash-merged in #13 and has been deleted. | Fixtures | Unit matrix green | No | M2 pending: no ablations or held-out comparison run |
-| P6 team sync | #26, #27, #35 to #37, #40 | M3 local run (2026-12-07) and recovery validation (2026-12-08) | S09 access matrix and recovery job green; the full M3 suite (`gate.py M3`) has not run in hosted CI | No: installed apps still run `43f0010` (issue #32) | M3 open: staging restore drill and hosted Stage C pending |
+| P6 team sync | #26, #27, #35 to #37, #40 | M3 local run (2026-12-07) and recovery validation (2026-12-08) | S09 access matrix and recovery job green; the full M3 suite (`gate.py M3`) has not run in hosted CI | Local P6 upgrade to `fc5aaf5` recorded in #35; remaining live Codex/Claude verification is open in #32 | M3 open: staging restore drill and hosted Stage C pending |
 
 The unit matrix on PR #41 (run 48394886549) needed one rerun of the Windows Python 3.13 job after a 10-second PowerShell timeout in the credentials test; the timeout was raised to 60 seconds afterwards.
 
@@ -56,7 +56,7 @@ Neither installed app version is a pinned adapter version (decision D1 pins Clau
 
 ### Checks run for this evidence
 
-Python 3.14.4 on Windows 11, in a virtual environment installed with `pip install -e ".[dev]"` from the pull request's worktree (`python -I -c "import parallax"` resolved inside it). Source and tests are those of `fbfe9c0`; the later commits change documents only.
+Python 3.14.4 on Windows 11, in a virtual environment installed with `pip install -e ".[dev]"` from the pull request's worktree (`python -I -c "import parallax"` resolved inside it). These historical checks cover source and tests at `fbfe9c0`; subsequent review fixes also change the harness and are checked separately.
 
 | Check | Result |
 |---|---|
@@ -67,6 +67,8 @@ Python 3.14.4 on Windows 11, in a virtual environment installed with `pip instal
 | `pytest -q -p no:cacheprovider` (full suite) | Exit status 0, no failures or errors, 28 skips by progress count (the project's `-q` option hides pytest's summary line, so counts are approximate); 8 min 44 s |
 | `python tests/benchmarks/parallax/gate.py M1` | 34 passed in 26.5 s |
 | `tests/benchmarks/parallax/test_real_task_demo.py` | Passed in the full suite |
+
+The later review fixed POSIX consent permissions, isolated MCP transcript lookup and app-hook defaults, and added nonzero live-demo failure statuses with regression tests. The recorded live/pilot measurements were not rerun. Their original isolation limitations are documented in [the evidence record](../docs/evidence/m1-real-task-demo.md#how-to-reproduce); they do not certify the corrected harness or close a gate.
 
 ### M0: contracts frozen
 

@@ -1,10 +1,10 @@
 """Shared helpers for the real-task demonstration and the baseline pilot.
 
 Everything here runs in a *sandbox*: a scratch directory holding a throwaway Git
-repository and a private Parallax store (``PARALLAX_HOME``). The real user home, real
-stores and real authentication files are never read, copied or written. The real apps
-(Codex, Claude Code) keep using their own sign-in; only the Parallax MCP server they are
-pointed at runs against the sandbox store.
+repository and a private Parallax store (``PARALLAX_HOME``). MCP transcript lookup and
+Parallax configuration use a synthetic home. The real apps retain their own sign-in
+and normal session logs, while their Parallax hooks are disabled and store paths are
+pinned to the sandbox. The harness never copies authentication files.
 """
 
 from __future__ import annotations
@@ -145,6 +145,7 @@ class Sandbox:
         store, then pins the sandbox."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("PARALLAX")}
         env.update(PARALLAX="1", PARALLAX_HOME=str(self.store), PARALLAX_WORKSPACE=str(self.repo))
+        env.update(self.server_env())
         env.update(extra or {})
         return env
 
@@ -153,11 +154,14 @@ class Sandbox:
             "PARALLAX": "1",
             "PARALLAX_HOME": str(self.store),
             "PARALLAX_WORKSPACE": str(self.repo),
+            "PRISM_CONFIG_HOME": str(self.root / "prism-config"),
+            "HOME": str(self.root / "mcp-home"),
+            "USERPROFILE": str(self.root / "mcp-home"),
         }
 
     def write_consent(self, adapters: list[str]) -> Path:
         """What ``parallax setup`` writes after the person agrees (same file format)."""
-        self.store.mkdir(parents=True, exist_ok=True)
+        self.store.mkdir(parents=True, exist_ok=True, mode=0o700)
         quoted = ", ".join(f'"{a}"' for a in adapters)
         path = self.store / "understanding-consent.toml"
         path.write_text(
@@ -167,6 +171,7 @@ class Sandbox:
             f"adapters = [{quoted}]\n",
             encoding="utf-8",
         )
+        path.chmod(0o600)  # The production consent loader refuses group/other access on POSIX.
         return path
 
     def parallax(self, *args: str, extra_env: Mapping[str, str] | None = None) -> str:
@@ -396,6 +401,8 @@ def run_codex(
         str(sandbox.repo),
         "-c",
         "approval_policy=never",
+        "-c",
+        "features.hooks=false",
         "-o",
         str(last),
     ]
@@ -426,7 +433,7 @@ def run_codex(
             encoding="utf-8",
             timeout=timeout_s,
             cwd=str(sandbox.repo),
-            env=_app_env(),
+            env=_app_env(sandbox),
             check=False,
         )
         stdout, code = result.stdout, result.returncode
@@ -509,7 +516,14 @@ def run_claude(
         "Bash(git *)",
     ]
     command = [_which("claude"), "-p", "--output-format", "stream-json", "--verbose"]
-    command += ["--max-turns", str(max_turns), "--permission-mode", "default"]
+    command += [
+        "--max-turns",
+        str(max_turns),
+        "--permission-mode",
+        "default",
+        "--settings",
+        json.dumps({"disableAllHooks": True}),
+    ]
     if model:
         command += ["--model", model]
     if with_parallax:
@@ -531,7 +545,7 @@ def run_claude(
             encoding="utf-8",
             timeout=timeout_s,
             cwd=str(sandbox.repo),
-            env=_app_env(),
+            env=_app_env(sandbox),
             check=False,
         )
         stdout, code = result.stdout, result.returncode
@@ -595,9 +609,21 @@ def run_claude(
     )
 
 
-def _app_env() -> dict[str, str]:
-    """Real environment (the apps need their own sign-in) minus any Parallax variables."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("PARALLAX")}
+def _app_env(sandbox: Sandbox) -> dict[str, str]:
+    """Keep app sign-in, but disable host capture and fence its default store paths.
+
+    The explicit MCP child gets PARALLAX=1 and a synthetic HOME via server_env().
+    An ordinary app hook inherits PARALLAX=0; even a wrapper enabling it again has
+    sandbox store/config paths rather than the person's production defaults.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PARALLAX")}
+    env.update(
+        PARALLAX="0",
+        PARALLAX_HOME=str(sandbox.store),
+        PARALLAX_WORKSPACE=str(sandbox.repo),
+        PRISM_CONFIG_HOME=str(sandbox.root / "prism-config"),
+    )
+    return env
 
 
 def _scrub(command: list[str]) -> list[str]:
