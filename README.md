@@ -8,7 +8,7 @@ Parallax is being built to let you continue a coding task in another agent witho
 
 Under active development. The repository includes SQLite storage, Claude Code and Codex adapters, task handoff, working notes, repository context, distillation, and a Tandem sync client. See the milestone gates for recorded validation results and the build plan for remaining work.
 
-The Python package is named `parallax-ctx`. The command is `parallax`.
+The Python package is named `parallaxio`. The command is `parallax`.
 
 ## Requirements
 
@@ -17,7 +17,13 @@ The Python package is named `parallax-ctx`. The command is `parallax`.
 
 ## 📦 Installation
 
-Install from source:
+Once the first PyPI release is published, install with Python 3.10 or later:
+
+```sh
+python -m pip install parallaxio
+```
+
+Or install from source:
 
 ```sh
 git clone https://github.com/TAGISWILD/parallax.git

@@ -612,7 +612,7 @@ def build_plan(env: Env, options: Options) -> Plan:
         plan.warnings.append(
             f"Parallax is running from a temporary environment ({env.python}); the apps would "
             "lose the server when it is cleaned up. Install it persistently first "
-            "(`uv tool install parallax-ctx` or `pipx install parallax-ctx`), then rerun setup."
+            "(`uv tool install parallaxio` or `pipx install parallaxio`), then rerun setup."
         )
     plan.warnings.extend(_store_warnings(env, options.store))
     return plan

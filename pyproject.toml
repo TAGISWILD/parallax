@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "parallax-ctx"
+name = "parallaxio"
 version = "0.0.1"
 description = "Parallax: safe cross-agent handoff and decision memory with private local repository context"
 readme = "README.md"
