@@ -815,3 +815,84 @@ def test_withdrawn_parent_is_not_handed_off(repo: Path) -> None:
     assert accepted["took_over"], accepted
     assert "earlier revision" not in accepted["content"]
     assert "Make cursor a required query parameter" not in accepted["content"]
+
+
+def test_source_location_suffix_is_withheld_through_save_and_read(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    claude.call("parallax_task_start", goal="trace a config crash")
+    content = {**DISCOVERY, "summary": "The crash points at .env:12 where the token is read"}
+    saved = claude.save(
+        content, {"expected_parent_id": None, "expected_generation": 0, "request_seq": 1}
+    )
+    assert "summary" in saved["withheld_fields"]
+    _approve_codex()
+    codex = App(repo, "codex", "26.1013")
+    preview = codex.call("parallax_continue_preview")
+    accepted = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert accepted["took_over"], accepted
+    assert ".env:12" not in json.dumps(accepted)
+
+
+def _cross_worktree(repo: Path) -> tuple[App, str, dict[str, Any]]:
+    other = repo.parent / f"{repo.name}-b"
+    GitRepo(repo).git("worktree", "add", "-b", "worktree-b", str(other))
+    with SqliteLedgerStore() as ledger:
+        identity.register(other, ledger)
+    claude = App(repo, "claude-code", "2.1.330")
+    first = _first_save(claude)
+    task_id = claude.call("parallax_status")["selected_task"]["task_id"]
+    return App(other, "codex", "26.1013"), task_id, first
+
+
+def _continue_and_save_delta(codex: App, task_id: str, first: dict[str, Any]) -> dict[str, Any]:
+    _approve_codex()
+    codex.call("parallax_task_select", task_id=task_id)
+    preview = codex.call("parallax_continue_preview")
+    accepted = codex.call("parallax_continue_accept", selection_token=preview["selection_token"])
+    assert accepted["took_over"], accepted
+    _save_delta(codex, accepted)
+    read = codex.call("parallax_understanding_read")
+    assert not read["_is_error"], read
+    return read
+
+
+def test_ancestor_from_another_worktree_obeys_its_current_source_policy(repo: Path) -> None:
+    claude = App(repo, "claude-code", "2.1.330")
+    started = claude.call("parallax_task_start", goal="Fix intermittent 500s from /api/orders")
+    other = repo.parent / f"{repo.name}-b"
+    GitRepo(repo).git("worktree", "add", "-b", "worktree-b", str(other))
+    with SqliteLedgerStore() as ledger:
+        identity.register(other, ledger)
+    first = claude.save(
+        {**DISCOVERY, "summary": "Root cause is in original-client-only.txt"},
+        {"expected_parent_id": None, "expected_generation": 0, "request_seq": 1},
+    )
+    assert first["saved"] and first["withheld_fields"] == [], first
+    # The source worktree excludes the file after the revision was saved; the
+    # destination worktree does not.
+    (repo / "pyproject.toml").write_text(
+        '[tool.prism]\nparallax_exclude = ["original-client-only.txt"]\n'
+    )
+    read = _continue_and_save_delta(App(other, "codex", "26.1013"), started["task_id"], first)
+    assert "original-client-only" not in json.dumps(read)
+    summary = [o for o in read["omitted"] if o["field"] == "revision[1].summary"]
+    assert len(summary) == 1 and summary[0]["reason"] == "excluded", read["omitted"]
+    assert summary[0]["source_session"]  # provenance stays attached
+    # Other items from the same ancestor still arrive.
+    assert "Make cursor a required query parameter" in read["content"]
+
+
+def test_ancestor_with_unverifiable_source_policy_is_withheld(repo: Path) -> None:
+    codex, task_id, first = _cross_worktree(repo)
+    with SqliteLedgerStore() as ledger:
+        ledger.conn.execute(
+            "UPDATE worktree SET last_seen_path=? WHERE last_seen_path=?",
+            (str(repo / "missing"), str(repo)),
+        )
+    read = _continue_and_save_delta(codex, task_id, first)
+    assert "earlier revision" not in read["content"]
+    assert "Make cursor a required query parameter" not in read["content"]
+    assert any(
+        o["field"] == "revision[1]" and o["reason"] == "source_policy_unavailable"
+        for o in read["omitted"]
+    )

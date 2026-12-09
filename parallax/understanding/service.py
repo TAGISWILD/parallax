@@ -698,14 +698,44 @@ class UnderstandingService:
         pairs = understanding_blocks(record)
         omitted = [{"field": p, "reason": "withheld_at_save"} for p in record.withheld]
         # Newest first, so a tight budget drops the oldest earlier items first.
-        earlier = earlier_revisions(record, self.store.history(record.task_id))
+        earlier: list[Understanding] = []
         seen = {block.text for _p, block in pairs}
-        for previous in earlier:
-            pairs.extend(earlier_blocks(previous, seen))
+        for previous in earlier_revisions(record, self.store.history(record.task_id)):
+            source = {"source_session": previous.session_id}
             omitted.extend(
-                {"field": f"revision[{previous.revision_no}].{p}", "reason": "withheld_at_save"}
+                {
+                    "field": f"revision[{previous.revision_no}].{p}",
+                    "reason": "withheld_at_save",
+                    **source,
+                }
                 for p in previous.withheld
             )
+            # An ancestor may come from another worktree whose exclusions changed
+            # after it was saved: apply its current source policy as well as the
+            # destination's, and withhold the whole revision if it cannot be verified.
+            try:
+                policy = (
+                    *self._source_globs(self.ledger.session(previous.session_id)),
+                    *globs,
+                )
+            except Exception:
+                omitted.append(
+                    {
+                        "field": f"revision[{previous.revision_no}]",
+                        "reason": "source_policy_unavailable",
+                        **source,
+                    }
+                )
+                continue
+            carried = False
+            for path, block in earlier_blocks(previous, seen):
+                if any(is_excluded(s, policy) for s in (block.text, *block.paths)):
+                    omitted.append({"field": path, "reason": "excluded", **source})
+                    continue
+                pairs.append((path, block))
+                carried = True
+            if carried:
+                earlier.append(previous)
         if Field.UNDERSTANDING not in approval.fields:
             return "", [{"field": "understanding", "reason": "not_approved_for_destination"}]
         result = deliver(
