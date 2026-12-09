@@ -31,3 +31,13 @@ The reviewer receives only the shuffled-by-opaque-ID evidence sheet. Return an a
 For native Codex transcripts, run PRISM's existing `python -m tests.benchmarks.agent_measure TRANSCRIPT --output summary.json` in the PRISM checkout. Import its measurements here with `python tests/benchmarks/parallax/run.py usage summary.json`. The importer subtracts cached tokens from total input once. Record other resource and operator measurements separately. [PRISM measurement implementation](https://github.com/Aashutosh-Mahajan/prism/blob/main/tests/benchmarks/agent_measure.py)
 
 The candidate scorecard counts first correct action only on verified successful attempts. Compare each baseline and cache condition separately. Percentile intervals resample entire task families, keeping repeated attempts and both arms together. For harm, the exact upper bound uses independent exposed families with any event of the given severity; repeated trials within a family add no independent safety evidence. A twelve-task pilot may therefore hold automatic reuse even with zero observed harm. Confirm the candidate margins and workload with the owners, merge and tag the scorecard, then reuse its digest for held-out runs. A statistical pass still requires the acceptance fixtures, operating budgets and recorded demo.
+
+## Handoff evidence comparison (inputs only)
+
+`evidence_arms.py` renders the three successor inputs for one accepted handoff in a store you control: the existing handoff alone, plus the evidence brief, plus the brief and a note that `parallax_handoff_search` is available.
+
+```text
+python tests/benchmarks/parallax/evidence_arms.py --cwd CHECKOUT --handoff HANDOFF_ID --out DIR
+```
+
+It runs no agent and records no result. Scoring this comparison needs a stage in `run.py` and agreed scorecard margins; the scorecard is frozen and shared, so neither is added here. See `docs/handoff-evidence.md`.

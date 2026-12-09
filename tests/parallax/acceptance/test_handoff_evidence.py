@@ -581,3 +581,24 @@ def test_the_abrupt_stop_demo_runs(parallax_home: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "[test_run]" in result.stdout and "[rejected_approach]" in result.stdout
     assert not parallax_home.exists()  # the demo uses only its own disposable store
+
+
+def test_the_evaluation_kit_renders_three_nested_inputs(capture: Capture) -> None:
+    from tests.benchmarks.parallax.evidence_arms import ARMS, render_arms
+
+    _stopped_agent(capture)
+    _save_understanding(
+        capture, _understanding("quokka summary", "quokka idea", "run the redirect test")
+    )
+    successor = _accept(capture)
+
+    arms = render_arms(capture.repo.path, successor.handoff_id)
+
+    assert tuple(arms) == ARMS
+    plain, brief, searchable = (arms[name] for name in ARMS)
+    assert brief.startswith(plain.rstrip()) and searchable.startswith(brief.rstrip())
+    assert "Evidence brief:" not in plain and "Evidence brief:" in brief
+    assert "run the redirect test" in brief and "run the redirect test" not in plain
+    assert "parallax_handoff_search" in searchable and "parallax_handoff_search" not in brief
+    with pytest.raises(ValueError, match="no such handoff"):
+        render_arms(capture.repo.path, "01900000-0000-7000-8000-000000000000")
