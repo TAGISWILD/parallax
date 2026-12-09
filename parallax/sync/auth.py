@@ -15,7 +15,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from parallax.sync.transport import SyncReadError, _NoRedirect, tandem_origin
+from parallax.sync.transport import _HTTP_USER_AGENT, SyncReadError, _NoRedirect, tandem_origin
 
 _SCOPES = ("parallax:read", "parallax:publish")
 
@@ -88,7 +88,7 @@ def sign_in(
     request = Request(
         origin + "/api/auth/cli/token",
         data=json.dumps({"code": code, "code_verifier": verifier}).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "User-Agent": _HTTP_USER_AGENT},
     )
     try:
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=15) as response:

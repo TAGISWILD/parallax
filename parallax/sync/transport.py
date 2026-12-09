@@ -12,6 +12,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from parallax import __version__
+
+_HTTP_USER_AGENT = f"parallax-ctx/{__version__}"
+
 Scalar = str | int | float | bool | None
 
 
@@ -164,7 +168,7 @@ class TandemTransport:
     def _request(
         self, path: str, body: dict[str, object] | None = None
     ) -> tuple[int, dict[str, object]]:
-        headers = {"Authorization": f"Bearer {self._token}"}
+        headers = {"Authorization": f"Bearer {self._token}", "User-Agent": _HTTP_USER_AGENT}
         raw = None
         if body is not None:
             raw = json.dumps(body, allow_nan=False).encode()
