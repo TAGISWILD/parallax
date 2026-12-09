@@ -6,7 +6,7 @@ recording with Dhruv and P3's qualification/evaluation is still required for M1.
 
 ## Setup and explicit session binding
 
-Install `parallax-ctx` in a Python 3.10+ environment. Set `PARALLAX=1`. The default is
+Install `parallaxio` in a Python 3.10+ environment. Set `PARALLAX=1`. The default is
 inert, including hook paths. Keep app data on a private local filesystem, outside
 checkouts, network shares and cloud-synced folders. `PARALLAX_HOME` overrides its
 location. Place `--cwd PATH` **before** the command when working from elsewhere.

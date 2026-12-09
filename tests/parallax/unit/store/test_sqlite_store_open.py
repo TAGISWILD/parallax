@@ -217,7 +217,7 @@ def _set_version(path: Path, version: int) -> None:
 def test_old_writer_is_refused(parallax_home: Path) -> None:
     SqliteLedgerStore().close()
     _set_version(parallax_home / DB_FILENAME, CONTRACT_VERSION + 1)
-    with pytest.raises(IncompatibleStoreError, match="pip install -U parallax-ctx"):
+    with pytest.raises(IncompatibleStoreError, match="pip install -U parallaxio"):
         SqliteLedgerStore()
 
 

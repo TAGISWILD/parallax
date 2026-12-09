@@ -14,7 +14,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from parallax import __version__
 
-_HTTP_USER_AGENT = f"parallax-ctx/{__version__}"
+_HTTP_USER_AGENT = f"parallaxio/{__version__}"
 
 Scalar = str | int | float | bool | None
 

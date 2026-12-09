@@ -18,7 +18,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -404,6 +404,7 @@ _COLS = (
     "note_id, task_id, session_id, source, hook, author, text, original_chars, truncated, "
     "redactions, recorded_at"
 )
+_ANCHOR_COLS = ", checkpoint_id, holder_generation_at_commit, holder_session_id_at_commit"
 
 
 def _row(row: tuple[Any, ...]) -> WorkingNote:
@@ -419,6 +420,9 @@ def _row(row: tuple[Any, ...]) -> WorkingNote:
         truncated=bool(row[8]),
         redactions=int(row[9]),
         recorded_at=row[10],
+        checkpoint_id=row[11],
+        holder_generation_at_commit=row[12],
+        holder_session_id_at_commit=row[13],
     )
 
 
@@ -467,8 +471,26 @@ class NotesStore:
                 ).fetchone()
                 if row is None or row[0] != task_id:
                     raise InvalidRecordError("the session does not belong to the task")
+                # Where the note stands, read inside this transaction: after the session's
+                # latest checkpoint, under the task's current holder. A caller cannot set it.
+                tip = conn.execute(
+                    "SELECT checkpoint_id FROM checkpoint WHERE session_id = ? "
+                    "ORDER BY seq DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                holder = conn.execute(
+                    "SELECT holder_generation, holder_session_id FROM task WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                note = replace(
+                    note,
+                    checkpoint_id=None if tip is None else str(tip[0]),
+                    holder_generation_at_commit=None if holder[1] is None else int(holder[0]),
+                    holder_session_id_at_commit=None if holder[1] is None else str(holder[1]),
+                )
             conn.execute(
-                f"INSERT INTO working_note ({_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO working_note ({_COLS}{_ANCHOR_COLS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     note.note_id,
                     note.task_id,
@@ -481,13 +503,20 @@ class NotesStore:
                     int(note.truncated),
                     note.redactions,
                     note.recorded_at,
+                    note.checkpoint_id,
+                    note.holder_generation_at_commit,
+                    note.holder_session_id_at_commit,
                 ),
             )
         return note
 
     def for_task(self, task_id: str, limit: int | None = None) -> list[WorkingNote]:
         """Notes of a task, newest first."""
-        sql = f"SELECT {_COLS} FROM working_note WHERE task_id = ? ORDER BY recorded_at DESC, rowid DESC"
+        anchors = _ANCHOR_COLS if self.ledger.contract_version >= 15 else ", NULL, NULL, NULL"
+        sql = (
+            f"SELECT {_COLS}{anchors} FROM working_note WHERE task_id = ? "
+            "ORDER BY recorded_at DESC, rowid DESC"
+        )
         args: tuple[Any, ...] = (task_id,)
         if limit is not None:
             sql += " LIMIT ?"

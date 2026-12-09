@@ -548,7 +548,9 @@ def _legacy_v12_queue(cards: Cards) -> tuple[Path, CardRevision, str]:
     """A real v12 store holding one attempted, unbound submission of a lost login."""
     import sqlite3
 
+    from parallax.contracts.schema import load_schema
     from parallax.store.limits import DB_FILENAME
+    from parallax.store.migrate import split_statements
 
     revision = _concluded(cards)
     reviewed = team_fields(preview(cards.store, revision, "team"))
@@ -558,6 +560,10 @@ def _legacy_v12_queue(cards: Cards) -> tuple[Path, CardRevision, str]:
     db.execute("ALTER TABLE sync_intent DROP COLUMN origin")
     db.execute("ALTER TABLE outbox DROP COLUMN card_id")
     db.execute("ALTER TABLE outbox DROP COLUMN attempted")
+    # A v12 store has the v6 notes table: the v15 anchor columns do not exist yet.
+    db.execute("DROP TABLE working_note")
+    for statement in split_statements(load_schema("006_working_notes.sql")):
+        db.execute(statement)
     db.execute("UPDATE schema_meta SET value='12' WHERE key='contract_version'")
     source = Outbox.source_id("repo", revision.card_id)
     publication = Outbox._publication_id("repo", revision.card_id)
