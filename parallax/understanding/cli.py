@@ -9,12 +9,21 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
 
+from parallax.contracts.store import StoreError
 from parallax.contracts.understanding import content_to_dict
+from parallax.understanding.retrieval import (
+    DEFAULT_LIMIT,
+    EVIDENCE_FIELDS,
+    MAX_LIMIT,
+    HandoffEvidence,
+    render,
+)
 
 app = typer.Typer(help="Inspect, approve and withdraw agent-authored task understanding.")
 
@@ -38,19 +47,89 @@ def approve(
     ],
     version: Annotated[str, typer.Option(help="The app's client version")],
     point: Annotated[Literal["mcp", "http"], typer.Option(help="Exact delivery boundary")] = "mcp",
+    evidence: Annotated[
+        bool,
+        typer.Option(
+            "--evidence",
+            help="Also share recorded actions, test results, checkpoint and capture coverage",
+        ),
+    ] = False,
 ) -> None:
     """Approve understanding for one exact app, version and delivery boundary."""
     from parallax.handoff.delivery import Destination, Field
     from parallax.store.paths import ensure_store_root
     from parallax.understanding.service import grant_approval
 
+    fields = frozenset({Field.UNDERSTANDING})
+    if evidence:
+        fields |= EVIDENCE_FIELDS
     root = ensure_store_root(None)
-    path = grant_approval(
-        root.resolve(),
-        Destination(adapter, provider, point, version),
-        frozenset({Field.UNDERSTANDING}),
-    )
+    path = grant_approval(root.resolve(), Destination(adapter, provider, point, version), fields)
     _emit({"approved": True, "file": str(path), "adapter": adapter, "version": version})
+
+
+Handoff = Annotated[str, typer.Option("--handoff", help="Handoff ID from the accepted takeover")]
+Provider = Annotated[str, typer.Option("--provider", help="Destination provider")]
+Allowed = Annotated[list[str] | None, typer.Option("--allow-field")]
+
+
+def _evidence(
+    ctx: typer.Context,
+    provider: str,
+    allow: list[str] | None,
+    run: Callable[[HandoffEvidence], dict[str, object]],
+) -> None:
+    """Same service as MCP; approvals follow ``parallax resume``."""
+    from parallax.handoff.approval_config import load_approval
+    from parallax.handoff.delivery import Approval, Destination, Field
+    from parallax.store.sqlite import SqliteLedgerStore
+
+    try:
+        extra = frozenset(Field(name) for name in allow or ())
+        with SqliteLedgerStore(mode="cli", read_only=True) as ledger:
+            root = ledger.root.resolve()
+            service = HandoffEvidence(
+                _cwd(ctx),
+                ledger,
+                destination_for=lambda s: Destination(
+                    s.adapter, provider, "cli", s.adapter_version
+                ),
+                approve=lambda d: Approval(d, load_approval(root, d).fields | extra),
+                approval_hint=lambda _d, missing: (
+                    "Not approved. Add: "
+                    + " ".join(f"--allow-field {f.value}" for f in sorted(missing, key=str))
+                ),
+            )
+            typer.echo(render(run(service)))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    except StoreError:
+        typer.echo(render({"status": "unavailable", "evidence": []}))
+        raise typer.Exit(1) from None
+
+
+@app.command("brief")
+def brief(
+    ctx: typer.Context,
+    handoff: Handoff,
+    provider: Provider = "local",
+    allow: Allowed = None,
+) -> None:
+    """Show the recorded evidence behind an accepted handoff. Read-only."""
+    _evidence(ctx, provider, allow, lambda service: service.brief(handoff))
+
+
+@app.command("search")
+def search(
+    ctx: typer.Context,
+    handoff: Handoff,
+    query: Annotated[str, typer.Option("--query", help="Filename, symbol, test or keyword")],
+    limit: Annotated[int, typer.Option(min=1, max=MAX_LIMIT)] = DEFAULT_LIMIT,
+    provider: Provider = "local",
+    allow: Allowed = None,
+) -> None:
+    """Search the recorded evidence of an accepted handoff. Read-only."""
+    _evidence(ctx, provider, allow, lambda service: service.search(handoff, query, limit))
 
 
 @app.command("history")

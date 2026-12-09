@@ -21,3 +21,25 @@ Use a scratch Git repo with invented task content. Record the full CLI version a
 2. From the project root, run `python tests/benchmarks/parallax/sanitize.py RAW DEST`, where `DEST` is `tests/parallax/fixtures/adapters/<adapter>/<exact-version>/<scenario>.jsonl`. Create the version directory first. Check each result against the private source for preserved event order, identifier relationships, outcomes, and relevant tool semantics. Unknown fields and free text receive scenario-local aliases. Extend the sanitizer and its tests when a newly observed shape needs special handling.
 3. Import `replay` from `tests.parallax.fixtures` and call `replay(adapter, version, scenario)` to normalize the sanitized sequence offline with a deterministic clock. Assert expected events for the recorded case. The existing single-event JSON fixtures are provisional regression examples.
 4. Write a `manifest.toml` matching `CapabilityManifest` for the exact version. Reference the reviewed recordings, list omissions, and retain `unknown` for unverified behavior. Record the approved pin in D1 and coordinate the runtime manifest and exact-version match with P1 before enabling capture or delivery. Repeat qualification for each new version.
+
+## Local macOS recordings (5 December 2026)
+
+- Codex CLI 0.161.0: real `exec` run emitted session start, prompt,
+  `apply_patch`, Bash and stop. Bash returned plain text without a structured
+  exit code; command outcome remains UNKNOWN. `update_plan` was unavailable.
+- Claude Code 2.1.317: real print-mode runs emitted session start, prompt,
+  Write, Bash, PostToolUseFailure, stop and session end. A failed-login run
+  emitted StopFailure with authentication_failed; this is not a rate-limit test.
+- Both runs used a disposable Git repository and invented content. Sanitized
+  recordings and exact-version manifests are stored in the version directories.
+  Delivery injection, plans, compaction, forced shutdown, other platforms and
+  complete coverage are unverified. Earlier Windows manifests remain unchanged.
+
+`scripts/parallax_local_hook.py ADAPTER EVENT` is a capture-only local bridge.
+Invoke it with an absolute Python interpreter and `PARALLAX_HOST_BINARY` pointing
+  to the actual host executable. It detects the installed version every time,
+  refuses unrecorded versions and never enables cards, distillation or sync.
+  It uses the normal flag resolver, honoring project/user opt-outs and requiring
+  explicit opt-in. It refuses every payload version that disagrees with the
+  probed executable.
+  Register and select a task with the CLI before expecting capture.
