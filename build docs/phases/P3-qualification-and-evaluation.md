@@ -6,7 +6,7 @@
 | **Wave** | 1 (weeks 1 to 3); runs the M1 gate |
 | **v5 stage** | 0 |
 | **Branch prefix** | `p3/` |
-| **Status** | Windows qualification evidence and evaluation tooling available. Consented task intake, owner scorecard freeze and M1 evaluation pending. |
+| **Status** | Windows qualification evidence and evaluation tooling available. A three-task synthetic pilot of the Stage A arms ran on 2026-12-09 ([evidence](../../docs/evidence/m1-baseline-pilot.md)); it is not the gate. Consented task intake, owner scorecard freeze ([checklist](../../docs/evidence/scorecard-freeze-checklist.md)) and the M1 evaluation are pending. |
 
 ## Goal
 
