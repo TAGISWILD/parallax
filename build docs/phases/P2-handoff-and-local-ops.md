@@ -6,7 +6,7 @@
 | **Wave** | 1 (weeks 1 to 3); optional A2 slices after M1 |
 | **v5 stage** | A, handoff half; A2 (optional) |
 | **Branch prefix** | `p2/` |
-| **Status** | S01–S10 implemented and independently reviewed; owner approval, cross-platform CI and live M1 pending |
+| **Status** | Merged (S01–S10 in #4 to #10). Hosted unit matrix green. Owner approval of the M1 gate, the scored real-task comparison and the recorded live demo are pending. |
 
 ## Goal
 

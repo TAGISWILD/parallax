@@ -2,6 +2,31 @@
 
 A gate passes only when its fixtures are green in CI and the result is recorded here with the commit SHA. See 00-overview §3.
 
+## Where each phase stands (2026-12-10, `main` at `d1da86d`)
+
+Status words used in this repository, from weakest to strongest. A later word does not imply an earlier one was skipped, and none implies a gate has passed.
+
+| Word | Means |
+|---|---|
+| **Implemented** | The code exists and its own tests pass. |
+| **Merged** | It is on `main`. |
+| **Tested locally** | The relevant suite or acceptance script ran on a developer machine; the run is recorded here or in the PR. |
+| **Hosted CI green** | The GitHub Actions job passed on a commit of `main` or a PR into it. |
+| **Deployed** | The installed apps and stores use it. |
+| **Gate passed** | The row for it in the table below says so, with a commit SHA. |
+
+| Phase | Merged to `main` | Tested locally | Hosted CI | Deployed | Gate |
+|---|---|---|---|---|---|
+| P0 contracts | #1, #3 | Contract suite | Unit matrix green on PRs through #41 | No | M0 pending: owner approvals are not recorded |
+| P1 capture | #2, #19, #21 | M1 scripted demo, 34 tests (2026-12-05) | Unit matrix green | No | M1 pending |
+| P2 handoff and ops | #4 to #6, #8, #10, #20, #22, #38, #39, #41 | M1 scripted demo; real Codex to Claude Code CLI handoff (2026-12-09, not scored) | Unit matrix green | No | M1 pending |
+| P3 qualification | #14 | Windows qualification evidence | Unit matrix green | n/a | Scorecard not frozen |
+| P4 cards | #7 | Fixtures | Unit matrix green | No | M2 pending: no B evaluation run |
+| P5 distillation | #12, #13, #16 to #18 (worker, contracts v4 and v5, draft materialization). The `p5/distillation` branch still holds unmerged commits. | Fixtures | Unit matrix green | No | M2 pending: no ablations or held-out comparison run |
+| P6 team sync | #26, #27, #35 to #37, #40 | M3 local run (2026-12-07) and recovery validation (2026-12-08) | S09 access matrix and recovery job green; the full M3 suite (`gate.py M3`) has not run in hosted CI | No: installed apps still run `43f0010` (issue #32) | M3 open: staging restore drill and hosted Stage C pending |
+
+The unit matrix on PR #41 (run 48394886549) needed one rerun of the Windows Python 3.13 job after a 10-second PowerShell timeout in the credentials test; the timeout was raised to 60 seconds afterwards.
+
 | Milestone | Gate | Result | Commit | Date | Recorded by | Evidence link |
 |---|---|---|---|---|---|---|
 | M0 | Contracts frozen | _pending_ | | | | |

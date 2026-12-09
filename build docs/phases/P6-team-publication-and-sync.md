@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | **Implementation complete on `p6`.** D9–D12 approved, S00 merged, and S01 through S09 implemented. S10 passed locally. Hosted CI and the staging restore drill are deferred. The M3 gate remains open. |
+| **Status** | **Merged to `main`** (#26, #27, #35 to #37, #40). D9–D12 approved; S01 through S09 implemented; S10 passed locally. Not deployed: installed apps run `43f0010` (issue #32). Hosted Stage C and the staging restore drill are pending. The M3 gate remains open. |
 
 ## Goal
 
