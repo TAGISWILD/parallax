@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
 
+from scripts import inventory_parallax_runtime
 from scripts.inventory_parallax_runtime import show_config
 
 
@@ -123,4 +125,28 @@ def test_codex_reports_unreadable_config_without_exception_details(
 
     captured = capsys.readouterr()
     assert captured.out == "Codex: config unreadable\n"
+    assert not captured.err
+
+
+@pytest.mark.parametrize(
+    ("installed", "status"),
+    [("parallaxio", "present"), ("parallax-ctx", "present"), (None, "missing")],
+)
+def test_inventory_recognises_current_and_legacy_packages(
+    installed: str | None,
+    status: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def distribution_version(name: str) -> str:
+        if name == installed:
+            return "PRIVATE_VERSION"
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(inventory_parallax_runtime, "version", distribution_version)
+
+    inventory_parallax_runtime.show_package_status()
+
+    captured = capsys.readouterr()
+    assert captured.out == f"Parallax package in inventory interpreter: {status}\n"
     assert not captured.err

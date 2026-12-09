@@ -117,6 +117,17 @@ def show_path_status(label: str, path: Path) -> None:
         print(f"{label}: present")
 
 
+def show_package_status() -> None:
+    for name in ("parallaxio", "parallax-ctx"):
+        try:
+            version(name)
+        except PackageNotFoundError:
+            continue
+        print("Parallax package in inventory interpreter: present")
+        return
+    print("Parallax package in inventory interpreter: missing")
+
+
 def main() -> None:
     home = Path.home()
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
@@ -160,12 +171,7 @@ def main() -> None:
     prism = Path(os.environ.get("PRISM_CONFIG_HOME") or home / ".config" / "prism")
     show_path_status("Default store location", prism / "parallax")
     show_path_status("Local app data Parallax location", localappdata / "Parallax")
-    try:
-        version("parallax-ctx")
-    except PackageNotFoundError:
-        print("Parallax package in inventory interpreter: missing")
-    else:
-        print("Parallax package in inventory interpreter: present")
+    show_package_status()
 
 
 if __name__ == "__main__":

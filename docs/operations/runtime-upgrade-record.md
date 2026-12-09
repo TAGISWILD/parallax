@@ -21,7 +21,7 @@ unrecognised wrapper may require private inspection on the deployment host.
 | Claude Code | No recognised server in the user config or its project entries. The checkout has no project MCP file. The user settings file has zero textual Parallax references. This check does not verify a separately installed capture bridge. |
 | Claude Desktop | No recognised server in the packaged profile checked. The roaming config is missing. |
 | Antigravity | No recognised server in the CLI config. The IDE config is empty and reported as invalid, so its wiring is unverified. |
-| Store and package | `PARALLAX_HOME` is unset in the inventory environment. The default store and local app data locations are missing. The inventory interpreter has no installed `parallax-ctx` distribution. |
+| Store and package | `PARALLAX_HOME` is unset in the inventory environment. The default store and local app data locations are missing. Neither `parallaxio` nor the legacy `parallax-ctx` distribution is installed in the inventory interpreter. |
 
 ## Issue #32 deployment evidence
 
