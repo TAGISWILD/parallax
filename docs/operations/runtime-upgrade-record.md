@@ -1,66 +1,54 @@
-# Runtime upgrade record (issue #32): stopped at inventory
+# Runtime inventory for issue #32
 
-Date of inventory: 10 December 2026. Outcome: **no upgrade was performed.** The
-inventory found nothing to upgrade on this machine, which contradicts the premise of
-issue #32 and the "completed" comments on it. Per the safety protocol, nothing was
-backed up, rehearsed, installed or repointed, and no app configuration or store was
-modified. This document records only what was observed.
+On 10 December 2026, a read-only inventory inspected the current Windows user
+profile, project checkout and inventory Python interpreter. No recognised
+Parallax MCP wiring or store location was found in the checks below. This was a
+separate inventory from the deployment described in [PR #35] and [issue #32].
+The Windows check left app configurations, runtimes and stores untouched.
 
-Runbook: [`build docs/operations/runtime-upgrade.md`](../../build%20docs/operations/runtime-upgrade.md)
-(merged in PR #35). The inventory is repeatable with
-`scripts/inventory-parallax-runtime.ps1` (read-only; prints entry names, commands and
-args only, never env blocks or other entries).
+Run `scripts/inventory-parallax-runtime.ps1` from the project directory with
+Python 3.11 or newer on PATH. The script reports configuration status and
+recognised launch categories. Its output omits config values, paths, argument
+values, server names and project identifiers. It inspects files and path
+metadata without launching configured commands or connecting to stores. An
+unrecognised wrapper may require private inspection on the deployment host.
 
-## Observations (read-only)
+## Windows results
 
-| Area | Path | Observation |
-| --- | --- | --- |
-| Codex | `~\.codex\config.toml` (9705 bytes) | No `[mcp_servers.parallax]` table. MCP tables present: `node_repl`, `blackbox`, `stitch`, `tandem` (names only; contents not read). Project trust entries for `D:\Projects\parallax` exist; these are not MCP wiring. |
-| Codex hooks | `~\.codex\hooks.json` | 0 references to parallax (only an unrelated `impeccable` hook). |
-| Claude Code | `~\.claude.json` | User and per-project `mcpServers`: none. Only project-path entries mention parallax. |
-| Claude Code hooks | `~\.claude\settings.json` | 0 references to parallax. |
-| Claude Desktop | `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude_desktop_config.json` | `mcpServers` empty. |
-| Antigravity CLI/IDE | `~\.gemini\config\mcp_config.json` (23 bytes), `~\.gemini\antigravity-ide\mcp_config.json` (0 bytes) | `mcpServers` is `{}` / empty file. `~\.gemini\antigravity-backup\mcp_config.json` is also 0 bytes. |
-| Store | `PARALLAX_HOME` unset; default root `~\.config\prism\parallax` | Does not exist. `%LOCALAPPDATA%\Parallax` does not exist (no `runtime\` or `upgrade-backups\`). No store file found under the profile. |
-| Packages | system Python 3.14 | No `parallax` distribution installed (the only egg-info is the development checkout `D:\Projects\parallax`, editable metadata for `parallax-ctx` 0.1.0, unrelated to any app). |
-| Processes | - | No running parallax MCP process. Other python processes belong to Blender MCP, uv caches and other sessions. |
+| Area | Observation |
+| --- | --- |
+| Codex | The parsed user config has no recognised Parallax server. The user hooks file has zero textual Parallax references. |
+| Claude Code | No recognised server in the user config or its project entries. The checkout has no project MCP file. The user settings file has zero textual Parallax references. This check does not verify a separately installed capture bridge. |
+| Claude Desktop | No recognised server in the packaged profile checked. The roaming config is missing. |
+| Antigravity | No recognised server in the CLI config. The IDE config is empty and reported as invalid, so its wiring is unverified. |
+| Store and package | `PARALLAX_HOME` is unset in the inventory environment. The default store and local app data locations are missing. The inventory interpreter has no installed `parallax-ctx` distribution. |
 
-Consequences: there is no pre-existing runtime at `43f0010`, no schema-9 store, no
-store ID or understanding IDs to preserve, and no app entry to repoint. A store
-backup, a rehearsal on a restored copy and a rollback test have no subject, so none
-were run. Claims in the issue comments (migrated in place schema 9 to 12, four
-configs repointed, Antigravity MCP reads verified) could not be reproduced on this
-machine, and the state they describe is not present. Possible explanations, not
-established: the work was done under another user profile or machine, or the
-configuration was later reverted or removed. The owner should say which.
+## Issue #32 deployment evidence
 
-## Acceptance criteria
+The [upgrade runbook] and [issue #32] record the following deployment evidence
+from 7 December 2026. This Windows pass could not verify that deployment.
 
-| Criterion | Status | Reason |
-| --- | --- | --- |
-| Inventory interpreter/package/store for Codex, Claude, Antigravity and legacy hooks | Met (result: none wired) | See table above. |
-| Config backups and consistent store backup | Not met | Nothing to back up; no store exists. |
-| Rollback documented; old client must not write to an upgraded v12 store | Partly | Covered by the merged runbook; not exercised here. |
-| Install validated release into stable runtime, reconnect each app | Not met | Stopped before installing. |
-| Verify preserved IDs and cross-app save/read/continue | Not met | No store or app wiring. |
-| Record commit, schema, backups, per-app results | Partly | Only the negative inventory is recorded. |
+| Criterion | Recorded evidence and remaining verification |
+| --- | --- |
+| Inventory interpreters, stores and legacy hooks | Four app command entries were switched to the dedicated environment. The separate CLI bridge was exercised in 31 compatibility probes against its installed contract-5 runtime. Verify the effective interpreters and stores in the deployed profiles during live reconnect. |
+| Back up configuration and store | The deployment record reports private backups for all four configurations and a consistent store snapshot, with rehearsal on a separate copy. Backup locations remain in the private deployment journal. |
+| Document rollback and reject old writers | The runbook records the restore sequence and restrictions after acknowledged writes. The deployment record reports that the old runtime refused the v12 store. On rollback, restore the preserved configuration and pre-upgrade snapshot together with clients stopped, and reconcile any new acknowledged writes first. |
+| Install and reconnect | The reported installed P6 commit is `fc5aaf5`; the single active store migrated in place from schema 9 to 12. Configured stdio reads passed for Codex, Claude Code and Antigravity. Actual Antigravity reconnect passed. The remaining live Codex and Claude checks require access to their deployed sessions. |
+| Verify preserved IDs and cross-app save/read/continue | The deployment record reports that all pre-upgrade rows and the store identity were preserved. A new Antigravity conversation read both a preserved understanding and a fresh synthetic ID. A fresh cross-app save/read/continue flow across the remaining deployed clients is still unverified. |
+| Record commit, schema, backups and app results | Record each remaining live result against the effective runtime commit and schema in issue #32. Keep private IDs, backup paths, secrets and raw config out of GitHub. |
 
-Per-app live results for Codex, Claude Code, Claude Desktop and Antigravity:
-**not verified**.
+To finish verification, reconnect Codex, Claude Code and Claude Desktop as
+applicable in fresh conversations on the deployed profile. Read a preserved
+understanding, save a synthetic understanding in a disposable workspace, and
+verify that another deployed app can read and continue it. Record the app, the
+commit and schema actually checked, and the result.
 
-## What is needed to proceed
+Team sync verification requires explicit authorization and a confirmed
+compatible Tandem backend. The prior upgrade left team publication disabled.
+The public release checks remain tracked in [issue #30]. Issue #32 remains
+open for the outstanding live deployment verification.
 
-1. The owner confirms where the real store and runtime live (other profile, drive
-   or machine), or that a fresh install is intended. A fresh install is a different
-   operation from an upgrade: there is no data to preserve, but it would still
-   create a store and edit app configs and needs explicit approval.
-2. If a store is located: follow the runbook (backup with `parallax backup`, verify
-   by restoring to a scratch folder and running `parallax doctor`, rehearse on the
-   copy, then switch). An older client must never write to the upgraded store;
-   verify refusal rather than assuming it.
-3. After any real change, start a NEW conversation in each app to refresh tools.
-
-## Rollback for the live system
-
-No live change was made, so there is nothing to roll back. Current state equals the
-state before this work.
+[PR #35]: https://github.com/TAGISWILD/parallax/pull/35
+[issue #32]: https://github.com/TAGISWILD/parallax/issues/32
+[issue #30]: https://github.com/TAGISWILD/parallax/issues/30
+[upgrade runbook]: ../../build%20docs/operations/runtime-upgrade.md
