@@ -66,29 +66,22 @@ jobs:
       contents: read
     env:
       TANDEM_SOURCE: ${{ github.workspace }}/_tandem
-      # Verified by applying all seven patches in order; override only after rechecking.
+      # Verified by applying all eight patches in order; override only after rechecking.
       TANDEM_BASE: ${{ vars.TANDEM_P6_BASE_SHA || '80474ecbc5e6e8800deded2e766d31dbe412653c' }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check private source prerequisites
-        env:
-          TANDEM_SOURCE_TOKEN: ${{ secrets.TANDEM_SOURCE_TOKEN }}
+      - name: Check pinned source prerequisites
         run: |
           if [[ ! "$TANDEM_BASE" =~ ^[[:xdigit:]]{40}$ ]]; then
             echo "::error::TANDEM_P6_BASE_SHA must be a 40-character Tandem commit before the P6 patches."
-            exit 1
-          fi
-          if [[ -z "$TANDEM_SOURCE_TOKEN" ]]; then
-            echo "::error::TANDEM_SOURCE_TOKEN is required: tandem-core is private and github.token cannot read another repository. Use a dedicated contents:read credential scoped to tandem-core."
             exit 1
           fi
       - uses: actions/checkout@v4
         with:
           repository: TAGISWILD/tandem-core
           ref: ${{ env.TANDEM_BASE }}
-          token: ${{ secrets.TANDEM_SOURCE_TOKEN }}
           path: _tandem
           persist-credentials: false
       - name: Apply the Tandem phase patches
@@ -100,8 +93,8 @@ jobs:
             echo "Parallax: $(git rev-parse HEAD)"
             echo "Tandem base: $TANDEM_BASE"
           } >> "$GITHUB_STEP_SUMMARY"
-          for slice in 01 02 03 04 05 06 07; do
-            patch=("$PWD"/"build docs"/patches/P6-S"${slice}"-*.patch)
+          for slice in 01 02 03 04 05 06 07 08; do
+            patch=("$PWD/build docs/patches/P6-S${slice}-"*.patch)
             test "${#patch[@]}" -eq 1
             git -C "$TANDEM_SOURCE" apply --check "${patch[0]}"
             git -C "$TANDEM_SOURCE" apply "${patch[0]}"

@@ -12,6 +12,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
+from uuid import uuid4
 
 import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -20,6 +21,7 @@ from websockets.sync.client import ClientConnection, connect
 from parallax.sync.transport import (
     PublicationState,
     RebuildRequired,
+    Receipt,
     SyncReadError,
     TandemTransport,
 )
@@ -432,6 +434,43 @@ def reconciliation_boundaries(stack: Matrix) -> None:
     assert TandemTransport(stack.web, ALICE).apply(delete).result == "operation_denied"
     with pytest.raises(SyncReadError, match="HTTP 401"):
         TandemTransport(stack.web, "s09-invalid-session").apply(delete)
+
+    submission = publisher.ticket(REPO_A).operation_id
+    assert replacement.operation_receipt(REPO_A, submission) is None
+    receipt = publisher.apply(
+        {
+            "operation_id": submission,
+            "scope": REPO_A,
+            "object_id": str(uuid4()),
+            "object_type": "publication",
+            "expected_version": None,
+            "protocol_version": 1,
+            "action": "submit",
+            "depends_on": [],
+            "payload": {
+                "source_id": LINEAGE_A,
+                "source_generation": 0,
+                "revision_id": str(uuid4()),
+                "projection": {"title": "Pending receipt fixture"},
+                "preview_confirmed": True,
+                "dependencies": [],
+            },
+        }
+    )
+    assert receipt == Receipt("applied", 1)
+    assert replacement.operation_receipt(REPO_A, submission) == receipt
+    assert replacement.operation_receipt(REPO_B, submission) is None
+    with pytest.raises(SyncReadError, match="HTTP 401"):
+        TandemTransport(stack.web, ALICE).operation_receipt(REPO_A, submission)
+
+    for original_token in (BOB, OTHER):
+        token = f"{original_token}-publisher"
+        stack.sql(
+            "INSERT INTO api_token (workspace_id,principal_id,kind,hash,scopes) "
+            f"SELECT workspace_id,principal_id,kind,sha256('{token}'),'{{parallax:publish}}' "
+            f"FROM api_token WHERE hash=sha256('{original_token}');"
+        )
+        assert TandemTransport(stack.web, token).operation_receipt(REPO_A, submission) is None
 
 
 @pytest.mark.skipif(

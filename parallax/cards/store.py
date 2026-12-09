@@ -34,6 +34,7 @@ from parallax.contracts.cards import (
 )
 from parallax.contracts.records import Outcome
 from parallax.contracts.store import ConflictError, InvalidRecordError, NotFoundError
+from parallax.store.lock import FileLock
 from parallax.store.sqlite import SqliteLedgerStore
 
 REVISABLE = frozenset(
@@ -363,7 +364,7 @@ class SqliteCardStore:
         return record
 
     def quarantine(self, card_id: str, reason: str, revision_id: str | None = None) -> str:
-        with self.ledger.write_transaction() as conn:
+        with self.publication_lock(), self.ledger.write_transaction() as conn:
             self._repo_of(conn, card_id)
             quarantine_id = ids.new_id()
             conn.execute(
@@ -371,6 +372,12 @@ class SqliteCardStore:
                 (quarantine_id, card_id, revision_id, reason, clock.now()),
             )
             return quarantine_id
+
+    def publication_lock(self) -> FileLock:
+        """Order placing a quarantine against the start of a publication send."""
+        return FileLock(
+            self.ledger.root / "card-publication.lock", 5000, purpose="checking or publishing cards"
+        )
 
     def lift_quarantine(self, quarantine_id: str) -> None:
         with self.ledger.write_transaction() as conn:

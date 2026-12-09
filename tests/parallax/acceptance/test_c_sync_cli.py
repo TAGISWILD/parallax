@@ -19,9 +19,20 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner, Result
 
+from parallax.cards.publish import preview
 from parallax.cli import app
 from parallax.sync import auth
-from parallax.sync.transport import RebuildRequired, Receipt, SyncReadError, TandemTransport
+from parallax.sync.credentials import Credentials, CredentialStore
+from parallax.sync.outbox import Outbox, team_fields
+from parallax.sync.transport import (
+    FeedPage,
+    RebuildRequired,
+    Receipt,
+    Snapshot,
+    SyncReadError,
+    TandemTransport,
+    Ticket,
+)
 from tests.parallax.unit.cards.conftest import Cards
 from tests.parallax.unit.cards.conftest import cards as cards
 
@@ -48,6 +59,53 @@ def _run(command: list[str], sql: str | None = None) -> str:
     result = subprocess.run(command, input=sql, text=True, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
+
+
+def test_cli_reviews_and_cancels_a_blocked_publication(
+    cards: Cards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = Credentials("https://tandem.example", "test-session")
+    monkeypatch.setenv("PARALLAX", "1")
+    monkeypatch.setenv("PARALLAX_HOME", str(cards.ledger.root))
+    monkeypatch.setattr(CredentialStore, "load", lambda self: session)
+    monkeypatch.setattr(
+        TandemTransport, "ticket", lambda self, repo: Ticket(str(uuid4()), "2099-01-01T00:00:00Z")
+    )
+    monkeypatch.setattr(TandemTransport, "snapshot", lambda self: Snapshot("empty", "initial", ()))
+    monkeypatch.setattr(
+        TandemTransport, "pull", lambda self, cursor: FeedPage(cursor, "initial", (), False)
+    )
+
+    def apply(self: TandemTransport, request: dict[str, object]) -> Receipt:
+        assert request["action"] == "register_source"
+        return Receipt("applied", 0)
+
+    monkeypatch.setattr(TandemTransport, "apply", apply)
+    conclusion = "Private blocked conclusion"
+    card_id = cards.concluded("Local review", conclusion)
+    revision = cards.store.latest(card_id)
+    fields = team_fields(preview(cards.store, revision, "team"))
+    outbox = Outbox(cards.ledger, TandemTransport(session.origin, session.token))
+    operation_id = outbox.publish(REPO, card_id, revision.revision_id, fields)
+    cards.store.quarantine(card_id, "Local review required")
+
+    def cli(*args: str) -> dict[str, object]:
+        result = CliRunner().invoke(app, ["--cwd", str(cards.repo.path), "sync", *args])
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert conclusion not in result.output
+        payload = json.loads(result.stdout)
+        assert isinstance(payload, dict)
+        return payload
+
+    pull = cli("pull")
+    blocked = outbox.operation(operation_id)
+    assert blocked["result"] == "publication_blocked"
+    assert pull == {"projections": [], "review_required": [blocked]}
+    operations = cli("status")["operations"]
+    assert isinstance(operations, list) and blocked in operations
+    cancelled = cli("cancel", operation_id)
+    assert (cancelled["operation_id"], cancelled["result"]) == (operation_id, "cancelled")
+    assert cli("pull")["review_required"] == []
 
 
 @pytest.mark.skipif(
