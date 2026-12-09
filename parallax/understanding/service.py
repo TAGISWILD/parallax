@@ -35,6 +35,7 @@ from parallax.contracts.records import OPEN_TASK_STATES, Session, TakeoverReques
 from parallax.contracts.store import InvalidRecordError
 from parallax.contracts.understanding import (
     Approach,
+    DeclaredCoverage,
     Gap,
     StaleUnderstandingError,
     Understanding,
@@ -136,6 +137,62 @@ def understanding_blocks(record: Understanding) -> list[tuple[str, DeliveryBlock
     add("next_action", "next intended action", _text(c.next_action), required=True)
     add("next_verification", "next check", _text(c.next_verification), required=True)
     add("declared_coverage", "author's declared coverage", c.declared_coverage.value)
+    return out
+
+
+EARLIER_REVISION_LIMIT = 5
+# Items from an earlier revision that a later partial revision may leave out. The
+# goal, next action and next check are superseded by the newer revision.
+_CARRIED = ("summary", "claims[", "approach", "rejected[", "failed_attempts[", "uncertainties[")
+
+
+def earlier_revisions(record: Understanding, history: list[Understanding]) -> list[Understanding]:
+    """The revisions ``record`` builds on, newest first.
+
+    A revision that does not declare whole-task coverage may record only what
+    changed, so a reader needs the chain back to the last whole-task revision.
+    Withdrawn revisions are skipped; at most ``EARLIER_REVISION_LIMIT`` are returned.
+    """
+    if record.content.declared_coverage is DeclaredCoverage.WHOLE_TASK:
+        return []
+    by_id = {u.understanding_id: u for u in history}
+    out: list[Understanding] = []
+    parent = record.parent_id
+    while parent is not None and len(out) < EARLIER_REVISION_LIMIT:
+        previous = by_id.get(parent)
+        if previous is None:
+            break
+        parent = previous.parent_id
+        if previous.withdrawn_at is not None:
+            continue
+        out.append(previous)
+        if previous.content.declared_coverage is DeclaredCoverage.WHOLE_TASK:
+            break
+    return out
+
+
+def earlier_blocks(record: Understanding, seen: set[str]) -> list[tuple[str, DeliveryBlock]]:
+    """Optional blocks for an earlier revision, labelled with its origin. Items
+    already present in a newer revision (same text) are skipped."""
+    c = record.content
+    out: list[tuple[str, DeliveryBlock]] = []
+    for path, block in understanding_blocks(record):
+        if not path.startswith(_CARRIED):
+            continue
+        if path == "summary" and isinstance(c.summary, Gap):
+            continue
+        if path == "approach" and not isinstance(c.approach, Approach):
+            continue
+        if block.text in seen:
+            continue
+        seen.add(block.text)
+        label = f"(earlier revision {record.revision_no} by {record.author}) {block.text}"
+        out.append(
+            (
+                f"revision[{record.revision_no}].{path}",
+                DeliveryBlock(block.field, label, block.paths),
+            )
+        )
     return out
 
 
@@ -640,6 +697,45 @@ class UnderstandingService:
         globs = load_policy(self.cwd).exclude_globs
         pairs = understanding_blocks(record)
         omitted = [{"field": p, "reason": "withheld_at_save"} for p in record.withheld]
+        # Newest first, so a tight budget drops the oldest earlier items first.
+        earlier: list[Understanding] = []
+        seen = {block.text for _p, block in pairs}
+        for previous in earlier_revisions(record, self.store.history(record.task_id)):
+            source = {"source_session": previous.session_id}
+            omitted.extend(
+                {
+                    "field": f"revision[{previous.revision_no}].{p}",
+                    "reason": "withheld_at_save",
+                    **source,
+                }
+                for p in previous.withheld
+            )
+            # An ancestor may come from another worktree whose exclusions changed
+            # after it was saved: apply its current source policy as well as the
+            # destination's, and withhold the whole revision if it cannot be verified.
+            try:
+                policy = (
+                    *self._source_globs(self.ledger.session(previous.session_id)),
+                    *globs,
+                )
+            except Exception:
+                omitted.append(
+                    {
+                        "field": f"revision[{previous.revision_no}]",
+                        "reason": "source_policy_unavailable",
+                        **source,
+                    }
+                )
+                continue
+            carried = False
+            for path, block in earlier_blocks(previous, seen):
+                if any(is_excluded(s, policy) for s in (block.text, *block.paths)):
+                    omitted.append({"field": path, "reason": "excluded", **source})
+                    continue
+                pairs.append((path, block))
+                carried = True
+            if carried:
+                earlier.append(previous)
         if Field.UNDERSTANDING not in approval.fields:
             return "", [{"field": "understanding", "reason": "not_approved_for_destination"}]
         result = deliver(
@@ -664,6 +760,13 @@ class UnderstandingService:
             f"(session {record.session_id}), recorded {record.created_at}. "
             "Attributed claims, not verified facts; verify anything the labels mark stale.\n"
         )
+        if earlier:
+            numbers = ", ".join(str(u.revision_no) for u in earlier)
+            header += (
+                f"This revision declares {record.content.declared_coverage.value} coverage, so "
+                f"items from the revisions it builds on ({numbers}) follow it, labelled "
+                "'earlier revision'. Where they disagree, the newer revision wins.\n"
+            )
         return header + result.output, omitted
 
     def _ask_approval(self, record: Understanding | None, purpose: str) -> frozenset[Field]:

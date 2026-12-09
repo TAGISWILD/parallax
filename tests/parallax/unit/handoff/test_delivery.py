@@ -38,6 +38,7 @@ from parallax.handoff.delivery import (
     Field,
     ResumeNotice,
     deliver,
+    is_excluded,
 )
 from parallax.handoff.delivery_blocks import packet_blocks
 from parallax.handoff.delivery_log import LocalDeliveryLog
@@ -1026,3 +1027,78 @@ def test_plan_block_carries_its_provenance_without_labels_approval(
     assert len(plan_lines) == 1
     assert f'\\"provenance\\": \\"{provenance}\\"' in plan_lines[0]
     assert not any(line.startswith("labels: ") for line in result.output.splitlines())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A valid_cursor control passes",
+        "invalid_cursor raises RangeError",
+        "process.env.CURSOR is unset",
+        "join on user_id_list and paid_at",
+        "Grid_view renders",
+        "my_secrets_helper() is unrelated",
+    ],
+)
+def test_default_exclusions_do_not_match_inside_ordinary_identifiers(text: str) -> None:
+    assert not is_excluded(text)
+    result = deliver(
+        DESTINATION,
+        [DeliveryBlock(Field.PLAN, text)],
+        1000,
+        recorder=MemoryLog(),
+        approval=ALL,
+        explicit_resume=True,
+    )
+    assert text in result.output
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cat ~/.ssh/id_rsa",
+        "copied `id_ed25519` to the host",
+        "Read .env, then continue",
+        "values live in (config/.env.local).",
+        "the cert is server.pem.",
+        r"C:\Users\dev\.ssh\id_rsa",
+        '{"ref": "keys/deploy.key"}',
+        "see **secrets/prod.cfg**",
+    ],
+)
+def test_default_exclusions_still_match_paths_in_prose(text: str) -> None:
+    assert is_excluded(text)
+
+
+def test_exclusion_glob_with_spaces_keeps_substring_matching() -> None:
+    assert is_excluded("Open private notes/today.txt", ("private notes/**",))
+    assert not is_excluded("Open public notes/today.txt", ("private notes/**",))
+
+
+@pytest.mark.parametrize(
+    "text", ["private notes.txt", "Summary: see private notes.txt for details"]
+)
+def test_wildcard_matches_filenames_containing_spaces(text: str) -> None:
+    assert is_excluded(text, ("private*.txt",))
+
+
+def test_wildcard_with_spaces_withholds_block_by_dependency_path() -> None:
+    result = deliver(
+        DESTINATION,
+        [
+            DeliveryBlock(Field.PATHS, "an ordinary description", ("private notes.txt",)),
+            DeliveryBlock(Field.GOAL, "public-goal"),
+        ],
+        1000,
+        recorder=MemoryLog(),
+        approval=ALL,
+        explicit_resume=True,
+        exclude_globs=("private*.txt",),
+    )
+    assert "ordinary description" not in result.output
+    assert "public-goal" in result.output
+
+
+@pytest.mark.parametrize("text", [".env:12", "crash at config/.env:12:3", '{"msg": "line\n.env"}'])
+def test_source_location_suffixes_and_json_escapes_still_match(text: str) -> None:
+    assert is_excluded(text)
