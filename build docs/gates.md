@@ -19,27 +19,88 @@ Status words used in this repository, from weakest to strongest. A later word do
 |---|---|---|---|---|---|
 | P0 contracts | #1, #3 | Contract suite | Unit matrix green on PRs through #41 | No | M0 pending: owner approvals are not recorded |
 | P1 capture | #2, #19, #21 | M1 scripted demo, 34 tests (2026-12-05) | Unit matrix green | No | M1 pending |
-| P2 handoff and ops | #4 to #6, #8, #10, #20, #22, #38, #39, #41 | M1 scripted demo; real Codex to Claude Code CLI handoff (2026-12-09, not scored) | Unit matrix green | No | M1 pending |
-| P3 qualification | #14 | Windows qualification evidence | Unit matrix green | n/a | Scorecard not frozen |
+| P2 handoff and ops | #4 to #6, #8, #10, #20, #22, #38, #39, #41 | M1 scripted demo; real Codex to Claude Code CLI handoff (2026-12-09, not scored); instrumented real-task run and negative, ownership, stale-checkpoint and privacy cases ([evidence](#evidence-for-issue-33-run-on-2026-12-09), not scored) | Unit matrix green | No | M1 pending |
+| P3 qualification | #14 | Windows qualification evidence; three-task synthetic pilot of the Stage A arms (not the gate) | Unit matrix green | n/a | Scorecard not frozen; no consented task inventory |
 | P4 cards | #7 | Fixtures | Unit matrix green | No | M2 pending: no B evaluation run |
 | P5 distillation | #12, #13, #16 to #18 (worker, contracts v4 and v5, draft materialization). The former `p5/distillation` branch was squash-merged in #13 and has been deleted. | Fixtures | Unit matrix green | No | M2 pending: no ablations or held-out comparison run |
-| P6 team sync | #26, #27, #35 to #37, #40 | M3 local run (2026-12-07) and recovery validation (2026-12-08) | S09 access matrix and recovery job green; the full M3 suite (`gate.py M3`) has not run in hosted CI | No: installed apps still run `43f0010` (issue #32) | M3 open: staging restore drill and hosted Stage C pending |
+| P6 team sync | #26, #27, #35 to #37, #40 | M3 local run (2026-12-07) and recovery validation (2026-12-08) | S09 access matrix and recovery job green; the full M3 suite (`gate.py M3`) has not run in hosted CI | Local P6 upgrade to `fc5aaf5` recorded in #35; remaining live Codex/Claude verification is open in #32 | M3 open: staging restore drill and hosted Stage C pending |
 
 The unit matrix on PR #41 (run 48394886549) needed one rerun of the Windows Python 3.13 job after a 10-second PowerShell timeout in the credentials test; the timeout was raised to 60 seconds afterwards.
 
 | Milestone | Gate | Result | Commit | Date | Recorded by | Evidence link |
 |---|---|---|---|---|---|---|
-| M0 | Contracts frozen | _pending_ | | | | |
-| M1 | Stage 0 scorecard frozen | _pending_ | | | | |
-| M1 | Stage A: all `A ·` fixtures; primary metric vs both baselines | _pending_ | | | | |
-| M1 | v5 §12 first demonstration recorded | _pending_ | | | | |
+| M0 | Contracts frozen | Open. `parallax.contracts` imports and `local_v1.sql` applies to an empty database (verified). The all-three-owners approval is not recorded. | `ae72107f45ce4a87010755a75a92d406ba61d0e6` | 2026-12-09 | Issue #33 evidence run | [M0 check](#m0-contracts-frozen) |
+| M1 | Stage 0 scorecard frozen | Open. Candidate `p3-pilot-v1` is unmerged by owners and untagged. Nothing frozen. | | | | [Freeze checklist](../docs/evidence/scorecard-freeze-checklist.md) |
+| M1 | Stage A: all `A ·` fixtures; primary metric vs both baselines | Open. `A ·` fixtures: 34 tests pass locally. The held-out comparison against both baselines has not been run. A synthetic nine-attempt pilot exists and is not the gate. | `346ba106e5821f76091bf8d7cbae3d089b1548cb` (pilot harness) | 2026-12-09 | Issue #33 evidence run | [Pilot](../docs/evidence/m1-baseline-pilot.md) |
+| M1 | v5 §12 first demonstration recorded | Open. One real Codex to Claude Code task handoff was recorded, with negative, ownership, stale-checkpoint and privacy cases. The §12 scenario itself (staged edit, untracked file, failed test, shared-worktree second adapter, forced scan limit, capture failure) was not run with real apps. Owner review of the demonstration is not recorded. | `346ba106e5821f76091bf8d7cbae3d089b1548cb` | 2026-12-09 | Issue #33 evidence run | [Real-task demonstration](../docs/evidence/m1-real-task-demo.md) |
 | M1b | Stage A2 (optional) | _pending_ | | | | |
-| M2 | Stage B: deliberate lookup | _pending_ | | | | |
-| M2 | Stage B: automation (benefit, precision, harm, applicability) | _pending_ | | | | |
-| M2 | Stage B2: each addition pays for itself; hosted fixtures | _pending_ | | | | |
+| M2 | Stage B: deliberate lookup | Open. No B evaluation run. | | | | [M2 status](#m2-cards-and-distillation) |
+| M2 | Stage B: automation (benefit, precision, harm, applicability) | Open. No held-out comparison. | | | | [M2 status](#m2-cards-and-distillation) |
+| M2 | Stage B2: each addition pays for itself; hosted fixtures | Open. No ablations run. `gate.py M2` does not pass: four registered B2 test files are missing. | `ae72107f45ce4a87010755a75a92d406ba61d0e6` | 2026-12-09 | Issue #33 evidence run | [M2 status](#m2-cards-and-distillation) |
 | M3 | Stage C: access matrix, replay, rebuild, restore, purge targets, 95% within 5 s | Local pass. Hosted CI and staging restore deferred. Gate open. | `1a476ae7ba6b7942f3219c0bd767dfa9d71fff92` | 2026-12-07 | Local acceptance run and staging inspection | [Local M3 evidence](#m3-local-run-on-2026-12-07), [staging backup findings](#m3-staging-backup-inspection-on-2026-12-07), [deferred verification](#m3-closeout-evidence) |
 
 On 2026-12-05, all 34 registered M1 tests passed locally on Windows after integrating upstream revision `8b7057c`. The standard `python tests/benchmarks/parallax/gate.py M1` command covered the scripted demo and offline export. M1 still requires CI on the final commit, a frozen scorecard, the held-out comparison, and a recorded live demo.
+
+## Evidence for issue #33 (run on 2026-12-09)
+
+Run for [issue #33](https://github.com/TAGISWILD/parallax/issues/33) on one Windows 11 machine. Product code: `ae72107f45ce4a87010755a75a92d406ba61d0e6` (`main`). Harness and tests: `346ba106e5821f76091bf8d7cbae3d089b1548cb`, clean working tree. No gate changed state; this section records what was run and what is still missing. Nothing below is a hosted CI result.
+
+| Evidence | Where |
+|---|---|
+| One real task handed from Codex CLI 0.162.1 to Claude Code 2.1.337, plus a fresh read-back conversation | [m1-real-task-demo.md](../docs/evidence/m1-real-task-demo.md) |
+| Eleven deterministic negative, ownership, stale-checkpoint and privacy cases (also in the test suite) | [m1-real-task-demo.md](../docs/evidence/m1-real-task-demo.md#deterministic-cases-no-model), [records](../docs/evidence/m1-protocol-checks.json) |
+| Three-task, nine-attempt synthetic pilot of the three Stage A arms | [m1-baseline-pilot.md](../docs/evidence/m1-baseline-pilot.md) |
+| Scorecard freeze and held-out inventory decision sheet | [scorecard-freeze-checklist.md](../docs/evidence/scorecard-freeze-checklist.md) |
+
+Neither installed app version is a pinned adapter version (decision D1 pins Claude Code 2.1.247 and Codex 0.141.0), and Parallax labels the resulting handoff `unqualified_adapter`.
+
+### Checks run for this evidence
+
+Python 3.14.4 on Windows 11, in a virtual environment installed with `pip install -e ".[dev]"` from the pull request's worktree (`python -I -c "import parallax"` resolved inside it). These historical checks cover source and tests at `fbfe9c0`; subsequent review fixes also change the harness and are checked separately.
+
+| Check | Result |
+|---|---|
+| `ruff check parallax tests` | Clean |
+| `ruff format --check parallax tests` | 213 files already formatted |
+| `mypy` | No issues in 112 source files |
+| `mypy --explicit-package-bases tests` | No issues in 92 source files |
+| `pytest -q -p no:cacheprovider` (full suite) | Exit status 0, no failures or errors, 28 skips by progress count (the project's `-q` option hides pytest's summary line, so counts are approximate); 8 min 44 s |
+| `python tests/benchmarks/parallax/gate.py M1` | 34 passed in 26.5 s |
+| `tests/benchmarks/parallax/test_real_task_demo.py` | Passed in the full suite |
+
+The later review fixed POSIX consent permissions, isolated MCP transcript lookup and app-hook defaults, and added nonzero live-demo failure statuses with regression tests. The recorded live/pilot measurements were not rerun. Their original isolation limitations are documented in [the evidence record](../docs/evidence/m1-real-task-demo.md#how-to-reproduce); they do not certify the corrected harness or close a gate.
+
+### M0: contracts frozen
+
+| Requirement (00-overview §3) | Result |
+|---|---|
+| `parallax.contracts` imports | Verified on `ae72107` with `python -I -c "import parallax.contracts"`. |
+| `local_v1.sql` applies to an empty database | Verified: it executed on an empty in-memory SQLite database and created 14 tables. The store has since migrated well past v1 (the P6 recovery validation below opens stores at v12); the requirement as stated is about v1 only. |
+| All three owners approve | **Not recorded.** The P0 pull request (#1) was merged by its author with no review or comment on it. No `parallax-m0` tag exists on the remote, although 02-git-workflow.md lists one for M0. Later contract pull requests show partial approvals: #3 records reviews from one owner (Aashutosh), while #12 and #17 record approvals from two (Aashutosh and Dhruv) and only comments from Atharva. If the owners approved elsewhere (for example in chat), it is not recorded in the repository. |
+
+M0 stays open until the three approvals are recorded here and the tag is placed.
+
+### M1: local handoff
+
+**Done locally.** All 34 registered M1 tests pass (`python tests/benchmarks/parallax/gate.py M1`; see the checks above for this run). One real app-to-app handoff completed: agent A (Codex) saved an understanding with a failed approach, a rejected approach and three uncertainties and stopped; a code commit landed; agent B (Claude Code) previewed, accepted using the preview's own selection token, found `code_moved` and verified the changed code, found one handed-over claim out of date, finished the task (test failing before, passing after) and saved its own understanding; a fresh third conversation read the result back. Declined or absent approval gave no takeover and no content, wrong and stale IDs were refused, the holder generation incremented and the old holder's late save was refused, excluded paths were withheld and `valid_cursor` was not.
+
+**Still open, precisely:**
+
+1. Scorecard not frozen and not tagged; owners must decide the margins and workload ([checklist](../docs/evidence/scorecard-freeze-checklist.md)).
+2. No consented held-out task inventory (at least 12 tasks on 3 repositories, split by whole family and repository). The only tasks run so far are synthetic.
+3. Stage A held-out comparison against `prompt_diff` and `human_handoff` not run; therefore the primary metric (seconds to first correct action) has no measured result.
+4. The demonstration was one MCP-based handoff on a tiny task. The v5 §12 scenario was not run with real apps, and no reviewer other than the harness has recorded that the demonstration meets M1.
+5. Adapter pins versus installed versions: the evaluated builds are unqualified (see above); owners must re-pin or re-qualify.
+6. Hosted CI on the final commit is out of scope of this run.
+7. Possible defect found in the pilot, not root-caused: a successor's own session log may be linked as an absent predecessor's log, which then keeps moving the selection and can make `parallax_continue_accept` refuse ([details](../docs/evidence/m1-baseline-pilot.md#what-went-wrong)). Seen only with a stand-in predecessor.
+
+### M2: cards and distillation
+
+Not evaluated. The P4 and P5 held-out comparisons and ablations have not been run, so nothing here supports a claim that distillation or automation improves outcomes. The decision D16 limits distillation to local models with no hosted transport. `python tests/benchmarks/parallax/gate.py M2` exits 1 on `ae72107`: the registry lists `test_b2_withdrawal_before_dispatch_and_restart.py`, `test_b2_withdrawal_deletion_during_an_initiated_request.py`, `test_b2_queue_full_oversized_payload_expiry_after_downtime.py` and `test_b2_c_timeout_after_external_server_commit_provider.py`, and none of these files exists. Whether the scenarios are covered under other names, or were retired by the local-model-only decision, was not investigated; the registry and the tests must agree before the gate can be run. Open: the Stage B and B2 evaluations, the P4 and P5 scorecard inputs, and the fixture registry fix.
+
+### M3: team sync
+
+Unchanged. Local results above ([2026-12-07 run](#m3-local-run-on-2026-12-07), [2026-12-08 recovery validation](#p6-recovery-validation-on-2026-12-08)) are preserved and are not a substitute for the deferred items. Without the Tandem fixtures, `gate.py M3` on `ae72107` collects 10 items: 1 passes and 9 are skipped, and the gate fails because skips are not allowed. Not done here and still required: hosted Stage C CI on the final commit and the isolated staging restore drill with the evidence listed under [M3 closeout evidence](#m3-closeout-evidence). The staging backup inspection of 2026-12-07 found no archived WAL and no backup tooling; nothing has changed that finding. Hosted CI was not examined in this run.
 
 ## M3 local run on 2026-12-07
 
