@@ -43,9 +43,21 @@ def report(store: SqliteLedgerStore) -> dict[str, Any]:
     }
 
 
+def not_initialised() -> dict[str, Any]:
+    """No store exists yet: a fresh install, not damage. Nothing to recover."""
+    return {
+        "schema_version": 1,
+        "store_available": False,
+        "store_exists": False,
+        "status": "no_store_yet",
+        "next_step": "Run `parallax setup` to create the store and connect your coding apps.",
+    }
+
+
 def unavailable() -> dict[str, Any]:
     return {
         "schema_version": 1,
         "store_available": False,
+        "store_exists": True,
         "recovery": "Keep the damaged store unchanged. Use a verified online backup or an explicit task archive to resume manually in a new store. Lost history cannot be reconstructed.",
     }

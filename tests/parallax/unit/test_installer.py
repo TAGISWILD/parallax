@@ -320,3 +320,58 @@ def test_backup_copies_inside_backup_directory_before_live_config_changes(tmp_pa
     second.write_text("second", encoding="utf-8")
     _backup(second, backup_dir)
     assert len(list(backup_dir.iterdir())) == 2
+
+
+def _codex_parallax(home: Path) -> dict[str, Any]:
+    parsed = tomllib.loads((home / ".codex" / "config.toml").read_text())
+    entry: dict[str, Any] = parsed["mcp_servers"]["parallax"]
+    return entry
+
+
+def test_codex_tools_are_not_pre_approved_by_default(
+    home: Path, git_repo: GitRepo, tmp_path: Path
+) -> None:
+    env = env_for(home)
+    opts = options(git_repo.path, tmp_path / "store", apps=frozenset({"codex"}))
+    plan = build_plan(env, opts)
+    assert "NOT ask" not in plan.steps[0].detail
+    assert not apply_plan(plan, env, opts, "t1").failed
+    assert "default_tools_approval_mode" not in _codex_parallax(home)
+
+
+def test_codex_pre_approval_is_opt_in_visible_idempotent_and_revocable(
+    home: Path, git_repo: GitRepo, tmp_path: Path
+) -> None:
+    env = env_for(home)
+    store = tmp_path / "store"
+    on = options(git_repo.path, store, apps=frozenset({"codex"}), approve_codex_tools=True)
+    plan = build_plan(env, on)
+    assert "NOT ask before Parallax tool calls" in plan.steps[0].detail  # shown in the plan
+    assert not apply_plan(plan, env, on, "t1").failed
+    assert _codex_parallax(home)["default_tools_approval_mode"] == "approve"
+    assert [s.action for s in build_plan(env, on).steps if s.key == "codex"] == ["unchanged"]
+
+    off = options(git_repo.path, store, apps=frozenset({"codex"}))
+    assert [s.action for s in build_plan(env, off).steps if s.key == "codex"] == ["update"]
+    assert not apply_plan(build_plan(env, off), env, off, "t2").failed
+    assert "default_tools_approval_mode" not in _codex_parallax(home)
+    codex = tomllib.loads((home / ".codex" / "config.toml").read_text())
+    assert codex["mcp_servers"]["linear"]["command"] == "linear-mcp"  # untouched
+
+
+def test_restart_notice_names_only_configured_apps() -> None:
+    from types import SimpleNamespace
+
+    def step(key: str, app: str) -> Any:
+        return SimpleNamespace(key=key, app=app)
+
+    assert cli.restart_notice([]) is None
+    assert cli.restart_notice([step("register", "Project"), step("consent", "Sharing")]) is None
+    only = cli.restart_notice([step("codex", "Codex"), step("register", "Project")])
+    assert only == "Next: start a NEW conversation in Codex so it loads the Parallax tools."
+    two = cli.restart_notice([step("claude", "Claude Code"), step("codex", "Codex")])
+    assert two is not None and "Claude Code and Codex" in two and "Antigravity" not in two
+    three = cli.restart_notice(
+        [step("claude", "Claude Code"), step("codex", "Codex"), step("antigravity", "Antigravity")]
+    )
+    assert three is not None and "Claude Code, Codex and Antigravity" in three

@@ -333,10 +333,27 @@ def test_corruption_diagnostics_leave_source_intact(world: World, parallax_home:
     result = world.invoke("doctor", "--share")
     assert result.exit_code == 2
     report = json.loads(result.stdout)
-    assert report["store_available"] is False
+    assert report["store_available"] is False and report["store_exists"] is True
     assert "cannot be reconstructed" in report["recovery"]
     assert str(db) not in result.output and "private goal" not in result.output
     assert db.read_bytes() == original
+
+
+def test_doctor_before_setup_reports_no_store_instead_of_damage(
+    world: World, parallax_home: Path
+) -> None:
+    from parallax.store.limits import DB_FILENAME
+
+    (parallax_home / DB_FILENAME).unlink()
+    for sidecar in parallax_home.glob(f"{DB_FILENAME}-*"):
+        sidecar.unlink()
+    result = world.invoke("doctor", "--share")
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["status"] == "no_store_yet" and report["store_exists"] is False
+    assert "parallax setup" in report["next_step"]
+    assert "damaged" not in result.stdout and "recovery" not in report
+    assert not (parallax_home / DB_FILENAME).exists()  # doctor stays read-only
 
 
 @pytest.mark.parametrize("yes", [False, True])
