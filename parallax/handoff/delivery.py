@@ -170,23 +170,39 @@ def _exclusions(globs: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
             expression = "(?s:.*/)?".join(fnmatch.translate(p)[:-2] for p in form.split("**/"))
             if directory:
                 expression += "(?s:/.*)?"
-            expressions.append(re.compile(expression))
+            expressions.append(re.compile(f"{_START}(?:{expression}){_END}"))
     return tuple(expressions)
+
+
+# A match must start and end at a path boundary: it may not begin right after a
+# word character, "-" or "." (so "valid_cursor" and "process.env" are not read as
+# "id_*" or ".env") nor end right before a word character or "-". Spaces, "/",
+# quotes, brackets and source-location suffixes such as ".env:12" are boundaries,
+# so complete paths, filenames containing spaces and paths in prose still match.
+_START = r"(?<![\w.\-])"
+_END = r"(?![\w\-])"
+# JSON-escaped prose (a backslash-n before ".env") would otherwise glue the
+# escape letter to a path once backslashes are normalized to "/".
+_JSON_ESCAPE = re.compile(r'\\[nrtbf"]')
 
 
 def _excluded(value: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     # Search inside prose too: dropping an entire block is safer than emitting a
-    # target through its plan, scope or summary. Substring matching intentionally
-    # over-hides. This is not secret detection or decoding obfuscated text.
-    value = _privacy_text(value)
-    # Path boundaries in prose/serialized structures are ambiguous, especially
-    # with spaces. Never let a later ../ erase an earlier item: withhold such
-    # blocks entirely, even when the traversal might refer to a public path.
-    if "../" in value or "/.." in value:
-        return True
-    while "/./" in value:
-        value = value.replace("/./", "/")
-    return any(pattern.search(value) for pattern in patterns)
+    # target through its plan, scope or summary. Matching is anchored to path
+    # boundaries (see _START/_END) and otherwise intentionally over-hides.
+    # This is not secret detection or decoding obfuscated text.
+    for variant in {value, _JSON_ESCAPE.sub(" ", value)}:
+        text = _privacy_text(variant)
+        # Path boundaries in prose/serialized structures are ambiguous, especially
+        # with spaces. Never let a later ../ erase an earlier item: withhold such
+        # blocks entirely, even when the traversal might refer to a public path.
+        if "../" in text or "/.." in text:
+            return True
+        while "/./" in text:
+            text = text.replace("/./", "/")
+        if any(pattern.search(text) for pattern in patterns):
+            return True
+    return False
 
 
 def is_excluded(value: str, exclude_globs: tuple[str, ...] = ()) -> bool:

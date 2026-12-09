@@ -525,10 +525,16 @@ def retention_command(
 @app.command("doctor")
 def doctor_command(share: Annotated[bool, typer.Option("--share")] = False) -> None:
     """Read-only, share-safe counts and integrity check; no task text or paths."""
-    from parallax.ops.doctor import report, unavailable
+    from parallax.ops.doctor import not_initialised, report, unavailable
+    from parallax.store.limits import DB_FILENAME
+    from parallax.store.paths import store_root
     from parallax.store.sqlite import SqliteLedgerStore
 
     try:
+        database = store_root() / DB_FILENAME
+        if not database.exists() and not database.is_symlink():
+            _emit(not_initialised())
+            raise typer.Exit(0)
         with SqliteLedgerStore(read_only=True) as store:
             data = report(store)
     except (StoreError, OSError, ValueError):
@@ -815,6 +821,18 @@ def sync_delete_source(
         _sync_result(outbox, outbox.enqueue(repo, mutation))
 
 
+_APP_STEP_KEYS = frozenset({"claude", "codex", "antigravity", "antigravity-ide"})
+
+
+def restart_notice(applied: Sequence[Any]) -> str | None:
+    """Which apps need a new conversation: only those setup actually configured."""
+    names = list(dict.fromkeys(s.app for s in applied if s.key in _APP_STEP_KEYS))
+    if not names:
+        return None
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"Next: start a NEW conversation in {joined} so it loads the Parallax tools."
+
+
 @app.command("setup")
 def setup_command(
     ctx: typer.Context,
@@ -831,6 +849,13 @@ def setup_command(
     replace_existing: Annotated[
         bool,
         typer.Option("--replace-existing", help="Replace a Parallax entry setup did not write."),
+    ] = False,
+    approve_codex_tools: Annotated[
+        bool,
+        typer.Option(
+            "--approve-codex-tools",
+            help="Codex only: do not ask before each Parallax tool call. Off by default.",
+        ),
     ] = False,
     no_share: Annotated[bool, typer.Option("--no-share", help="Do not allow sharing.")] = False,
     no_instructions: Annotated[
@@ -865,6 +890,7 @@ def setup_command(
         instructions=not no_instructions,
         context=not no_context,
         replace_existing=replace_existing,
+        approve_codex_tools=approve_codex_tools,
     )
     env = Env(home=Path.home(), python=sys.executable)
     plan = build_plan(env, options)
@@ -914,10 +940,9 @@ def setup_command(
                 + ("ok" if test.get("ok") else "FAILED")
                 + f" ({test.get('tools', 0)} tools, registered={test.get('registered')})"
             )
-        out.print(
-            "Next: start a NEW conversation in each app (Claude Code, Codex, Antigravity) "
-            "so it loads the Parallax tools."
-        )
+        notice = restart_notice([s for s, _outcome in result.applied])
+        if notice:
+            out.print(notice)
     raise typer.Exit(2 if result.failed or not (result.self_test or {}).get("ok", True) else 0)
 
 

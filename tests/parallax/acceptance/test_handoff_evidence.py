@@ -394,8 +394,11 @@ def test_pinned_and_revoked_after_restart(capture: Capture) -> None:
     """Historical boundary, later work, one approval revoked, restart, search again."""
     _stopped_agent(capture)
     _save_understanding(capture, _understanding("quokka summary", "quokka idea", "quokka check"))
+    earlier_note = "The earlier owner checked the cookie flags."
+    _note(capture, earlier_note)
     successor = _accept(capture)
     _test_run(capture, scope="tests/test_later.py")
+    _note(capture, "The displaced owner wrote another note.")
     _revoke()
     _approve(fields=EVIDENCE_FIELDS - {Field.TESTS})
 
@@ -404,6 +407,7 @@ def test_pinned_and_revoked_after_restart(capture: Capture) -> None:
 
     assert result["context"] == successor.brief()["context"]
     assert any("quokka" in text for text in _texts(result))
+    assert [i["text"] for i in result["evidence"] if i["type"] == "working_note"] == [earlier_note]
     assert not any(item["type"] == "test_run" for item in result["evidence"])
     assert "tests/test_" not in json.dumps(result["evidence"])
 
@@ -705,3 +709,24 @@ def test_an_authors_citation_of_an_eligible_note_resolves(capture: Capture) -> N
     assert claim["citations"] == [
         {"cites": f"note:{note_id}", "state": "resolved", "ref": f"note:{note_id}"}
     ]
+
+
+def test_the_evaluation_kit_renders_three_nested_inputs(capture: Capture) -> None:
+    from tests.benchmarks.parallax.evidence_arms import ARMS, render_arms
+
+    _stopped_agent(capture)
+    _save_understanding(
+        capture, _understanding("quokka summary", "quokka idea", "run the redirect test")
+    )
+    successor = _accept(capture)
+
+    arms = render_arms(capture.repo.path, successor.handoff_id)
+
+    assert tuple(arms) == ARMS
+    plain, brief, searchable = (arms[name] for name in ARMS)
+    assert brief.startswith(plain.rstrip()) and searchable.startswith(brief.rstrip())
+    assert "Evidence brief:" not in plain and "Evidence brief:" in brief
+    assert "run the redirect test" in brief and "run the redirect test" not in plain
+    assert "parallax_handoff_search" in searchable and "parallax_handoff_search" not in brief
+    with pytest.raises(ValueError, match="no such handoff"):
+        render_arms(capture.repo.path, "01900000-0000-7000-8000-000000000000")

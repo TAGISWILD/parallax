@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 7); starts after M1 |
 | **v5 stage** | C |
 | **Branch prefix** | `p6/` in `prism`; `parallax/p6-*` in `tandem-core` |
-| **Status** | **Implementation complete on `p6`.** D9–D12 approved, S00 merged, and S01 through S09 implemented. S10 passed locally. Hosted CI and the staging restore drill are deferred. The M3 gate remains open. |
+| **Status** | **Merged to `main`** (#26, #27, #35 to #37, #40). D9–D12 approved; S01 through S09 implemented; S10 passed locally. Not deployed: installed apps run `43f0010` (issue #32). Hosted Stage C and the staging restore drill are pending. The M3 gate remains open. |
 
 ## Goal
 
@@ -214,7 +214,7 @@ The local PostgreSQL 16.16 and Tandem web drill verified exact replay after a lo
 
 Run `TANDEM_SOURCE=/path/to/patched/tandem bash scripts/parallax-s09.sh` with Docker Compose and the Parallax development dependencies installed. Use a checkout with S01–S08 applied. The runner builds Tandem's web, MCP and event gateway images from that source, boots PostgreSQL with the Tandem login roles, applies migrations, and brings up two Parallax containers with separate SQLite volumes. It allocates loopback ports for web, MCP and wake-up traffic and probes PostgreSQL from within the stack. The runner removes its disposable Compose project at exit.
 
-The separate `parallax-acceptance-s09` CI job checks out `TAGISWILD/tandem-core` at the commit specified by the `TANDEM_P6_BASE_SHA` repository variable and applies the phase patches in order. Use the 40-character Tandem commit before S01. Set `TANDEM_SOURCE_TOKEN` to a credential with read access if the Tandem repository is private. The job runs on trusted repository refs. Fork pull requests continue to run the existing CI jobs without private source access.
+The separate `parallax-acceptance-s09` CI job checks out the public `TAGISWILD/tandem-core` repository at the pinned base `80474ecbc5e6e8800deded2e766d31dbe412653c` and applies the phase patches in order. All eight patches were checked against this exact base. The optional `TANDEM_P6_BASE_SHA` repository variable overrides it; verify patch applicability again before changing the base. No dedicated source-access secret is required. The workflow records both source revisions and each applied patch digest in its run summary. The job runs on trusted repository refs. Fork pull requests continue to run the existing CI jobs.
 
 The access matrix exercises two workspaces, reader-specific fields and dependencies, discovery and export, MCP, and dedicated WebSocket delivery. It verifies direct SQL denials and scoped worker access under the actual Tandem service logins. Its two clients observe a field revocation independently, and the revoked client then loses its membership and local projection cache.
 

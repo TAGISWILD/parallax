@@ -715,3 +715,24 @@ def test_legacy_bind_keeps_the_operation_visible_when_the_receipt_is_unavailable
         box.flush()
         assert box.operation("legacy-ticket")["result"] == "suppression_required"
         assert tandem.requests == []
+
+
+def test_windows_acl_timeout_fails_closed_with_a_clear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    seen: dict[str, object] = {}
+
+    def slow_powershell(*_args: object, **kwargs: object) -> object:
+        seen["timeout"] = kwargs.get("timeout")
+        raise subprocess.TimeoutExpired("powershell.exe", 60)
+
+    fake_stat = SimpleNamespace(st_mode=0, st_file_attributes=0)
+    monkeypatch.setattr("parallax.sync.credentials.sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr("parallax.sync.credentials.subprocess.run", slow_powershell)
+    monkeypatch.setattr(Path, "lstat", lambda _self: fake_stat)
+    with pytest.raises(OSError, match="timed out; nothing was stored"):
+        credentials._private_directory(tmp_path / "creds")
+    assert seen["timeout"] == credentials._ACL_TIMEOUT_S and credentials._ACL_TIMEOUT_S >= 60

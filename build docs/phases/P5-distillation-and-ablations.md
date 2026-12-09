@@ -6,7 +6,7 @@
 | **Wave** | 2 (weeks 4 to 6); runs the M2 gate |
 | **v5 stage** | B2 (and B evaluation) |
 | **Branch prefix** | `p5/` |
-| **Status** | S01–S07 implemented locally; S06 atomic CardStore drafts pending v5 contract review; S08 accounting scaffold; held-out corpus/scorecard/M2 pending |
+| **Status** | Merged: worker, contracts v4 and v5 and draft materialization (#12, #13, #16 to #18). The former `p5/distillation` branch was squash-merged in #13 and has been deleted. S08 is an accounting scaffold. Held-out corpus, scorecard, ablations and M2 are pending. See [gates](../gates.md#where-each-phase-stands-2026-12-10-main-at-d1da86d). |
 
 ## Goal
 
