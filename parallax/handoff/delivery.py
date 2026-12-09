@@ -174,10 +174,42 @@ def _exclusions(globs: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
     return tuple(expressions)
 
 
+# Prose is split into path-like tokens at whitespace, quotes and separators that
+# cannot appear unescaped in a reported path. Brackets stay inside tokens because
+# capture treats them as literal filename characters.
+_TOKEN_SPLIT = re.compile(r"[\s\"'`(){}<>,;|=]+")
+_TOKEN_TRIM = "[]*.:!?"
+
+
+def _path_candidates(value: str) -> set[str]:
+    """Every path-like token, plus each tail that starts after a ``/``, so a
+    pattern matches at any directory depth but never inside a word."""
+    out: set[str] = set()
+    for raw in _TOKEN_SPLIT.split(value):
+        for token in {raw, raw.strip(_TOKEN_TRIM)}:
+            if not token:
+                continue
+            out.add(token)
+            start = token.find("/")
+            while start != -1:
+                if token[start + 1 :]:
+                    out.add(token[start + 1 :])
+                start = token.find("/", start + 1)
+    return out
+
+
+def _spans_whitespace(pattern: re.Pattern[str]) -> bool:
+    # A glob containing whitespace cannot be matched token by token; fall back to
+    # substring search for it, which over-hides.
+    return re.search(r"\s", pattern.pattern) is not None
+
+
 def _excluded(value: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     # Search inside prose too: dropping an entire block is safer than emitting a
-    # target through its plan, scope or summary. Substring matching intentionally
-    # over-hides. This is not secret detection or decoding obfuscated text.
+    # target through its plan, scope or summary. Patterns match whole path-like
+    # tokens (or their tails after a "/"), not arbitrary substrings, so prose such
+    # as "valid_cursor" or "process.env" is not mistaken for "**/id_*" or ".env".
+    # This is not secret detection or decoding obfuscated text.
     value = _privacy_text(value)
     # Path boundaries in prose/serialized structures are ambiguous, especially
     # with spaces. Never let a later ../ erase an earlier item: withhold such
@@ -186,7 +218,17 @@ def _excluded(value: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
         return True
     while "/./" in value:
         value = value.replace("/./", "/")
-    return any(pattern.search(value) for pattern in patterns)
+    candidates: set[str] | None = None
+    for pattern in patterns:
+        if _spans_whitespace(pattern):
+            if pattern.search(value):
+                return True
+            continue
+        if candidates is None:
+            candidates = _path_candidates(value)
+        if any(pattern.fullmatch(c) for c in candidates):
+            return True
+    return False
 
 
 def is_excluded(value: str, exclude_globs: tuple[str, ...] = ()) -> bool:
