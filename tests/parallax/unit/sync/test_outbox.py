@@ -38,6 +38,7 @@ class Tandem:
         self.reconciled: list[tuple[str, str, str, str, tuple[str, ...]]] = []
         self.receipts: dict[str, Receipt] = {}
         self.receipt_reads: list[tuple[str, str]] = []
+        self.receipts_unavailable = False
 
     def ticket(self, repo: str) -> Ticket:
         self.tickets += 1
@@ -64,6 +65,8 @@ class Tandem:
 
     def operation_receipt(self, repo: str, operation_id: str) -> Receipt | None:
         self.receipt_reads.append((repo, operation_id))
+        if self.receipts_unavailable:
+            raise SyncReadError("receipt lookup unavailable")
         return self.receipts.get(operation_id)
 
 
@@ -540,16 +543,16 @@ def test_file_fallback_can_be_read_only_by_current_user(
             store.load()
 
 
-def test_real_v12_queue_can_be_bound_after_original_token_is_lost(cards: Cards) -> None:
+def _legacy_v12_queue(cards: Cards) -> tuple[Path, CardRevision, str]:
+    """A real v12 store holding one attempted, unbound submission of a lost login."""
+    import sqlite3
+
+    from parallax.store.limits import DB_FILENAME
 
     revision = _concluded(cards)
     reviewed = team_fields(preview(cards.store, revision, "team"))
     home = cards.ledger.root
     cards.ledger.close()
-    import sqlite3
-
-    from parallax.store.limits import DB_FILENAME
-
     db = sqlite3.connect(home / DB_FILENAME)
     db.execute("ALTER TABLE sync_intent DROP COLUMN origin")
     db.execute("ALTER TABLE outbox DROP COLUMN card_id")
@@ -576,6 +579,11 @@ def test_real_v12_queue_can_be_bound_after_original_token_is_lost(cards: Cards) 
     )
     db.commit()
     db.close()
+    return home, revision, publication
+
+
+def test_real_v12_queue_can_be_bound_after_original_token_is_lost(cards: Cards) -> None:
+    home, revision, publication = _legacy_v12_queue(cards)
     tandem = Tandem()
     tandem.scope = "replacement"
     with SqliteLedgerStore(home) as ledger:
@@ -596,3 +604,107 @@ def test_real_v12_queue_can_be_bound_after_original_token_is_lost(cards: Cards) 
         )
         box.flush()
         assert box.operation("legacy-ticket")["result"] == "suppressed"
+
+
+def test_expired_retry_of_an_attempted_submit_keeps_its_receipt_lookup(cards: Cards) -> None:
+    tandem = Tandem()
+    outbox = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    operation = _publish(outbox, cards, revision)
+    outbox.flush()  # the submit commits at Tandem but its response is lost
+    assert outbox.operation(operation)["state"] == "pending"
+
+    tandem.expired = {operation}  # the retry arrives after the ticket expired
+    outbox.flush()
+    assert outbox.operation(operation)["result"] == "operation_expired"
+    quarantine = cards.store.quarantine(revision.card_id, "Review", revision.revision_id)
+    tandem.receipts[operation] = Receipt("applied", 1)
+    sent = tandem.requests.copy()
+    reads = len(tandem.receipt_reads)
+
+    outbox.flush()
+
+    status = outbox.operation(operation)
+    assert (status["state"], status["result"]) == ("review", "suppression_required")
+    assert status["object_version"] == 1
+    assert len(tandem.receipt_reads) > reads
+    assert tandem.requests == sent, "reconciling never replays the submit"
+    cards.store.lift_quarantine(quarantine)
+
+
+def test_expired_retry_records_the_original_receipt_at_once(cards: Cards) -> None:
+    tandem = Tandem()
+    outbox = Outbox(cards.ledger, tandem)
+    revision = _concluded(cards)
+    operation = _publish(outbox, cards, revision)
+    outbox.flush()
+    tandem.expired = {operation}
+    tandem.receipts[operation] = Receipt("applied", 1)
+
+    outbox.flush()
+
+    status = outbox.operation(operation)
+    assert (status["state"], status["result"]) == ("applied", "applied")
+    with cards.ledger.read_connection() as db:
+        assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 0
+
+
+def _current_fields(ledger: SqliteLedgerStore, revision: CardRevision) -> dict[str, object]:
+    cards = SqliteCardStore(ledger)
+    return dict(team_fields(preview(cards, cards.latest(revision.card_id), "team")))
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_a_legacy_submission_must_be_bound_before_a_replacement_ticket(
+    cards: Cards, owned: bool
+) -> None:
+    home, revision, _publication = _legacy_v12_queue(cards)
+    tandem = Tandem()
+    tandem.scope = "replacement"
+    with SqliteLedgerStore(home) as ledger:
+        box = Outbox(ledger, tandem)
+        fields = _current_fields(ledger, revision)
+        tandem.remote = PublicationState(
+            0, 1 if owned else None, owned, frozenset({"legacy-ticket"}) if owned else frozenset()
+        )
+        if not owned:
+            # Another publisher's unbound entry is none of this login's business.
+            ticket = box.publish("repo", revision.card_id, revision.revision_id, fields)
+            assert ticket != "legacy-ticket" and tandem.tickets == 2
+            assert tandem.reconciled[0][-1] == ("legacy-ticket",)
+            return
+
+        with pytest.raises(ValueError, match="bind-legacy"):
+            box.publish("repo", revision.card_id, revision.revision_id, fields)
+        assert tandem.tickets == 0 and tandem.requests == []
+        assert tandem.reconciled[0][-1] == ("legacy-ticket",)
+
+        tandem.receipts["legacy-ticket"] = Receipt("applied", 1)
+        assert box.bind_legacy("legacy-ticket")["state"] == "applied"
+        again = box.publish("repo", revision.card_id, revision.revision_id, fields)
+        assert again == "legacy-ticket" and tandem.tickets == 0 and tandem.requests == []
+
+
+def test_legacy_bind_keeps_the_operation_visible_when_the_receipt_is_unavailable(
+    cards: Cards,
+) -> None:
+    home, revision, _publication = _legacy_v12_queue(cards)
+    tandem = Tandem()
+    tandem.scope = "replacement"
+    with SqliteLedgerStore(home) as ledger:
+        SqliteCardStore(ledger).quarantine(revision.card_id, "Review")
+        box = Outbox(ledger, tandem)
+        tandem.remote = PublicationState(0, 1, True, frozenset({"legacy-ticket"}))
+        tandem.receipts_unavailable = True
+
+        bound = box.bind_legacy("legacy-ticket")
+
+        assert (bound["state"], bound["result"]) == ("review", "delivery_uncertain")
+        assert [item["operation_id"] for item in box.status()] == ["legacy-ticket"]
+        assert tandem.requests == []
+
+        tandem.receipts_unavailable = False
+        tandem.receipts["legacy-ticket"] = Receipt("applied", 1)
+        box.flush()
+        assert box.operation("legacy-ticket")["result"] == "suppression_required"
+        assert tandem.requests == []

@@ -119,6 +119,7 @@ class Outbox:
             ):
                 raise ValueError("The local publication preview is blocked or has changed.")
             self._recover_replacement_session()
+            self._require_legacy_binding(repo, card_id, publication, revision_id)
             with self.ledger.read_connection() as db:
                 history = [
                     _Intent(*row)
@@ -290,6 +291,37 @@ class Outbox:
             queue.append((ticket, submit))
             self._enqueue(repo, queue, superseded, card_id=card_id)
             return ticket.operation_id
+
+    def _require_legacy_binding(
+        self, repo: str, card_id: str, publication: str, revision_id: str
+    ) -> None:
+        """Do not mint a replacement ticket beside an unresolved legacy delivery.
+
+        An unbound submission of this publication may already have committed. Tandem
+        says whether this publisher owns it; if so it must be bound and reconciled
+        first. One that Tandem does not attribute to this publisher is left alone.
+        """
+        with self.ledger.read_connection() as db:
+            legacy = [
+                str(row[0])
+                for row in db.execute(
+                    "SELECT operation_id FROM sync_intent JOIN outbox USING (scope,operation_id) "
+                    "WHERE repo_id=? AND object_id=? AND origin IS NULL AND action='submit' "
+                    "AND attempted=1 AND scope<>? ORDER BY sync_intent.rowid LIMIT 16",
+                    (repo, publication, self.scope),
+                )
+            ]
+        if not legacy:
+            return
+        remote = self.transport.publication_state(
+            repo, self.source_id(repo, card_id), publication, revision_id, tuple(legacy)
+        )
+        owned = [operation for operation in legacy if operation in remote.owned_operations]
+        if owned:
+            raise ValueError(
+                "An earlier submission from a previous login may already be delivered. "
+                f"Run `parallax sync bind-legacy {owned[0]}` to reconcile it before publishing."
+            )
 
     def enqueue(self, repo: str, mutation: Mutation) -> str:
         if mutation.action == "submit":
@@ -472,14 +504,21 @@ class Outbox:
                 db.execute("UPDATE outbox SET attempted=1 WHERE scope=? AND operation_id=?", key)
         return True
 
-    def _reconcile_blocked(self, repo: str, operation_id: str) -> None:
+    def _reconcile_blocked(
+        self, repo: str, operation_id: str, *, blocked: bool | None = True
+    ) -> None:
+        """Record the server's receipt for an operation whose delivery is unknown.
+
+        ``blocked`` is whether the local revision is known to be ineligible; ``None``
+        checks it now. An unavailable or absent receipt changes nothing.
+        """
         try:
             receipt = self.transport.operation_receipt(repo, operation_id)
         except SyncReadError:
             return
         if receipt is None:
             return
-        self._record_reconciled_receipt(self.scope, operation_id, receipt, blocked=True)
+        self._record_reconciled_receipt(self.scope, operation_id, receipt, blocked=blocked)
 
     def _record_reconciled_receipt(
         self, scope: str, operation_id: str, receipt: Receipt, *, blocked: bool | None = None
@@ -559,7 +598,10 @@ class Outbox:
                     "SELECT outbox.operation_id, request_json, card_id, attempted, result, repo_id "
                     "FROM outbox "
                     "JOIN sync_intent USING (scope,operation_id) "
-                    "WHERE scope=? AND (state='pending' OR result='delivery_uncertain') "
+                    "WHERE scope=? AND (state='pending' OR result='delivery_uncertain' "
+                    # Tandem checks ticket expiry before it replays a receipt, so a retry of
+                    # a submit that may have committed can report expiry. Keep asking.
+                    "OR (result='operation_expired' AND attempted=1 AND action='submit')) "
                     "ORDER BY outbox.rowid",
                     (self.scope,),
                 ).fetchall()
@@ -569,8 +611,10 @@ class Outbox:
                     ).fetchall()
                 )
             for operation_id, request_json, card_id, attempted, result, repo in rows:
-                if result == "delivery_uncertain":
-                    self._reconcile_blocked(repo, operation_id)
+                if result in ("delivery_uncertain", "operation_expired"):
+                    self._reconcile_blocked(
+                        repo, operation_id, blocked=True if result == "delivery_uncertain" else None
+                    )
                     continue
                 request = json.loads(request_json)
                 ready = all(states.get(parent) == "applied" for parent in request["depends_on"])
@@ -609,6 +653,16 @@ class Outbox:
                             (self.scope, operation_id),
                         )
                         self._record_suppression(db, request)
+                if receipt.result == "operation_expired" and request["action"] == "submit":
+                    # The original attempt may have committed before this retry expired.
+                    self._reconcile_blocked(repo, operation_id, blocked=None)
+                    with self.ledger.read_connection() as db:
+                        state = str(
+                            db.execute(
+                                "SELECT state FROM sync_intent WHERE scope=? AND operation_id=?",
+                                (self.scope, operation_id),
+                            ).fetchone()[0]
+                        )
                 states[operation_id] = state
 
     def _record_suppression(self, db: sqlite3.Connection, request: dict[str, object]) -> None:
@@ -647,14 +701,22 @@ class Outbox:
             )
             if operation_id not in remote.owned_operations:
                 raise ValueError("Tandem could not verify ownership of this legacy operation.")
+            # Tandem verified ownership. Bind the origin and move the entry to this login
+            # in one transaction, so it stays visible if the receipt cannot be read yet.
             with self.ledger.write_transaction() as db:
+                bound = db.execute(
+                    "UPDATE sync_intent SET scope=?,origin=?,state='review',"
+                    "result='delivery_uncertain' WHERE scope=? AND operation_id=? "
+                    "AND origin IS NULL",
+                    (self.scope, self.transport.origin, scope, operation_id),
+                ).rowcount
+                if bound != 1:
+                    raise ValueError("Choose one unbound legacy submission from sync status.")
                 db.execute(
-                    "UPDATE sync_intent SET origin=?,state='review',result='delivery_uncertain' "
-                    "WHERE scope=? AND operation_id=? AND origin IS NULL",
-                    (self.transport.origin, scope, operation_id),
+                    "UPDATE outbox SET scope=? WHERE scope=? AND operation_id=?",
+                    (self.scope, scope, operation_id),
                 )
-            self._recover_replacement_session()
-            self._reconcile_blocked(repo, operation_id)
+            self._reconcile_blocked(repo, operation_id, blocked=None)
             return self.operation(operation_id)
 
     def status(self) -> list[dict[str, object]]:
