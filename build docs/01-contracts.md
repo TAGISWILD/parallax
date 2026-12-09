@@ -1,5 +1,7 @@
 # Parallax shared contracts (P0)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../docs/getting-started.md) and [release status](../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 These are the shapes every phase codes against. They are written once, by all three owners together, as the **P0 pull request** on day 1 to 2. After M0, changing anything here needs a `contracts/*` PR approved by all three owners (see [02-git-workflow.md](02-git-workflow.md#5-changing-contracts)).
 
 Behaviour comes from v5 §3 (identity and minimum data contracts). Where this file is more specific than v5, it is a proposal the P0 review can change.
@@ -726,7 +728,7 @@ CREATE TABLE handoff (
 
 One PR, branch `contracts/p0-initial`, opened by Aashutosh, reviewed by all three.
 
-- [x] `pyproject.toml`: add `parallax*` to `[tool.setuptools.packages.find] include`, `parallax` to `[tool.mypy] packages`, and the script `parallax = "parallax.cli:main"` (standalone `parallax-ctx` package in this repo, D7)
+- [x] `pyproject.toml`: add `parallax*` to `[tool.setuptools.packages.find] include`, `parallax` to `[tool.mypy] packages`, and the script `parallax = "parallax.cli:main"` (standalone `parallaxio` package in this repo; formerly `parallax-ctx`, D7)
 - [x] CI lint commands cover `parallax` (`ruff check prism parallax tests`, `ruff format --check prism parallax tests`)
 - [x] `parallax/__init__.py`, `parallax/flags.py` (flag reading, 02-git-workflow §7), `parallax/cli.py` stub that prints "Parallax is disabled" unless enabled
 - [x] `parallax/contracts/`: `clock.py`, `ids.py` (UUIDv7), `records.py`, `policy.py`, `store.py` (protocol + `InMemoryLedgerStore`), `adapters.py`, `cards.py`, `jobs.py`, `sync.py`, `schema/local_v1.sql`, `CONTRACT_VERSION = 1`

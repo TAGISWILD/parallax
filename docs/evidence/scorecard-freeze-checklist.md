@@ -1,5 +1,7 @@
 # Scorecard freeze and held-out task checklist
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../getting-started.md) and [release status](../release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 **Status: not frozen.** This is a decision sheet for the three owners (Aashutosh, Atharva, Dhruv). Nothing here was approved, merged or tagged by whoever wrote it. The candidate is `tests/benchmarks/parallax/scorecard.toml`, version `p3-pilot-v1`, which still says "Candidate for owner review and a pre-evaluation Git tag." Issue [#33](https://github.com/TAGISWILD/parallax/issues/33) requires the scorecard and the held-out tasks to be frozen before any comparison is run. Until then no result in this repository is a gate result.
 
 Sources: `scorecard.toml`, `scoring.py`, `run.py` (`schedule`, `plan`), `tasks/README.md`, v5 §10, P3 slices S03 and S06.

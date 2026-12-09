@@ -1,5 +1,7 @@
 # Paired pilot
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../../docs/getting-started.md) and [release status](../../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 The operator uses the same qualified adapter build, starting commit, original task, worktree state, resource limits and verification procedure for the three arms in a block. Use a fresh checkout of the paired commit per attempt, recreate the recorded interruption state, and run the recorded verification command. Keep independent warm and cold cache runs. Prepare measurement systems on development tasks first.
 
 | Arm | Procedure |

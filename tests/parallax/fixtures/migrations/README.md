@@ -1,5 +1,7 @@
 # Migration lineage fixtures
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../../../docs/getting-started.md) and [release status](../../../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 `006_working_notes_pr21.sql` is the real PR #21 schema from
 `940b253b41163756a2c5f00cac07fef686952249`. Upgrade tests apply it after v5,
 insert a working note with foreign keys enabled, and verify note preservation

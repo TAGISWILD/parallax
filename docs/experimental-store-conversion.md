@@ -1,5 +1,7 @@
 # Explicit recovery of experimental r0 stores
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](getting-started.md) and [release status](release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 This is a copy-only recovery command for the one known pre-merge understanding
 lineage. It is **not a normal migration**, an app installer, or a cutover command.
 Do not point any client at the copy while another client can still write the source.

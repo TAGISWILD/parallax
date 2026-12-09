@@ -1,5 +1,7 @@
 # M1 real-task demonstration: Codex to Claude Code
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../getting-started.md) and [release status](../release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Evidence for issue [#33](https://github.com/TAGISWILD/parallax/issues/33). **This is one real run of one small synthetic task. It is evidence that the cross-app handoff works end to end on this machine. It is not the held-out evaluation, it passes no gate, and it says nothing about how often the handoff helps.**
 
 | | |

@@ -1,5 +1,7 @@
 # Stage A baseline pilot (synthetic, not the gate)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../getting-started.md) and [release status](../release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 **This is a pilot on three synthetic tasks with one attempt per cell. It is not the held-out comparison, it uses no consented task inventory and no frozen scorecard, and nine attempts are not statistically meaningful. It does not satisfy the "Stage A: primary metric versus both baselines" gate or any other gate.** It exists to exercise the three planned Stage A arms end to end and to look for obvious failure modes.
 
 | | |

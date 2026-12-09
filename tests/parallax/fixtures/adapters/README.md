@@ -1,5 +1,7 @@
 # Recording and requalifying adapter versions
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../../../docs/getting-started.md) and [release status](../../../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 ## Windows evidence, 2026-12-05
 
 | Host | Demonstrated on this build | Remaining uncertainty |

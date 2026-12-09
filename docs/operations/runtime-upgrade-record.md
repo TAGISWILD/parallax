@@ -1,5 +1,7 @@
 # Runtime inventory for issue #32
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../getting-started.md) and [release status](../release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 On 10 December 2026, a read-only inventory inspected the current Windows user
 profile, project checkout and inventory Python interpreter. No recognised
 Parallax MCP wiring or store location was found in the checks below. This was a

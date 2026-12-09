@@ -1,5 +1,7 @@
 # Git workflow for Parallax
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../docs/getting-started.md) and [release status](../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Goal: three people, each driving one or more coding agents, merge into one repo every day with almost no conflicts.
 
 The short version:
@@ -111,7 +113,7 @@ These files are touched by more than one phase. Change them in small PRs that me
 parallax = true                 # master switch (default false)
 parallax_capture = true         # P1 hook capture
 parallax_cards = false          # P4 automatic card delivery
-parallax_distill = false        # P5 hosted distillation (also needs per-provider consent)
+parallax_distill = false        # P5 local-only distillation (also needs scoped consent)
 parallax_sync = false           # P6 team sync
 ```
 

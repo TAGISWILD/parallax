@@ -1,5 +1,7 @@
 # Parallax build plan: overview
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../docs/getting-started.md) and [release status](../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 **Source of truth:** [`design/parallax-design-v5.md`](design/parallax-design-v5.md) (Atharva, 5 Dec 2026).
 **This plan:** splits v5 into six phases, two per teammate, so three people (and their coding agents) can build in parallel and merge into one repo without collisions.
 
@@ -86,10 +88,10 @@ Adjust to the team's real deadlines. Durations assume part-time student hours.
 
 | Repo | What goes there | Language |
 |---|---|---|
-| `prism` (this repo) | New top-level package `parallax/` (client, store, capture, handoff, cards, distill, sync client), hook wiring in `prism/hooks/` and `prism/integrations/`, evaluation in `tests/benchmarks/` and `tests/parallax/` | Python ≥ 3.10 |
+| `TAGISWILD/parallax` | Standalone `parallax/` client, store, capture, handoff, cards, local distillation, sync client and evaluation harness | Python ≥ 3.10 |
 | `tandem-core` | P6 server: publication service, projections, feed, deletion; tables and migrations | TypeScript + Postgres |
 
-Parallax ships in the same distribution (`prism-ctx`) with a second console script, `parallax`, and is **off by default** behind `[tool.prism] parallax = true` or `PARALLAX=1`. This lets every phase merge to `main` early without affecting PRISM users. A separate `parallax-ctx` package can be split out later.
+Current packaging: Parallax ships independently as `parallaxio` on PyPI, with the `parallax` console script. It is **off by default** behind the compatibility setting `[tool.prism] parallax = true` or `PARALLAX=1`. PRISM is not required. The PRISM integration notes below describe earlier design exploration, not installation prerequisites. Distillation is local-model-only under the later D16 decision; earlier hosted-worker wording is historical.
 
 Package layout, with owning phase:
 

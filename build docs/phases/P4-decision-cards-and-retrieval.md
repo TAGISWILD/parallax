@@ -1,5 +1,7 @@
 # P4 · Decision cards and retrieval
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 | | |
 |---|---|
 | **Owner** | Aashutosh (Dhruv evaluates) |

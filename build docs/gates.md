@@ -1,5 +1,7 @@
 # Parallax gate results
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../docs/getting-started.md) and [release status](../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 A gate passes only when its fixtures are green in CI and the result is recorded here with the commit SHA. See 00-overview §3.
 
 ## Where each phase stands (2026-12-10, `main` at `d1da86d`)

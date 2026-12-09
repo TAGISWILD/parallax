@@ -1,5 +1,7 @@
 # P5 S06: atomic derived CardStore drafts (contract v5 proposal)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Status: proposed; requires three-owner contract review before merge.
 
 ## Problem

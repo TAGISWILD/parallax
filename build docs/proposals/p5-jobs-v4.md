@@ -1,5 +1,7 @@
 # P5 contract v4 proposal for three-owner review
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Author: Atharva. This is proposed content, not an approved migration or release gate.
 
 `003_cards.sql` is already in the merged v3 contract. P5 therefore adds

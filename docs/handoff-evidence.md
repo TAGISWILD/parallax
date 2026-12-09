@@ -1,5 +1,7 @@
 # Handoff evidence: brief and search
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](getting-started.md) and [release status](release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 After a session accepts a continuation, it can read the evidence Parallax had
 committed for that handoff: recorded edits and test outcomes, the saved
 understanding, and what is unknown. Retrieval is read-only and never changes who

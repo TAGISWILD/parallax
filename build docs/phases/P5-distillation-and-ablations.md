@@ -1,5 +1,9 @@
 # P5 · Distillation and ablations
 
+> Current release policy: D16 selects local-model-only distillation. Earlier hosted-provider or PRISM-extra proposals below are historical and are not supported setup instructions. See [SECURITY.md](../../SECURITY.md).
+
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 | | |
 |---|---|
 | **Owner** | Dhruv (evaluation); Atharva implementing the local worker |

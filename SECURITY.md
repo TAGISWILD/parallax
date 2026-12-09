@@ -1,5 +1,7 @@
 # Local distillation boundary
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](docs/getting-started.md) and [release status](docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 D16(b), selected by Atharva on 5 December 2026: P5 supports **local models only**.
 There is no hosted transport, API-key lookup, remote-provider fallback or model pull.
 Capture, handoff delivery, distillation consent and publication remain independent.

@@ -1,5 +1,7 @@
 # Proposal: understanding checkpoint contract (v7, transcripts v8, integrity v9)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Status: **proposed — needs all three owners' review before merge.** Roadmap v6 · R1.
 Code on this branch implements the proposal so it can be reviewed against running
 tests. The understanding migration adds tables; the branch also proposes a separate

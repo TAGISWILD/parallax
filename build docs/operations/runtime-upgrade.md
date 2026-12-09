@@ -1,5 +1,7 @@
 # Local app runtime upgrade
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Updating the Git checkout does not update an app's cached MCP process, its Python
 environment, or a separately copied CLI hook. Treat these as separate components.
 

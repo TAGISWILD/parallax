@@ -1,5 +1,7 @@
 # R0 capability matrix: app integration surfaces (v1)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Roadmap v6 · R0. Recorded 5 December 2026 on one macOS machine (Darwin 27.0.0)
 against a disposable store (`~/.local/share/parallax-r0/store`) and a throwaway
 probe repository. Evidence: the opt-in server trace (`PARALLAX_MCP_TRACE`; it records

@@ -1,5 +1,7 @@
 # Local control API v1 (prototype)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](getting-started.md) and [release status](release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Parallax exposes a narrow backend boundary for a separate orchestrator. This does
 not add a browser, job runner, model transport, shell command or deployment to
 Parallax. Tandem's local controller lives in its own repository and talks HTTP.

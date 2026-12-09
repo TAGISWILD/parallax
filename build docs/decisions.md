@@ -1,5 +1,7 @@
 # Parallax decisions log
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../docs/getting-started.md) and [release status](../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Record each decision once: the date, what was decided, who agreed, and what it replaces. Newest at the bottom. Agents treat decided items as fixed.
 
 ## P0 decisions (needed before phase code; from v5 §12)
@@ -60,3 +62,11 @@ Note (2026-12-05): the P0 code implements the *proposal* values for D3, D4, D5 a
 | # | Question | Decision | Date | Agreed by |
 |---|---|---|---|---|
 | D19 | How does an agent's thinking reach the next agent? | Opt-in **working notes**: the agent's own stated summary, not hidden reasoning (v5 §4 still holds). (1) Automatic, only with `parallax_notes` on: the `last_assistant_message` that the pinned hosts send in `Stop`/`StopFailure` (Claude Code sends it even when rate limited). No transcript files are read. (2) Explicit, always available when Parallax is on: `parallax note add` or the `parallax_handoff_note` MCP tool, for any agent. Notes are redacted before persistence (secrets, outside and excluded paths), capped at 4,000 characters, immutable, and delivered only when the `notes` field is approved for the destination; egress exclusions apply again. Contract v6 (`006_working_notes.sql`). | 2026-12-06 | Aashutosh; pending Atharva and Dhruv |
+
+## Distribution release update (10 December 2026)
+
+The standalone distribution is now `parallaxio` 0.0.1 on PyPI. The import and
+console script remain `parallax`; `[tool.prism]` and the default configuration
+path remain compatibility names. PRISM is not required or invoked by setup.
+Earlier D7 names and integration proposals above are historical. This packaging
+update does not close pending contract approvals or evaluation gates.

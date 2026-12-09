@@ -1,5 +1,7 @@
 # Parallax local handoff demo (P2 S05–S10)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../docs/getting-started.md) and [release status](../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Author: Atharva. These commands run locally without a server or model. The automated
 fixture demo uses provisional synthetic Claude Code and Codex hook payloads; a live
 recording with Dhruv and P3's qualification/evaluation is still required for M1.
@@ -96,9 +98,9 @@ Names must be short slugs and existing destinations are refused. Use different t
 databases, ports and other external resources for concurrent agents. A Git worktree
 that succeeds before registration fails is preserved for manual registration.
 
-PRISM already uses `prism resume` to unpause itself. The separate PRISM repository
-bridge therefore uses `prism resume --handoff --session ID ...`; ordinary resume
-keeps its existing meaning. Both packages must be installed in that environment.
+Use `parallax resume` directly. An earlier PRISM-side forwarding bridge was an
+experiment, not a prerequisite or a supported installation step for this release.
+Parallax does not invoke PRISM during setup or require it for continuation.
 
 ## Local operations and manual recovery
 

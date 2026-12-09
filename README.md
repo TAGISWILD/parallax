@@ -1,110 +1,132 @@
 # Parallax
 
-Task handoff and decision memory for coding agents.
+Continue a coding task in another app with the work and understanding already recorded.
 
-Parallax is being built to let you continue a coding task in another agent without reconstructing the entire conversation. The design tracks task state, checkpoints, worktree changes, and the decisions behind them. It includes local agent capture, handoff tools, repository context, and a team sync client for Tandem.
+[PyPI](https://pypi.org/project/parallaxio/) · [Getting started](docs/getting-started.md) · [Documentation](docs/README.md) · [Release status](docs/release-status.md)
+
+Parallax keeps task IDs, agent-authored understanding, checkpoints and recorded evidence in a private local store. A successor previews the handoff, explicitly accepts ownership and checks what changed before continuing. It also builds bounded Python, JavaScript and TypeScript repository context.
+
+The package is **`parallaxio`**. The command and Python import are **`parallax`**. PRISM and Tandem are optional; neither is needed for a local handoff.
 
 ## Status
 
-Under active development. The repository includes SQLite storage, Claude Code and Codex adapters, task handoff, working notes, repository context, distillation, and a Tandem sync client. See the milestone gates for recorded validation results and the build plan for remaining work.
+Version **0.0.1** is available on PyPI. This is an early development release, not a completed production qualification. A fresh public-PyPI installation, CLI startup and creation of a contract-v15 store have been verified on macOS with Python 3.12.
 
-The Python package is named `parallaxio`. The command is `parallax`.
+Recorded live handoff evidence exists, but held-out benefit measurements, full app/platform qualification and recovery gates remain open. See [release status](docs/release-status.md) and the [milestone evidence](build%20docs/gates.md). Installing an app integration does not establish that every capture event is supported.
 
 ## Requirements
 
-- Python 3.10 or later
-- Git
+- Python 3.10 or later. The examples use Python 3.12.
+- Git and a local Git project.
+- A coding app that can run a local stdio MCP server, such as Codex, Claude Code or Antigravity. Claude's Code tab is distinct from an ordinary Claude chat.
 
-## 📦 Installation
+## Installation
 
-Once the first PyPI release is published, install with Python 3.10 or later:
+Use an environment that will remain on disk: the apps will launch its Python interpreter.
+
+macOS / Linux:
 
 ```sh
+python3.12 -m venv ~/.venvs/parallaxio
+source ~/.venvs/parallaxio/bin/activate
 python -m pip install parallaxio
-```
-
-Or install from source:
-
-```sh
-git clone https://github.com/TAGISWILD/parallax.git
-cd parallax
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-```
-
-On Windows, activate the environment with `.venv\Scripts\activate` instead.
-
-## Usage
-
-Check the installed version and available options:
-
-```sh
 parallax --version
-parallax --help
 ```
 
-Parallax is disabled by default. Enable it for a single invocation:
+Windows PowerShell:
+
+```powershell
+py -3.12 -m venv "$env:USERPROFILE\.venvs\parallaxio"
+& "$env:USERPROFILE\.venvs\parallaxio\Scripts\Activate.ps1"
+python -m pip install parallaxio
+parallax --version
+```
+
+If PowerShell blocks activation, use the environment's `Scripts\python.exe` and `Scripts\parallax.exe` directly. Do not change the machine's execution policy just to activate it.
+
+Expected version: `parallax 0.0.1 (contract v15)`. See the [full installation and project guide](docs/getting-started.md) for shell alternatives and troubleshooting.
+
+## Use in a project
+
+Open a terminal in your Git project with that environment active. Enable Parallax for the current shell:
 
 ```sh
-PARALLAX=1 parallax
+export PARALLAX=1
 ```
 
-The current CLI prints:
+In PowerShell, use `$env:PARALLAX = "1"` instead. Preview the app configuration changes:
 
-```text
-Parallax is enabled. Run `parallax --help` for commands.
+```sh
+parallax setup --apps codex,claude
 ```
 
-To enable it for a project, add this setting to the project's `pyproject.toml`:
+Read the plan before applying it. Setup can modify user-level app configs, add project instruction blocks, register the repository, index repository structure, and grant local transcript-capture and cross-app sharing consent. Changed files are backed up; the output reports the backup directory. Use `--no-share` to avoid granting new sharing/capture consent, or `--no-instructions` to leave project instructions alone. Existing consent is not revoked by `--no-share`.
+
+When the plan matches what you want:
+
+```sh
+parallax setup --apps codex,claude --yes
+parallax task start "Fix the login redirect and verify its tests"
+parallax task status
+```
+
+Use only the apps you have. The accepted names are `codex`, `claude`, `antigravity` and `antigravity-ide`; omit `--apps` to use detection. Restart the affected apps and open this same project.
+
+Ask the first app:
+
+> Use Parallax in this project's absolute workspace. Show the selected task. Save my task understanding after meaningful discoveries and before stopping: the goal, what changed, evidence, failed attempts, uncertainty and the next check. Report the saved ID. Do not claim that unsaved work was captured.
+
+In a new session in the second app, open the same project and ask:
+
+> Continue the selected Parallax task. Preview the latest handoff and show me what will be shared before accepting it. After I agree, accept with the fresh selection token. Explain the recorded understanding, what is uncertain and your next verification. Inspect the current checkout before editing.
+
+Keep the task ID to select the same task later. A saved understanding ID identifies a revision; it does not grant access or transfer ownership. See the [step-by-step handoff and verification checklist](docs/getting-started.md).
+
+## What is saved
+
+Parallax stores explicit agent-authored summaries and evidence that actually reached its store. With consent and a supported log source, it can also retain allowed app-log content. It cannot recover hidden model reasoning, unavailable logs or work that was never persisted. A recorded claim is not a verified fact, and an unknown test outcome remains unknown.
+
+The default store is user-local, outside the project. `PARALLAX_HOME` can select a different private local directory. Do not place it in Git, a network share or a cloud-synced directory. Review the [privacy and recovery guide](docs/privacy-and-recovery.md) before using sensitive projects.
+
+## Configuration
+
+Parallax is off by default. For project-level enablement, merge these keys into an existing `pyproject.toml` (do not create a duplicate table):
 
 ```toml
 [tool.prism]
 parallax = true
 ```
 
-Then run Parallax from that project directory. To register the repository and start a task:
+The legacy table name is retained for compatibility; PRISM does not need to be installed. Configuration precedence is environment variables, nearest project `pyproject.toml`, user config at `~/.config/prism/config.toml`, then defaults. `PRISM_CONFIG_HOME` overrides the user config directory.
 
-```sh
-parallax repo register
-parallax task start "Describe the task you want to work on"
-parallax task list
-```
-
-Use `parallax setup --help` for agent integration options and `parallax handoff --help` for handoff history commands.
-
-## Configuration
-
-Settings are read in the following order, with the first taking precedence:
-
-1. Environment variables.
-2. `[tool.prism]` in the nearest `pyproject.toml`, starting at the working directory.
-3. `[tool.prism]` in `~/.config/prism/config.toml`.
-4. Built-in defaults.
-
-Set `PRISM_CONFIG_HOME` to use a different user configuration directory.
-
-| Environment variable | Project setting | Default |
+| Variable | Project key | Default |
 | --- | --- | --- |
 | `PARALLAX` | `parallax` | `false` |
 | `PARALLAX_CAPTURE` | `parallax_capture` | `true` when enabled |
+| `PARALLAX_NOTES` | `parallax_notes` | `false` |
 | `PARALLAX_CARDS` | `parallax_cards` | `false` |
 | `PARALLAX_DISTILL` | `parallax_distill` | `false` |
 | `PARALLAX_SYNC` | `parallax_sync` | `false` |
 
-All feature flags require the main `parallax` setting to be enabled. Individual components may also require setup, provider consent, or a configured team service.
+Optional cards, local-model distillation and team sync have additional setup and approval requirements. Leave them off for the first local handoff. Setup configures MCP; hook capture is a separate, version-qualified path described in [local hooks](scripts/local_hooks_setup.md).
 
-## 🛠 Development
+## Documentation
 
-Install the development dependencies in your virtual environment:
+- [Start here: installation, app setup and your first handoff](docs/getting-started.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Privacy, backups and upgrades](docs/privacy-and-recovery.md)
+- [What is shipped and what remains open](docs/release-status.md)
+- [Handoff evidence: brief and search](docs/handoff-evidence.md)
+- [Maintainer publishing guide](docs/publishing.md)
+- [All documentation](docs/README.md)
+- [Design and phase history](build%20docs/README.md)
+
+## Development
+
+From a source checkout, in a Python 3.10+ virtual environment:
 
 ```sh
 python -m pip install -e ".[dev]"
-```
-
-Run the checks used by CI:
-
-```sh
 ruff check parallax tests
 ruff format --check parallax tests
 mypy
@@ -112,52 +134,10 @@ mypy --explicit-package-bases tests
 python -m pytest
 ```
 
-CI runs on Linux, macOS, and Windows with Python 3.10 and 3.13.
+The configured CI matrix covers Linux, macOS and Windows on Python 3.10 and 3.13. A configured matrix is not evidence that the latest commit ran; hosted Actions are currently blocked by account billing. Local results and open gates are recorded separately.
 
-### Project structure
-
-```text
-parallax/
-  adapters/        Claude Code and Codex integrations
-  capture/         Session events and checkpoints
-  contracts/       Shared records, interfaces, and schemas
-  context/         Local repository context
-  handoff/         Task takeover and handoff delivery
-  store/           SQLite persistence and migrations
-  understanding/   Working understanding and continuity
-  distill/         Hosted distillation
-  sync/            Tandem publication and sync client
-  cli.py           Command-line entry point
-  flags.py         Configuration and feature flags
-tests/             Unit and contract tests
-build docs/        Design, implementation plan, and milestone gates
-```
-
-## 🗺 Roadmap
-
-The build plan organizes implementation and validation into six phases:
-
-1. Local capture, persistent storage, and agent adapters.
-2. Task handoff, checkout comparison, and local recovery tools.
-3. Adapter qualification and handoff evaluation.
-4. Decision cards and local retrieval.
-5. Hosted distillation and evaluation.
-6. Team publication and synchronization.
-
-See the [build plan](build%20docs/00-overview.md) for dependencies and the [milestone gates](build%20docs/gates.md) for acceptance criteria and recorded results.
-
-## 📚 Documentation
-
-- [Documentation index](build%20docs/README.md)
-- [Design specification](build%20docs/design/parallax-design-v5.md)
-- [Shared contracts](build%20docs/01-contracts.md)
-- [Development workflow](build%20docs/02-git-workflow.md)
-- [Decision log](build%20docs/decisions.md)
-
-## Contributing
-
-Read the [development workflow](build%20docs/02-git-workflow.md) and the relevant phase document before starting work. Keep pull requests focused and include tests for behavior changes. Changes to shared contracts should be coordinated with the affected phase owners.
+Changes to shared contracts need coordination with the affected owners. See the [development workflow](build%20docs/02-git-workflow.md). Report security concerns through [SECURITY.md](SECURITY.md).
 
 ## License
 
-The package metadata currently declares this project proprietary. No standalone license file is included in this checkout.
+The package metadata declares this project proprietary. A public repository or downloadable package does not itself grant an open-source license. No standalone license file is currently included.

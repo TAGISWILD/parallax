@@ -1,5 +1,7 @@
 # P5 ablation accounting (preliminary)
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../../../docs/getting-started.md) and [release status](../../../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 Run `PARALLAX=1 parallax distill ablation-report observations.json
 --training-repository TRAIN_REPO` after collecting actual reviewed measurements.
 No model runs, downloads, vector index builds or automatic feature enablement occur

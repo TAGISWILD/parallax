@@ -1,5 +1,9 @@
 # Parallax v5 — architecture and implementation proposal
 
+> Current release policy: D16 selects local-model-only distillation. Earlier hosted-provider or PRISM-extra proposals below are historical and are not supported setup instructions. See [SECURITY.md](../../SECURITY.md).
+
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 **Author:** Atharva  
 **Date:** 5 December 2026  
 **Status:** Proposed for team review  

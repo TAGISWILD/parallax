@@ -1,7 +1,11 @@
 # Local capture hooks
 
+> Public release: install `parallaxio` (command: `parallax`). See [getting started](../docs/getting-started.md) and [release status](../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+
 The standalone package exposes `python -m parallax.hook EVENT --adapter ADAPTER`.
-It does not install host hooks automatically. Preserve existing host settings and
+For normal app connection, first use `parallax setup` as described in
+[getting started](../docs/getting-started.md). Setup installs MCP entries and
+project instructions; it does not install these optional capture hooks automatically. Preserve existing host settings and
 make a private backup before adding commands.
 
 The capture-only bridge in `parallax_local_hook.py` checks the real host version
