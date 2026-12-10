@@ -18,6 +18,7 @@ The public package is `parallaxio`; run it with `parallax`. Start with version 0
 - [Runtime upgrades](../build%20docs/operations/runtime-upgrade.md) and the [historical inventory record](operations/runtime-upgrade-record.md).
 - [Experimental store conversion](experimental-store-conversion.md): narrowly scoped copy-only converter; not a general upgrade recipe.
 - [Local control API](local-control-api.md): optional private backend integration.
+- [Local distillation boundary](local-distillation-boundary.md): what the optional local-model worker may send and keep.
 - [Phase/design index](../build%20docs/README.md), [contracts](../build%20docs/01-contracts.md), [decisions](../build%20docs/decisions.md) and [gates](../build%20docs/gates.md).
 - [Benchmark harness](../tests/benchmarks/parallax/README.md) and [evaluation decision checklist](evidence/scorecard-freeze-checklist.md).
 

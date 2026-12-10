@@ -1,126 +1,58 @@
-# Local distillation boundary
+# Security policy
 
-> Public release: install `parallaxio` (command: `parallax`). See [getting started](docs/getting-started.md) and [release status](docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
+Parallax keeps task history, agent-authored understanding and, with consent, copies of coding-app session logs in a private store on your machine. This page explains how to report a vulnerability, what Parallax protects, and what it does not.
 
-D16(b), selected by Atharva on 5 December 2026: P5 supports **local models only**.
-There is no hosted transport, API-key lookup, remote-provider fallback or model pull.
-Capture, handoff delivery, distillation consent and publication remain independent.
-`PARALLAX_DISTILL` defaults off even when Parallax is enabled. The worker runs only
-through an explicit command, outside hooks; queued work alone never starts a model.
+## Supported versions
 
-The optional Ollama transport accepts HTTP on the literal addresses `127.0.0.1` and
-`::1`, exact `/api/generate`, without credentials/query/fragment. It ignores proxy
-environment variables and follows no redirects. Consent is scoped to the complete
-endpoint/model identity returned by `parallax distill identity ENDPOINT MODEL`.
-Models whose names contain `cloud` are rejected as an extra safeguard.
+| Version | Supported |
+| --- | --- |
+| `parallaxio` 0.0.1 (contract v15) | Yes |
+| Unreleased source builds and experimental stores | Best effort |
 
-**Loopback alone does not prove local inference.** Use a trusted daemon configured
-with `OLLAMA_NO_CLOUD=1` or `disable_ollama_cloud: true` in its server configuration,
-and restart that daemon. The `--local-only-server` flag confirms the operator has
-done this; the client cannot attest another process's configuration or prevent a
-malicious local proxy. See [Ollama's local-only configuration](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features).
+Security fixes are released as new `parallaxio` versions on PyPI. Upgrade with `python -m pip install --upgrade parallaxio`, after following the backup steps in [privacy and recovery](docs/privacy-and-recovery.md#upgrade-deliberately).
 
-Source projection is intentionally narrow: enumerated completed-action kinds,
-results and outcome-category summaries, capture coverage and the admitted checkpoint
-ID. No prompt text, plans, file paths, command strings, transcript excerpts or
-transcript pointers are copied. Exclusion/secret checks run again before requests
-and before output storage; secret detection never grants authority. Excluded or
-secret-bearing actions lose their associated counts/results as whole blocks. Opaque
-path tokens in edit targets or test scopes also withhold the entire action. File
-edits without a usable target (including a narrowed capture allowlist) are withheld.
-Command outcomes without a verifiable test scope are also withheld: a program name
-cannot establish whether capture omitted an excluded test dependency. Policy
-is loaded from each job's registered source worktree, regardless of where commands
-are invoked; missing/replaced worktrees and unreadable/malformed settings refuse
-processing. Each selected user/project settings file is parsed once per check;
-flags and exclusions use the same validated merged settings, with environment
-flag overrides. The egress policy never reopens files through tolerant loaders. The
-worker re-derives the projection from immutable checkpoints at initiation and output
-storage; changed exclusion policy suppresses an old projection. It never reopens
-transcripts. Request and
-response bodies are capped at 8 KiB. Queue payloads are capped at 1 MiB per local
-store/user, and expire 24 hours after the oldest covered source capture. Outcomes without
-traceable source capture times are refused with a payload-free loss marker; an
-empty checkpoint can use its commit time. Admission and delayed rewrites never
-reset that age. Low
-free space or the database soft cap pauses optional work without a false cursor
-commit.
+## Reporting a vulnerability
 
-Withdrawal/source suppression serialize with actual transmission start, including
-retries. Requests already initiated cannot be recalled. Their results are discarded
-if consent, source generation, TTL or current policy is invalid. Socket operations
-are bounded by timeouts; the 30-second response timeout is an inactivity timeout,
-not a promise to terminate a misbehaving daemon's computation. Withdrawal may wait
-for the short connection/send boundary but never for the model response.
+Please report vulnerabilities privately. **Do not open a public issue or pull request.**
 
-Failure finalization preserves a job already discarded by withdrawal or source
-suppression, while completing its attempt receipt. Observed response-body byte
-counts include HTTP envelopes and rejected output; bodies are discarded. A definitive
-HTTP 404 (missing model/endpoint) is terminal, including when its error body is
-interrupted. It consumes one attempt without recording possible duplicate compute.
+1. On GitHub, open the repository's **Security** tab and choose **Report a vulnerability**.
+2. Include:
+   - the affected version (`parallax --version`) and operating system;
+   - the coding app and its version, if one is involved;
+   - the steps to reproduce, with what you expected and what happened;
+   - the impact, for example which data could be read or changed, and by whom.
 
-A crashed/incomplete request is an ambiguous send. At most two attempts may execute;
-duplicate compute is possible and counted. Actual compute, review effort and token
-cost are not invented from request counts. The OS worker lock prevents a second live
-worker from recovering another worker's in-flight job.
+Never attach a real Parallax store, backup, consent file, transcript or credential. Reproduce the issue with a throwaway repository and a new store (set `PARALLAX_HOME` to an empty private directory), and share only that.
 
-Model output is untrusted, bounded and validated. The worker stages a quarantined
-proposal and never automatically creates or releases a card. An explicit
-`distill materialize --job ID --author NAME` rechecks source worktree policy,
-canonical response and the worker's staged input digest, then uses CardStore's
-atomic contract v5 method. The new revision is a quarantined `DISTILLED` `DRAFT`,
-with no invented evidence, approval, applicability or publication. Proposed text
-is not a verified conclusion. Rejected alternatives and checkpoint references
-remain in the linked bounded staged proposal; they are not fabricated as evidence
-or assumptions in CardStore.
+We will acknowledge your report, keep you updated while we work on a fix, and credit you when the fix is released, unless you prefer not to be named. Please give us reasonable time to release a fix before you disclose the issue publicly.
 
-The immutable origin follows every revision of that card, including later human
-edits. Materialization and human edits never extend the original capture TTL or
-exempt the card from withdrawal/source suppression. All serving reads, metadata,
-search and candidate paths fence expired or invalid origins before lazy expiry
-cleanup. Discard purges managed revisions, evidence/assumptions/anchors, approvals,
-applicability, quarantine and FTS rows in the same transaction. Body-free origin
-and delivery receipts survive; delivery tokens and entry spending never reset.
-A purged/expired delivered card produces a content-free correction notice.
+## Security model
 
-Affected conflict scopes are redacted and resolutions invalidated. Zero/one-member
-sets dissolve; surviving contradictions require human re-review, with the original
-scope no longer available. A new exact-revision resolution is recorded as reviewed.
-Editorial quarantine release never removes the origin or overrides its lifetime.
+Parallax runs locally, as the user who started it. It is designed to protect task content from other people and from the project repository. It cannot protect it from other software running under the same account.
 
-P5 source suppression covers jobs, proposals and linked CardStore descendants,
-not P1 capture, independently re-entered cards, backups, exports, provider memory
-or text already shown. Logical row/FTS deletion is not forensic erasure of database
-pages, FTS segments or WAL. Durable human adoption requires a separate reviewed
-policy; no implicit exemption or automatic publication is supplied here.
+### What Parallax does
 
-Contract v4 was merged in #12. Proposed contract v5 is isolated in #17 and requires
-all three owners' review before this integration can merge. Old v4 writers refuse
-writes after v5 migration. Tests use throwaway stores; no valuable user store has
-been upgraded by this development work. M2, real held-out ablations and default
-enablement remain pending.
+- **Local store, outside the repository.** The SQLite ledger lives in a user-local directory (default `~/.config/prism/parallax`, or `PARALLAX_HOME`), never inside the Git checkout. Parallax creates its consent, approval and delivery-log files owner-only (mode `0600`) on POSIX systems.
+- **No hosted model calls.** Core handoff calls no model and needs no API key. Optional distillation is restricted to a local model on a literal loopback address; see the [local distillation boundary](docs/local-distillation-boundary.md).
+- **Consent before sharing.** Sharing understanding and capturing app logs need consent. Recorded actions and test results need their own approval, scoped to an adapter, provider and app version. Without approval, a preview carries no content and acceptance returns `not_approved`.
+- **Explicit, atomic takeover.** Ownership moves only when a successor accepts with the selection token from a fresh preview. A garbage, foreign or stale token is refused (`changed_since_preview`). Each takeover raises the holder generation, and a late save from a previous holder is rejected (`stale_not_holder`).
+- **Secret-path withholding.** Fields of a saved understanding that name secret files (for example `.env`, `id_rsa` or `secrets/…`) are withheld when saved. A canary test checks that such content never appears in the preview, accept, read, brief, search or stored history.
+- **Bounded, re-checked retrieval.** Evidence briefs only include records inside the proven handoff boundary. Approvals, exclusions and withdrawal are checked before ranking and again before delivery. Access is tied to the worktree, and over MCP to the app session, that accepted the handoff.
+- **Loopback-only control API.** The optional control API binds to `127.0.0.1`, requires a bearer token of at least 32 characters, and refuses any request with an `Origin` header. See [local control API](docs/local-control-api.md).
+- **Reviewable setup.** `parallax setup` prints its plan before it changes anything, backs up each file it modifies, and can skip new consent with `--no-share`.
+- **Credentials in the OS keyring.** Optional team-sync credentials are stored in the operating system's keyring, not in plain files.
 
-V5 review hardening freezes the capture instant and expiry in the schema. The
-final origin insert samples a fresh timestamp after card/index/quarantine writes
-and rejects expiry at that instant, rolling back the entire materialization. A
-content-bearing delivery must still have live source/consent authority at its
-final receipt write; expiry or revocation during tokenization skips the entry
-without spending tokens or adding no-repeat state. The accepted receipt retains
-its original budget cost through later purge. Writers stamp canonical UTC times
-inside the owning write transaction; the schema is not protection against a local
-SQL writer intentionally backdating timestamps or tampering with the database.
+### What Parallax does not protect against
 
-Conflict listings redact scopes involving expired sources before lazy purge.
-Resolutions validate surviving members inside their write transaction and enforce
-the final resolution timestamp in SQL. Human re-resolution of a redacted set
-survives refresh only when all surviving cards still conclude on the same current
-scope. One overlapping card that changed questions cannot pull a different scope
-into the redacted set. Until
-expired members are purged, resolution refuses and requests expiry cleanup rather
-than accepting an unseen member.
+- **Other software under your account.** Any process running as you can read or modify the store. Parallax does not encrypt the database at rest.
+- **Every possible secret.** Exclusions and secret-path filtering reduce exposure, but they cannot detect every secret. Review what you approve, and avoid sensitive projects for a first trial.
+- **Your coding app's provider.** Content you deliver to a coding app is visible to that app and to its configured model provider. Delivered text, exports, backups and provider-side copies cannot be recalled.
+- **Forensic erasure.** Withdrawal and deletion remove rows logically. They do not scrub SQLite pages, full-text-search segments or the WAL file.
+- **Windows file permissions.** POSIX permission modes don't apply on Windows; access there depends on the directory's ACLs. Keep the store in your own profile.
+- **Shared or synced storage.** Do not place the store or its backups in Git, on a network share or in a cloud-synced folder, and do not point two machines at one store.
 
-The original deadline appears in staged-draft listings and before materialization
-and human editing/concluding. New entries and corrections share a full card UUID,
-revision number and full revision UUID. Body-free historical label metadata is
-backfilled from v4 deliveries, so purged-content notices can retain the original
-card identity without retaining its question or conclusion.
+## Handling your data safely
+
+- Run `parallax doctor --share` for diagnostics. Its output contains counts and integrity results, not task text or paths.
+- Make backups with `parallax backup PATH` into a private location, and treat them as sensitive as the store itself.
+- To revoke sharing and capture consent, delete `understanding-consent.toml` from the store. To remove captured transcript copies for a repository, run `parallax understanding forget --all --yes`. See [privacy and recovery](docs/privacy-and-recovery.md) for what each step does and does not remove.

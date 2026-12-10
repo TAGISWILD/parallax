@@ -1,6 +1,6 @@
 # P5 · Distillation and ablations
 
-> Current release policy: D16 selects local-model-only distillation. Earlier hosted-provider or PRISM-extra proposals below are historical and are not supported setup instructions. See [SECURITY.md](../../SECURITY.md).
+> Current release policy: D16 selects local-model-only distillation. Earlier hosted-provider or PRISM-extra proposals below are historical and are not supported setup instructions. See the [local distillation boundary](../../docs/local-distillation-boundary.md).
 
 > Public release: install `parallaxio` (command: `parallax`). See [getting started](../../docs/getting-started.md) and [release status](../../docs/release-status.md). This document retains its own design, operational or evidence scope; historical results do not imply current qualification.
 
@@ -20,7 +20,7 @@
 
 ## D16 decision and transport policy
 
-Atharva selected **(b), local models only**, on 5 December 2026. The standalone package's `SECURITY.md` documents the boundary. No hosted transport, keys or fallback is implemented. The original alternatives were:
+Atharva selected **(b), local models only**, on 5 December 2026. The standalone package's [local distillation boundary](../../docs/local-distillation-boundary.md) documents it (moved from `SECURITY.md` on 10 December 2026). No hosted transport, keys or fallback is implemented. The original alternatives were:
 
 - (a) ship distillation as a separate optional extra (`prism-ctx[parallax-distill]`), off by default, with per-provider consent, and update `SECURITY.md` to describe it; or
 - (b) local models only (loopback, e.g. a local inference server), so PRISM stays "no API keys"; or
