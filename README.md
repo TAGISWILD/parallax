@@ -4,7 +4,7 @@
 
 Parallax lets one coding task move between AI coding apps, such as Codex, Claude Code and Antigravity, without losing what the last agent learned. Each agent saves its understanding of the task to a private local ledger. The next app previews it, takes ownership on purpose, and checks what has changed before it edits.
 
-[PyPI: `parallaxio`](https://pypi.org/project/parallaxio/) · [Demo video](DEMO_VIDEO_URL) · [Getting started](docs/getting-started.md) · [Documentation](docs/README.md) · [Release status](docs/release-status.md) · [Security](SECURITY.md)
+[PyPI: `parallaxio`](https://pypi.org/project/parallaxio/) · [Demo video](https://drive.google.com/file/d/1eHWg6jm2Oe-FFMYfXMzjr4fFDFNLywBP/view?usp=sharing) · [Getting started](docs/getting-started.md) · [Documentation](docs/README.md) · [Release status](docs/release-status.md) · [Security](SECURITY.md)
 
 Built for NovaStark Hacks 2026 (Gen AI track) by Team Dimensions.
 
