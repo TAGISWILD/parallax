@@ -6,8 +6,6 @@ Parallax lets one coding task move between AI coding apps, such as Codex, Claude
 
 [PyPI: `parallaxio`](https://pypi.org/project/parallaxio/) · [Demo video](https://drive.google.com/file/d/1eHWg6jm2Oe-FFMYfXMzjr4fFDFNLywBP/view?usp=sharing) · [Getting started](docs/getting-started.md) · [Documentation](docs/README.md) · [Release status](docs/release-status.md) · [Security](SECURITY.md)
 
-Built for NovaStark Hacks 2026 (Gen AI track) by Team Dimensions.
-
 ## The problem
 
 Developers often move one task between AI coding apps: they hit a rate limit, another model suits the next step better, or a context window fills up. The code comes along. The understanding stays behind in the old app: why the code changed, which fixes already failed, which tests ran, and what is still uncertain. The next agent starts from zero and can repeat the same dead end. Nothing stops two agents from working the same task at once. Nothing warns that a handoff describes code that has since moved.
